@@ -1,10 +1,53 @@
+# Godot 4 engine caches & generated files
+# Note: *.uid (Godot 4.4+) and *.import files should stay tracked in Git.
 .godot/
+.import/
+*.translation
+export_presets.cfg
+.mono/
+data_*/
+mono_crash.*.json
+
+# Export & build outputs
+build/
+builds/
+dist/
+export/
+exports/
+*.pck
+*.app/
+*.dmg
+*.AppImage
+
+# Android / Quest builds & keystores (Phase G5/G6)
+android/build/
+android/.gradle/
+android/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Go Sidecar & runtime files
 bin/*.exe
 bin/vrm-bridge*
-*.tmp
+bin/*.dll
+bin/*.so
+bin/*.dylib
+bin/*.aar
 client_config.json
 bot_config.json
 cache/
-export_presets.cfg
+logs/
+*.log
+
+# OS, IDE & temporary files
 .DS_Store
 Thumbs.db
+desktop.ini
+*.tmp
+*.bak
+*.swp
+*~
+.vscode/
+.idea/
