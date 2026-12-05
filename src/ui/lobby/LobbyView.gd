@@ -1,6 +1,7 @@
 extends Control
 
 const UiTheme = preload("res://src/ui/UiTheme.gd")
+const BotSettingsModalScript = preload("res://src/ui/lobby/BotSettingsModal.gd")
 
 signal local_vrm_selected(bytes: PackedByteArray, file_name: String)
 
@@ -12,12 +13,20 @@ var _home_center_wrap: MarginContainer = null
 var _home_column: VBoxContainer = null
 
 # Top toolbar controls
+var _brand_ic: Label = null
+var _brand_title: Label = null
 var _profile_opt: OptionButton = null
 var _emb_pill: PanelContainer = null
 var _emb_dot: PanelContainer = null
 var _emb_pill_lbl: Label = null
 var _emb_toggle_btn: Button = null
 var _emb_join_btn: Button = null
+var _bot_divider: VSeparator = null
+var _bot_pill: PanelContainer = null
+var _bot_pill_lbl: Label = null
+var _bot_toggle_btn: Button = null
+var _bot_settings_btn: Button = null
+var _bot_modal: BotSettingsModalScript = null
 
 # Banner & server card lists
 var _banner_panel: PanelContainer = null
@@ -116,6 +125,7 @@ func refresh_all() -> void:
 		return
 	await client.get_profiles()
 	await client.get_embedded_server_status()
+	await client.get_bot_status()
 	await _on_ping_all_pressed()
 	await _on_scan_lan_pressed()
 
@@ -129,7 +139,7 @@ func has_open_modal() -> bool:
 	for dlg in [
 		_profile_dlg, _prof_vrm_fd, _models_dlg, _models_add_fd,
 		_models_reloc_fd, _model_rename_dlg, _server_dlg,
-		_direct_dlg, _pwd_dlg, _confirm_dlg, _emb_dlg
+		_direct_dlg, _pwd_dlg, _confirm_dlg, _emb_dlg, _bot_modal
 	]:
 		if dlg != null and dlg.visible:
 			return true
@@ -198,19 +208,19 @@ func _build_ui() -> void:
 	brand_badge.custom_minimum_size = Vector2(28, 28)
 	UiTheme.style_panel(brand_badge, Color("#0a84ff"), Color(1.0, 1.0, 1.0, 0.16), 7, 4, 2)
 	top_hbox.add_child(brand_badge)
-	var brand_ic := Label.new()
-	brand_ic.text = "VRM"
-	brand_ic.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	brand_ic.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	brand_ic.add_theme_font_size_override("font_size", 11)
-	brand_ic.add_theme_color_override("font_color", Color.WHITE)
-	brand_badge.add_child(brand_ic)
+	_brand_ic = Label.new()
+	_brand_ic.text = "VRM"
+	_brand_ic.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_brand_ic.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_brand_ic.add_theme_font_size_override("font_size", 11)
+	_brand_ic.add_theme_color_override("font_color", Color.WHITE)
+	brand_badge.add_child(_brand_ic)
 
-	var brand := Label.new()
-	brand.text = "VRMLanClient"
-	brand.add_theme_font_size_override("font_size", 14)
-	brand.add_theme_color_override("font_color", UiTheme.COL_TEXT)
-	top_hbox.add_child(brand)
+	_brand_title = Label.new()
+	_brand_title.text = "VRMLanClient"
+	_brand_title.add_theme_font_size_override("font_size", 14)
+	_brand_title.add_theme_color_override("font_color", UiTheme.COL_TEXT)
+	top_hbox.add_child(_brand_title)
 
 	var div1 := VSeparator.new()
 	div1.custom_minimum_size = Vector2(4, 20)
@@ -276,6 +286,33 @@ func _build_ui() -> void:
 	emb_set_btn.text = "服务端设置"
 	emb_set_btn.pressed.connect(func() -> void: _emb_dlg.popup_centered(Vector2i(560, 480)))
 	top_hbox.add_child(emb_set_btn)
+
+	_bot_divider = VSeparator.new()
+	_bot_divider.custom_minimum_size = Vector2(4, 20)
+	top_hbox.add_child(_bot_divider)
+
+	_bot_pill = PanelContainer.new()
+	_bot_pill.visible = false
+	UiTheme.style_pill(_bot_pill, true)
+	top_hbox.add_child(_bot_pill)
+	var bot_ph := HBoxContainer.new()
+	bot_ph.add_theme_constant_override("separation", 6)
+	_bot_pill.add_child(bot_ph)
+	bot_ph.add_child(_make_dot(Color("#30d158")))
+	_bot_pill_lbl = Label.new()
+	_bot_pill_lbl.text = "AI Bot"
+	_bot_pill_lbl.add_theme_font_size_override("font_size", 12)
+	bot_ph.add_child(_bot_pill_lbl)
+
+	_bot_toggle_btn = Button.new()
+	_bot_toggle_btn.text = "Bot 模式：关"
+	_bot_toggle_btn.pressed.connect(_on_toggle_bot_mode_pressed)
+	top_hbox.add_child(_bot_toggle_btn)
+
+	_bot_settings_btn = Button.new()
+	_bot_settings_btn.text = "Bot 设置"
+	_bot_settings_btn.pressed.connect(_on_open_bot_modal_pressed)
+	top_hbox.add_child(_bot_settings_btn)
 
 	# --- 2. Main Content Workspace (single-column centered <= 1040px) ---
 	var main_margin := MarginContainer.new()
@@ -908,6 +945,10 @@ func _build_dialogs() -> void:
 	emb_actions.add_child(_emb_modal_toggle_btn)
 	add_child(_emb_dlg)
 
+	_bot_modal = BotSettingsModalScript.new()
+	_bot_modal.banner_message.connect(_show_banner)
+	add_child(_bot_modal)
+
 
 static func _mk_lbl(t: String) -> Label:
 	var l := Label.new()
@@ -920,6 +961,68 @@ func _bind_state() -> void:
 	if state != null:
 		state.profiles_updated.connect(_on_profiles_updated)
 		state.embedded_status_updated.connect(_on_embedded_updated)
+		state.bot_status_updated.connect(_on_bot_status_updated)
+
+
+func _on_bot_status_updated(st: Dictionary) -> void:
+	apply_bot_status(st, _bot_modal != null and _bot_modal.visible)
+
+
+func apply_bot_status(st: Dictionary, sync_inputs: bool = false) -> void:
+	if not is_inside_tree():
+		return
+	var edition := str(st.get("edition", "sidecar"))
+	var active := bool(st.get("active", false))
+	var eff_addr := str(st.get("effectiveListenAddr", "127.0.0.1:25600"))
+
+	if edition == "bot":
+		if _brand_ic != null:
+			_brand_ic.text = "BOT"
+		if _brand_title != null:
+			_brand_title.text = "VRMLanBot"
+		if _bot_pill != null:
+			_bot_pill.visible = true
+		if _bot_pill_lbl != null:
+			_bot_pill_lbl.text = "AI Bot · " + eff_addr
+		if _bot_toggle_btn != null:
+			_bot_toggle_btn.visible = false
+	else:
+		if _brand_ic != null:
+			_brand_ic.text = "VRM"
+		if _brand_title != null:
+			_brand_title.text = "VRMLanClient"
+		if _bot_pill != null:
+			_bot_pill.visible = false
+		if _bot_toggle_btn != null:
+			_bot_toggle_btn.visible = (edition != "desktop")
+			_bot_toggle_btn.text = "Bot 模式：开" if active else "Bot 模式：关"
+			UiTheme.style_toggle_chip(_bot_toggle_btn, active)
+
+	if _bot_modal != null:
+		_bot_modal.apply_bot_status(st, sync_inputs)
+
+
+func _on_toggle_bot_mode_pressed() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	var state := get_node_or_null("/root/AppState")
+	if client == null:
+		return
+	var next_active := not (state != null and bool(state.bot_active))
+	_bot_toggle_btn.disabled = true
+	var resp: Dictionary = await client.toggle_bot_mode(next_active)
+	_bot_toggle_btn.disabled = false
+	if not bool(resp.get("ok", false)):
+		_show_banner("切换 Bot 模式失败: " + str(resp.get("error", "")), true)
+
+
+func _on_open_bot_modal_pressed() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	var state := get_node_or_null("/root/AppState")
+	if client != null and client.is_sidecar_running():
+		await client.get_bot_status()
+	if _bot_modal != null:
+		var st: Dictionary = state.bot_status if state != null else {}
+		_bot_modal.open_modal(st)
 
 
 func _on_profiles_updated(store: Dictionary) -> void:
@@ -1461,7 +1564,8 @@ func _connect_to(addr: String, password: String) -> void:
 		await client.update_profile(uuid, {"lastServerAddr": addr})
 
 	_show_banner("正在连接 %s ..." % addr)
-	var resp: Dictionary = await client.connect_to_server(addr, p_name, password, uuid, -1, 2)
+	var client_type := 0 if (state != null and bool(state.bot_active)) else 2
+	var resp: Dictionary = await client.connect_to_server(addr, p_name, password, uuid, -1, client_type)
 	if not bool(resp.get("ok", false)):
 		var err_str := str(resp.get("error", "连接失败"))
 		_show_banner("连接失败: " + err_str, true)

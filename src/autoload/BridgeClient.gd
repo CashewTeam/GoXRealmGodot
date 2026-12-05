@@ -28,6 +28,12 @@ signal player_photo(ev: Dictionary)
 signal player_status(ev: Dictionary)
 signal pong_received(rtt_ms: int)
 signal session_disconnected(reason: String)
+signal bot_state_changed(status: Dictionary)
+signal bot_move_input(input: Dictionary)
+signal bot_voice_rms(rms: float, speaking: bool)
+signal bot_asr_transcript(tr: Dictionary)
+signal bot_asr_partial(p: Dictionary)
+signal bot_asr_rms(ev: Dictionary)
 
 var transport: BridgeTransport = null
 var player_id: int = 0
@@ -35,6 +41,7 @@ var player_id: int = 0
 var _seq_transform: int = 0
 var _seq_vmc: int = 0
 var _seq_voice: int = 0
+var _rpc_handler: Callable = Callable()
 
 
 func _ready() -> void:
@@ -83,6 +90,32 @@ func is_ws_connected() -> bool:
 	return transport != null and transport.is_ws_connected()
 
 
+func set_rpc_handler(handler: Callable) -> void:
+	_rpc_handler = handler
+
+
+func _dispatch_rpc_req(req_id: String, method: String, params: Dictionary) -> void:
+	var resp: Dictionary = {
+		"type": "rpc_resp",
+		"requestId": req_id,
+		"ok": false,
+		"error": "",
+	}
+	if not _rpc_handler.is_valid():
+		resp["error"] = "frontend rpc handler not configured"
+	else:
+		var out: Variant = await _rpc_handler.call(method, params)
+		if typeof(out) == TYPE_DICTIONARY and (out as Dictionary).has("__rpc_error"):
+			resp["ok"] = false
+			resp["error"] = str((out as Dictionary).get("__rpc_error", "rpc failed"))
+		else:
+			resp["ok"] = true
+			resp["data"] = out
+			resp.erase("error")
+	if transport != null and transport.is_ws_connected():
+		transport.send_ws_text(JSON.stringify(resp))
+
+
 func _app_state() -> Node:
 	var tree := get_tree()
 	if tree == null or tree.root == null:
@@ -112,6 +145,14 @@ func _on_ws_text_received(text: String) -> void:
 		return
 	var env: Dictionary = parsed
 	var msg_type := str(env.get("type", ""))
+	if msg_type == "rpc_req":
+		var req_id := str(env.get("requestId", ""))
+		var method := str(env.get("method", ""))
+		var raw_params: Variant = env.get("params", {})
+		var rpc_params: Dictionary = raw_params if typeof(raw_params) == TYPE_DICTIONARY else {}
+		if not req_id.is_empty():
+			_dispatch_rpc_req(req_id, method, rpc_params)
+		return
 	var data_val: Variant = env.get("data", {})
 	var data: Dictionary = data_val if typeof(data_val) == TYPE_DICTIONARY else {}
 	var state := _app_state()
@@ -188,6 +229,32 @@ func _on_ws_text_received(text: String) -> void:
 			if state != null:
 				state.clear_session(disc_reason)
 			session_disconnected.emit(disc_reason)
+		"bot_state_changed":
+			if state != null and state.has_method("apply_bot_status"):
+				state.apply_bot_status(data)
+			bot_state_changed.emit(data)
+		"bot_move_input":
+			if state != null:
+				state.bot_move_input_received.emit(data)
+			bot_move_input.emit(data)
+		"bot_voice_rms":
+			var rms := float(data.get("rms", 0.0))
+			var speaking := bool(data.get("speaking", false))
+			if state != null:
+				state.bot_voice_rms_received.emit(rms, speaking)
+			bot_voice_rms.emit(rms, speaking)
+		"bot_asr_transcript":
+			if state != null:
+				state.bot_asr_transcript_received.emit(data)
+			bot_asr_transcript.emit(data)
+		"bot_asr_partial":
+			if state != null:
+				state.bot_asr_partial_received.emit(data)
+			bot_asr_partial.emit(data)
+		"bot_asr_rms":
+			if state != null:
+				state.bot_asr_rms_received.emit(data)
+			bot_asr_rms.emit(data)
 
 
 func _on_ws_binary_received(packet: PackedByteArray) -> void:
@@ -391,6 +458,41 @@ func stop_embedded_server() -> Dictionary:
 	if bool(resp.get("ok", false)) and _app_state() != null:
 		_app_state().apply_embedded_status(resp.get("data"))
 	return resp
+
+
+# --- Bot Automation API ---
+
+func get_bot_status() -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_GET, "/bridge/bot/status")
+	if bool(resp.get("ok", false)) and _app_state() != null and _app_state().has_method("apply_bot_status"):
+		_app_state().apply_bot_status(resp.get("data"))
+	return resp
+
+
+func save_bot_config(patch: Dictionary) -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_PUT, "/bridge/bot/config", patch)
+	if bool(resp.get("ok", false)) and _app_state() != null and _app_state().has_method("apply_bot_status"):
+		_app_state().apply_bot_status(resp.get("data"))
+	return resp
+
+
+func toggle_bot_mode(active: bool) -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/bot/toggle", {"active": active})
+	if bool(resp.get("ok", false)) and _app_state() != null and _app_state().has_method("apply_bot_status"):
+		_app_state().apply_bot_status(resp.get("data"))
+	return resp
+
+
+func set_bot_takeover(manual_takeover: bool) -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/bot/takeover", {"manualTakeover": manual_takeover})
+	if bool(resp.get("ok", false)) and _app_state() != null and _app_state().has_method("apply_bot_status"):
+		_app_state().apply_bot_status(resp.get("data"))
+	return resp
+
+
+func fetch_bot_vrma(token: String) -> Dictionary:
+	var path := "/bridge/bot/vrma/" + token.uri_encode()
+	return await ensure_transport().request_raw(HTTPClient.METHOD_GET, path, PackedByteArray(), "")
 
 
 # --- World Session ---

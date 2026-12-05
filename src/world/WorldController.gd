@@ -7,6 +7,8 @@ const VrmAvatarController = preload("res://src/avatar/VrmAvatarController.gd")
 const OverheadHud3D = preload("res://src/world/OverheadHud3D.gd")
 const XrMeshWorld = preload("res://src/world/XrMeshWorld.gd")
 const VoiceEngine = preload("res://src/audio/VoiceEngine.gd")
+const BotPathfinder = preload("res://src/bot/BotPathfinder.gd")
+const VisionCapture = preload("res://src/bot/VisionCapture.gd")
 
 signal local_coords_updated(pos: Vector3)
 
@@ -22,6 +24,7 @@ class RemotePlayerEntry:
 	var target_quat: Quaternion = Quaternion.IDENTITY
 	var avatar_hash: String = ""
 	var loading_key: String = ""
+	var speaking_until_ms: int = 0
 
 var session_active: bool = false
 var default_world_group: Node3D = null
@@ -39,6 +42,9 @@ var _remotes: Dictionary = {} # int player_id -> RemotePlayerEntry
 var _default_colliders: Array[CollisionShape3D] = []
 var _assigned_seat_index: int = 1
 var _assigned_spawn_tf: Dictionary = {}
+var _vision_capture: VisionCapture = null
+var _bot_nav_world: BotPathfinder.JoltBotNavWorld = null
+var _bot_low_power_active: bool = false
 
 
 func _ready() -> void:
@@ -396,6 +402,9 @@ func _build_local_player() -> void:
 	if local_player.hud_3d != null:
 		local_player.hud_3d.visible = true
 		local_player.hud_3d.set_nametag_visible(false)
+	_bot_nav_world = BotPathfinder.JoltBotNavWorld.new(self, [local_player.get_rid()])
+	local_player.bot_nav_world = _bot_nav_world
+	local_player.get_remote_player_pos_cb = Callable(self, "_lookup_remote_player_pos")
 
 
 func _connect_bridge_signals() -> void:
@@ -416,6 +425,8 @@ func _connect_bridge_signals() -> void:
 		state.player_photo_received.connect(_on_player_photo_received)
 		state.player_status_received.connect(_on_player_status_received)
 		state.camera_mode_changed.connect(_on_state_camera_mode_changed)
+		state.bot_move_input_received.connect(_on_bot_move_input_received)
+		state.bot_voice_rms_received.connect(_on_bot_voice_rms_received)
 	if client != null:
 		client.transform_received.connect(_on_remote_transform)
 		client.vmc_received.connect(_on_remote_vmc)
@@ -647,6 +658,8 @@ func _apply_seat_batch_to_world(seats_val: Variant) -> void:
 func _on_xr_world_sync_received(ev: Dictionary) -> void:
 	if xr_mesh_world != null:
 		xr_mesh_world.apply_sync(ev)
+	if _bot_nav_world != null:
+		_bot_nav_world.bump_geometry_version()
 
 
 func set_world_type(world_type: Variant) -> void:
@@ -669,6 +682,9 @@ func set_world_type(world_type: Variant) -> void:
 			xr_mesh_world.clear()
 	if local_player != null:
 		local_player.xr_mode = is_xr
+	if _bot_nav_world != null:
+		_bot_nav_world.set_xr_mode(is_xr)
+		_bot_nav_world.bump_geometry_version()
 
 
 func _on_voice_frame_ready(codec_flag: int, pcm_bytes: PackedByteArray) -> void:
@@ -690,10 +706,34 @@ func _on_remote_voice(pid: int, flags: int, audio_bytes: PackedByteArray) -> voi
 func _on_remote_voice_activity(pid: int, rms: float, speaking: bool) -> void:
 	if _remotes.has(pid):
 		var r: RemotePlayerEntry = _remotes[pid]
+		if speaking:
+			r.speaking_until_ms = Time.get_ticks_msec() + 380
 		if r.avatar_ctrl != null:
 			r.avatar_ctrl.set_voice_rms(rms)
 		if r.hud_3d != null and speaking:
 			r.hud_3d.set_speaking(true)
+
+
+func _on_bot_move_input_received(input: Dictionary) -> void:
+	if local_player != null:
+		local_player.push_bot_joystick_input(input)
+
+
+func _on_bot_voice_rms_received(rms: float, speaking: bool) -> void:
+	if local_player == null:
+		return
+	if local_player.avatar_ctrl != null:
+		local_player.avatar_ctrl.set_voice_rms(rms)
+	if local_player.hud_3d != null and speaking:
+		local_player.hud_3d.set_speaking(true)
+
+
+func _lookup_remote_player_pos(pid: int) -> Variant:
+	if _remotes.has(pid):
+		var r: RemotePlayerEntry = _remotes[pid]
+		if r.root != null and is_instance_valid(r.root):
+			return r.root.position
+	return null
 
 
 func _on_chat_received(msg: Dictionary) -> void:
@@ -767,14 +807,15 @@ func _on_remote_vmc(pid: int, osc_bytes: PackedByteArray, is_external_local: boo
 			r.avatar_ctrl.apply_vmc_packet(osc_bytes)
 
 
-func reset_local_to_assigned_seat() -> void:
+func reset_local_to_assigned_seat() -> int:
 	var state := get_node_or_null("/root/AppState")
 	if state != null and not _assigned_spawn_tf.is_empty():
 		_move_local_to_transform(_assigned_spawn_tf)
-		return
+		return _assigned_seat_index
 	var layout_type: int = int(state.room_layout_type) if state != null else SeatingMath.ROOM_LAYOUT_ROUND
 	var round_radius: float = float(state.room_round_radius) if state != null else SeatingMath.DEFAULT_ROUND_RADIUS
 	_move_local_to_seat(layout_type, _assigned_seat_index, round_radius)
+	return _assigned_seat_index
 
 
 func _move_local_to_transform(tf: Dictionary) -> void:
@@ -933,4 +974,129 @@ func load_local_vrm_bytes(bytes: PackedByteArray, file_name: String = "local.vrm
 	var res := local_player.avatar_ctrl.set_vrm_bytes(bytes, file_name)
 	if bool(res.get("ok", false)):
 		local_player.set_camera_mode(local_player.camera_mode)
+	return res
+
+
+func set_bot_control_active(active: bool) -> void:
+	if local_player != null:
+		local_player.set_bot_control_active(active)
+
+
+func set_bot_vmc_blend_mode(mode: String) -> void:
+	if local_player != null and local_player.avatar_ctrl != null:
+		local_player.avatar_ctrl.set_ext_vmc_blend_mode(mode)
+
+
+func set_bot_low_power(enabled: bool) -> void:
+	_bot_low_power_active = enabled
+	if sun_light != null and is_instance_valid(sun_light):
+		sun_light.shadow_enabled = not enabled
+
+
+func get_bot_world_snapshot() -> Dictionary:
+	var lpos := Vector3.ZERO
+	var lyaw := 0.0
+	var lrot := Quaternion.IDENTITY
+	var lpitch := 0.0
+	var lposture := "stand"
+	var anim_state := "idle"
+	var motion_st: Dictionary = {"mode": "idle", "paused": false, "sprint": false, "arrived": true}
+	var has_local_vrm := false
+	var vrma_playing := false
+	var vrma_name := ""
+	var active_exprs: Dictionary = {}
+	var avail_exprs: Array[String] = []
+
+	if local_player != null:
+		lpos = local_player.global_position
+		lyaw = local_player.get_body_yaw()
+		if local_player.avatar_root != null:
+			lrot = local_player.avatar_root.quaternion.normalized()
+		lpitch = local_player.get_effective_look_pitch()
+		lposture = local_player.posture
+		motion_st = local_player.bot_controller.get_state()
+		if local_player.avatar_ctrl != null:
+			var ac := local_player.avatar_ctrl
+			has_local_vrm = ac.has_vrm()
+			vrma_playing = ac.is_vrma_playing()
+			vrma_name = ac.get_vrma_name()
+			active_exprs = ac.get_bot_expressions()
+			avail_exprs = ac.get_available_expressions()
+			anim_state = ac.get_anim_state()
+
+	var now_ms := Time.get_ticks_msec()
+	var remotes_snap: Array = []
+	for pid in _remotes.keys():
+		var r: RemotePlayerEntry = _remotes[pid]
+		var rpos := r.root.position if (r.root != null and is_instance_valid(r.root)) else r.target_pos
+		var rrot := r.root.quaternion.normalized() if (r.root != null and is_instance_valid(r.root)) else r.target_quat
+		remotes_snap.append({
+			"playerId": r.player_id,
+			"name": r.player_name,
+			"pos": [rpos.x, rpos.y, rpos.z],
+			"rot": [rrot.x, rrot.y, rrot.z, rrot.w],
+			"speaking": now_ms < r.speaking_until_ms,
+			"hasVrm": r.avatar_ctrl != null and r.avatar_ctrl.has_vrm(),
+		})
+
+	return {
+		"inWorld": session_active,
+		"localTransform": {
+			"pos": [lpos.x, lpos.y, lpos.z],
+			"rot": [lrot.x, lrot.y, lrot.z, lrot.w],
+		},
+		"yaw": lyaw,
+		"pitch": lpitch,
+		"posture": lposture,
+		"animState": anim_state,
+		"motion": motion_st,
+		"hasLocalVrm": has_local_vrm,
+		"vrmaPlaying": vrma_playing,
+		"vrmaName": vrma_name,
+		"activeExpressions": active_exprs,
+		"availableExpressions": avail_exprs,
+		"remotePlayers": remotes_snap,
+	}
+
+
+func capture_bot_vision(req: Dictionary) -> Dictionary:
+	if not session_active or local_player == null:
+		return {"ok": false, "error": "当前未连接到房间，请先连接服务器后再抓取视觉画面"}
+	if _vision_capture == null:
+		_vision_capture = VisionCapture.new()
+
+	var raw_mode := str(req.get("mode", "first_person")).strip_edges().to_lower()
+	var mode := raw_mode if (raw_mode == "look_at" or raw_mode == "overview") else "first_person"
+	var now_ms := Time.get_ticks_msec()
+	var candidates: Array = []
+	for pid in _remotes.keys():
+		var r: RemotePlayerEntry = _remotes[pid]
+		var rpos := r.root.position if (r.root != null and is_instance_valid(r.root)) else r.target_pos
+		var rrot := r.root.quaternion.normalized() if (r.root != null and is_instance_valid(r.root)) else r.target_quat
+		var head_h := (r.avatar_ctrl.head_height - 0.15) if r.avatar_ctrl != null else 1.65
+		candidates.append({
+			"playerId": r.player_id,
+			"name": r.player_name,
+			"pos": [rpos.x, rpos.y, rpos.z],
+			"rot": [rrot.x, rrot.y, rrot.z, rrot.w],
+			"headHeight": head_h,
+			"speaking": now_ms < r.speaking_until_ms,
+			"hasVrm": r.avatar_ctrl != null and r.avatar_ctrl.has_vrm(),
+		})
+
+	var prev_hud_vis := local_player.hud_3d.visible if local_player.hud_3d != null else true
+	if mode == "first_person" and local_player.hud_3d != null:
+		local_player.hud_3d.visible = false
+
+	var res := await _vision_capture.capture(self, get_world_3d(), {
+		"request": req,
+		"local_pos": local_player.global_position,
+		"local_yaw": local_player.get_body_yaw(),
+		"local_eye_height": local_player.get_eye_height(),
+		"local_look_pitch": local_player.get_effective_look_pitch(),
+		"candidates": candidates,
+	})
+
+	if mode == "first_person" and local_player != null and local_player.hud_3d != null:
+		local_player.hud_3d.visible = prev_hud_vis
 	return res

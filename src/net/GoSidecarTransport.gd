@@ -75,6 +75,28 @@ func start(options: Dictionary = {}) -> Dictionary:
 		"-bot-config", bot_cfg_path,
 		"-exit-on-stdin-eof=true",
 	])
+	var edition: String = str(options.get("edition", "")).strip_edges()
+	if not edition.is_empty():
+		args.append("-edition")
+		args.append(edition)
+	if bool(options.get("start_in_bot_mode", false)):
+		args.append("-bot=true")
+	var api_addr: String = str(options.get("api_addr", "")).strip_edges()
+	if not api_addr.is_empty():
+		args.append("-api-addr")
+		args.append(api_addr)
+	var auto_server: String = str(options.get("auto_server", "")).strip_edges()
+	if not auto_server.is_empty():
+		args.append("-server")
+		args.append(auto_server)
+		var auto_pwd: String = str(options.get("auto_password", ""))
+		if not auto_pwd.is_empty():
+			args.append("-password")
+			args.append(auto_pwd)
+		var auto_room: int = int(options.get("auto_room", 0))
+		if auto_room > 0:
+			args.append("-room")
+			args.append(str(auto_room))
 	var custom_token: String = str(options.get("token", ""))
 	if not custom_token.is_empty():
 		args.append("-token")
@@ -334,6 +356,8 @@ func request_raw(
 		headers.append(h)
 
 	var req := HTTPRequest.new()
+	req.use_threads = true
+	req.download_chunk_size = 1048576
 	req.timeout = 15.0
 	add_child(req)
 	var start_err := req.request_raw(url, headers, method, raw_body)

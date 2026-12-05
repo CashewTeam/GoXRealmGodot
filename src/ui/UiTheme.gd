@@ -180,6 +180,26 @@ static func style_pill(panel: PanelContainer, online: bool = false) -> void:
 	panel.add_theme_stylebox_override("panel", make_flat_box(bg, brd, 6, 10, 4, 1))
 
 
+static func style_toggle_chip(btn: Button, active: bool) -> void:
+	if btn == null:
+		return
+	if active:
+		var norm := make_flat_box(Color(0.188, 0.820, 0.345, 0.18), Color(0.188, 0.820, 0.345, 0.50), 6, 8, 4, 1)
+		var hov := make_flat_box(Color(0.188, 0.820, 0.345, 0.28), Color(0.188, 0.820, 0.345, 0.72), 6, 8, 4, 1)
+		_apply_button_boxes(btn, norm, hov, hov)
+		btn.add_theme_color_override("font_color", Color("#9ff7b5"))
+		btn.add_theme_color_override("font_hover_color", Color.WHITE)
+		btn.add_theme_color_override("font_pressed_color", Color.WHITE)
+	else:
+		var norm := make_flat_box(COL_CONTROL, COL_BORDER, 6, 8, 4, 1)
+		var hov := make_flat_box(COL_CONTROL_HOVER, COL_BORDER_STRONG, 6, 8, 4, 1)
+		var prs := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.22), 6, 8, 4, 1)
+		_apply_button_boxes(btn, norm, hov, prs)
+		btn.add_theme_color_override("font_color", COL_TEXT)
+		btn.add_theme_color_override("font_hover_color", Color.WHITE)
+		btn.add_theme_color_override("font_pressed_color", Color.WHITE)
+
+
 static func style_badge(panel: PanelContainer, kind: String) -> void:
 	if panel == null:
 		return

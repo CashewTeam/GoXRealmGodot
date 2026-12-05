@@ -3,6 +3,9 @@ extends CharacterBody3D
 
 const VrmAvatarController = preload("res://src/avatar/VrmAvatarController.gd")
 const OverheadHud3D = preload("res://src/world/OverheadHud3D.gd")
+const BotController = preload("res://src/bot/BotController.gd")
+const BotPathfinder = preload("res://src/bot/BotPathfinder.gd")
+const SeatingMath = preload("res://src/world/SeatingMath.gd")
 
 signal transform_sample(pos: Vector3, rot: Quaternion)
 signal vmc_sample(osc_bytes: PackedByteArray)
@@ -43,6 +46,13 @@ var avatar_root: Node3D = null
 var avatar_ctrl: VrmAvatarController = null
 var hud_3d: OverheadHud3D = null
 var _collision_shape: CollisionShape3D = null
+
+var bot_controller: BotController = BotController.new()
+var bot_control_active: bool = false
+var bot_look_pitch: float = 0.0
+var bot_nav_world: BotPathfinder.BotNavWorld = null
+var get_remote_player_pos_cb: Callable = Callable()
+var _bot_pending_jump: bool = false
 
 
 func _ready() -> void:
@@ -97,6 +107,61 @@ func set_active(enabled: bool) -> void:
 		camera.current = enabled
 	if not enabled:
 		release_mouse()
+		bot_controller.stop()
+		_bot_pending_jump = false
+
+
+func set_bot_control_active(active: bool) -> void:
+	bot_control_active = active
+	bot_controller.set_paused(not active)
+	if active:
+		release_mouse()
+	else:
+		_bot_pending_jump = false
+
+
+func set_bot_move_command(cmd: Dictionary) -> Dictionary:
+	return bot_controller.set_command(cmd)
+
+
+func push_bot_joystick_input(input: Dictionary) -> void:
+	bot_controller.push_joystick(input)
+
+
+func set_bot_action(p_posture: String, jump: bool) -> Dictionary:
+	var norm := p_posture.strip_edges().to_lower()
+	if norm == "stand" or norm == "crouch" or norm == "prone":
+		posture = norm
+		_apply_camera_layers()
+	if jump:
+		_bot_pending_jump = true
+	return {
+		"ok": true,
+		"posture": posture,
+		"jumpQueued": _bot_pending_jump,
+	}
+
+
+func get_body_yaw() -> float:
+	if avatar_root == null:
+		return 0.0
+	return SeatingMath.extract_yaw_from_quat(avatar_root.quaternion)
+
+
+func get_effective_look_pitch() -> float:
+	if bot_control_active:
+		return bot_look_pitch
+	return cam_pitch if camera_mode == "first" else 0.0
+
+
+func get_eye_height() -> float:
+	var factor := 0.24 if posture == "prone" else (0.64 if posture == "crouch" else 1.0)
+	var base := avatar_ctrl.rest_eye_height if avatar_ctrl != null else 1.52
+	return base * factor
+
+
+func get_posture_height() -> float:
+	return 0.55 if posture == "prone" else (1.15 if posture == "crouch" else 1.65)
 
 
 func set_camera_mode(mode: String) -> void:
@@ -222,51 +287,104 @@ func _physics_process(delta: float) -> void:
 
 
 func _step_movement(dt: float) -> Dictionary:
-	var move_x := 0.0
-	var move_z := 0.0
-	if not user_input_suppressed:
-		if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
-			move_z += 1.0
-		if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
-			move_z -= 1.0
-		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
-			move_x -= 1.0
-		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
-			move_x += 1.0
-
-	var is_moving := absf(move_x) > 0.01 or absf(move_z) > 0.01
-	var shift_held := not user_input_suppressed and Input.is_key_pressed(KEY_SHIFT)
+	var is_moving := false
 	var is_sprinting := false
-	var speed := WALK_SPEED
-	if posture == "prone":
-		speed = PRONE_SPEED
-	elif posture == "crouch":
-		speed = CROUCH_SPEED
-	elif shift_held and is_moving:
-		speed = SPRINT_SPEED
-		is_sprinting = true
+	var active_speed := 0.0
+	var wants_jump := false
 
-	var active_speed := speed if is_moving else 0.0
-	if is_moving:
-		var forward := Vector3(-sin(cam_yaw), 0.0, -cos(cam_yaw))
-		var right := Vector3(cos(cam_yaw), 0.0, -sin(cam_yaw))
-		var dir := (forward * move_z + right * move_x).normalized()
-		velocity.x = dir.x * speed
-		velocity.z = dir.z * speed
-		if camera_mode == "third" and avatar_root != null:
-			var target_yaw := atan2(dir.x, dir.z)
-			var target_q := Quaternion(Vector3.UP, target_yaw)
-			avatar_root.quaternion = avatar_root.quaternion.slerp(target_q, 1.0 - exp(-14.0 * dt))
+	if bot_control_active:
+		var bot_out := bot_controller.step(dt, {
+			"local_pos": global_position,
+			"local_yaw": get_body_yaw(),
+			"eye_height": get_eye_height(),
+			"posture_height": get_posture_height(),
+			"nav_world": bot_nav_world,
+			"get_player_pos": get_remote_player_pos_cb,
+		})
+		var tp_var: Variant = bot_out.get("teleport_to", null)
+		if typeof(tp_var) == TYPE_DICTIONARY:
+			var tp: Dictionary = tp_var
+			var tp_yaw := float(tp.get("yaw", 0.0))
+			teleport_to(
+				Vector3(float(tp.get("x", 0.0)), float(tp.get("y", 0.0)), float(tp.get("z", 0.0))),
+				tp_yaw,
+				BotController.normalize_angle(tp_yaw + PI)
+			)
+			if bot_out.get("target_look_pitch", null) != null:
+				bot_look_pitch = float(bot_out["target_look_pitch"])
+			wants_jump = _bot_pending_jump
+			_bot_pending_jump = false
+		else:
+			var bot_sprint := bool(bot_out.get("sprint", false))
+			var base_speed := PRONE_SPEED if posture == "prone" else (CROUCH_SPEED if posture == "crouch" else (SPRINT_SPEED if bot_sprint else WALK_SPEED))
+			var mult := float(bot_out.get("speed_multiplier", 0.0))
+			active_speed = base_speed * mult
+			velocity.x = float(bot_out.get("world_move_x", 0.0)) * active_speed
+			velocity.z = float(bot_out.get("world_move_z", 0.0)) * active_speed
+			is_moving = absf(velocity.x) > 0.01 or absf(velocity.z) > 0.01
+			is_sprinting = bot_sprint and is_moving and posture == "stand"
+
+			var target_body_yaw: Variant = bot_out.get("target_body_yaw", null)
+			if target_body_yaw != null and avatar_root != null:
+				var target_q := Quaternion(Vector3.UP, float(target_body_yaw))
+				avatar_root.quaternion = avatar_root.quaternion.slerp(target_q, 1.0 - exp(-14.0 * dt))
+
+			var target_cam_yaw: Variant = bot_out.get("target_cam_yaw", null)
+			if target_cam_yaw != null:
+				cam_yaw = BotController.lerp_angle_rad(cam_yaw, float(target_cam_yaw), 1.0 - exp(-12.0 * dt))
+
+			var target_pitch: Variant = bot_out.get("target_look_pitch", null)
+			if target_pitch != null:
+				bot_look_pitch = lerpf(bot_look_pitch, float(target_pitch), 1.0 - exp(-12.0 * dt))
+
+			wants_jump = _bot_pending_jump
+			_bot_pending_jump = false
 	else:
-		velocity.x = 0.0
-		velocity.z = 0.0
+		var move_x := 0.0
+		var move_z := 0.0
+		if not user_input_suppressed:
+			if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+				move_z += 1.0
+			if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+				move_z -= 1.0
+			if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+				move_x -= 1.0
+			if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+				move_x += 1.0
 
-	if camera_mode == "first" and avatar_root != null:
-		var face_yaw := cam_yaw + PI
-		var target_q := Quaternion(Vector3.UP, face_yaw)
-		avatar_root.quaternion = avatar_root.quaternion.slerp(target_q, 1.0 - exp(-20.0 * dt))
+		is_moving = absf(move_x) > 0.01 or absf(move_z) > 0.01
+		var shift_held := not user_input_suppressed and Input.is_key_pressed(KEY_SHIFT)
+		var speed := WALK_SPEED
+		if posture == "prone":
+			speed = PRONE_SPEED
+		elif posture == "crouch":
+			speed = CROUCH_SPEED
+		elif shift_held and is_moving:
+			speed = SPRINT_SPEED
+			is_sprinting = true
 
-	var wants_jump := not user_input_suppressed and Input.is_key_pressed(KEY_SPACE)
+		active_speed = speed if is_moving else 0.0
+		if is_moving:
+			var forward := Vector3(-sin(cam_yaw), 0.0, -cos(cam_yaw))
+			var right := Vector3(cos(cam_yaw), 0.0, -sin(cam_yaw))
+			var dir := (forward * move_z + right * move_x).normalized()
+			velocity.x = dir.x * speed
+			velocity.z = dir.z * speed
+			if camera_mode == "third" and avatar_root != null:
+				var target_yaw := atan2(dir.x, dir.z)
+				var target_q := Quaternion(Vector3.UP, target_yaw)
+				avatar_root.quaternion = avatar_root.quaternion.slerp(target_q, 1.0 - exp(-14.0 * dt))
+		else:
+			velocity.x = 0.0
+			velocity.z = 0.0
+
+		if camera_mode == "first" and avatar_root != null:
+			var face_yaw := cam_yaw + PI
+			var target_q := Quaternion(Vector3.UP, face_yaw)
+			avatar_root.quaternion = avatar_root.quaternion.slerp(target_q, 1.0 - exp(-20.0 * dt))
+
+		wants_jump = not user_input_suppressed and Input.is_key_pressed(KEY_SPACE)
+
 	var just_jumped := false
 	if wants_jump and is_on_floor():
 		if posture == "prone" or posture == "crouch":
@@ -306,7 +424,7 @@ func _step_movement(dt: float) -> Dictionary:
 		"just_jumped": just_jumped,
 		"just_landed": just_landed,
 		"posture": posture,
-		"look_pitch": cam_pitch if camera_mode == "first" else 0.0,
+		"look_pitch": bot_look_pitch if bot_control_active else (cam_pitch if camera_mode == "first" else 0.0),
 	}
 
 

@@ -18,6 +18,7 @@ class ExprTrackBinding:
 	var expr_name: String = ""
 	var pos_track_idx: int = -1
 
+var source_name: String = ""
 var clip_name: String = ""
 var animation: Animation = null
 var duration: float = 0.0
@@ -60,10 +61,15 @@ func stop() -> void:
 func clear() -> void:
 	stop()
 	animation = null
+	source_name = ""
 	clip_name = ""
 	duration = 0.0
 	_bone_bindings.clear()
 	_expr_bindings.clear()
+
+
+func get_source_name() -> String:
+	return source_name
 
 
 func set_loop(v: bool) -> void:
@@ -96,10 +102,11 @@ func get_bound_bone_names() -> Array[String]:
 	return out
 
 
-func load_from_bytes(bytes: PackedByteArray, source_name: String = "anim.vrma") -> Dictionary:
+func load_from_bytes(bytes: PackedByteArray, p_source_name: String = "anim.vrma") -> Dictionary:
 	clear()
 	if bytes.is_empty():
 		return {"ok": false, "error": "empty VRMA byte array"}
+	source_name = p_source_name
 
 	var gltf := GLTFDocument.new()
 	var state := GLTFState.new()

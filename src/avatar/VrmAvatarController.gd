@@ -7,6 +7,184 @@ const OscVmcCodec = preload("res://src/avatar/OscVmcCodec.gd")
 const CharacterAnimator = preload("res://src/avatar/CharacterAnimator.gd")
 const VrmaPlayer = preload("res://src/avatar/VrmaPlayer.gd")
 
+const UPPER_BODY_VMC_BONES: Dictionary = {
+	"spine": true,
+	"chest": true,
+	"upperChest": true,
+	"neck": true,
+	"head": true,
+	"leftEye": true,
+	"rightEye": true,
+	"jaw": true,
+	"leftShoulder": true,
+	"leftUpperArm": true,
+	"leftLowerArm": true,
+	"leftHand": true,
+	"rightShoulder": true,
+	"rightUpperArm": true,
+	"rightLowerArm": true,
+	"rightHand": true,
+	"leftThumbMetacarpal": true,
+	"leftThumbProximal": true,
+	"leftThumbDistal": true,
+	"leftIndexProximal": true,
+	"leftIndexIntermediate": true,
+	"leftIndexDistal": true,
+	"leftMiddleProximal": true,
+	"leftMiddleIntermediate": true,
+	"leftMiddleDistal": true,
+	"leftRingProximal": true,
+	"leftRingIntermediate": true,
+	"leftRingDistal": true,
+	"leftLittleProximal": true,
+	"leftLittleIntermediate": true,
+	"leftLittleDistal": true,
+	"rightThumbMetacarpal": true,
+	"rightThumbProximal": true,
+	"rightThumbDistal": true,
+	"rightIndexProximal": true,
+	"rightIndexIntermediate": true,
+	"rightIndexDistal": true,
+	"rightMiddleProximal": true,
+	"rightMiddleIntermediate": true,
+	"rightMiddleDistal": true,
+	"rightRingProximal": true,
+	"rightRingIntermediate": true,
+	"rightRingDistal": true,
+	"rightLittleProximal": true,
+	"rightLittleIntermediate": true,
+	"rightLittleDistal": true,
+}
+
+class BotExpressionMixer:
+	extends RefCounted
+	# expr_name -> {target, current, hold_remaining, fade_sec, phase ("in"|"hold"|"out")}
+	var _tracks: Dictionary = {}
+
+	func set_expressions(blends: Dictionary, duration_ms: float = 0.0, fade_ms: float = 250.0) -> Dictionary:
+		var fade_sec: float = clampf(fade_ms if is_finite(fade_ms) else 250.0, 0.0, 5000.0) / 1000.0
+		var hold_sec: float = (duration_ms / 1000.0) if (is_finite(duration_ms) and duration_ms > 0.0) else INF
+
+		var clean: Dictionary = {}
+		for k in blends.keys():
+			var expr_name := str(k).strip_edges()
+			var raw_v: Variant = blends[k]
+			if expr_name.is_empty() or not (raw_v is float or raw_v is int):
+				continue
+			var fv := float(raw_v)
+			if not is_finite(fv):
+				continue
+			var val := clampf(fv, 0.0, 1.0)
+			if val > 0.001:
+				clean[expr_name] = val
+
+		if clean.is_empty():
+			if fade_sec <= 0.001:
+				for k in _tracks.keys():
+					var tr: Dictionary = _tracks[k]
+					tr["target"] = 0.0
+					tr["current"] = 0.0
+					tr["phase"] = "out"
+				_tracks.clear()
+				return {}
+			for k in _tracks.keys():
+				var tr: Dictionary = _tracks[k]
+				tr["target"] = 0.0
+				tr["fade_sec"] = fade_sec
+				tr["phase"] = "out"
+			return get_active_snapshot()
+
+		for k in _tracks.keys():
+			if not clean.has(k):
+				var tr: Dictionary = _tracks[k]
+				tr["target"] = 0.0
+				tr["fade_sec"] = fade_sec
+				tr["phase"] = "out"
+
+		for expr_name in clean.keys():
+			var target_val: float = float(clean[expr_name])
+			var start_curr: float = float((_tracks[expr_name] as Dictionary).get("current", 0.0)) if _tracks.has(expr_name) else 0.0
+			var immediate := fade_sec <= 0.001
+			_tracks[expr_name] = {
+				"target": target_val,
+				"current": target_val if immediate else start_curr,
+				"hold_remaining": hold_sec,
+				"fade_sec": fade_sec,
+				"phase": "hold" if immediate else "in",
+			}
+		return get_active_snapshot()
+
+	func update(dt: float) -> Dictionary:
+		var safe_dt := clampf(dt, 0.0, 0.2)
+		var values: Dictionary = {}
+		var cleared: Array[String] = []
+		var to_erase: Array[String] = []
+
+		for expr_name in _tracks.keys():
+			var tr: Dictionary = _tracks[expr_name]
+			var fade_sec: float = float(tr.get("fade_sec", 0.25))
+			var step_rate: float = (safe_dt / fade_sec) if fade_sec > 0.001 else 1.0
+			var phase: String = str(tr.get("phase", "hold"))
+			var curr: float = float(tr.get("current", 0.0))
+			var target: float = float(tr.get("target", 0.0))
+
+			if phase == "in":
+				if fade_sec <= 0.001:
+					curr = target
+					phase = "hold"
+				else:
+					curr += (target - curr) * clampf(step_rate * 2.2, 0.0, 1.0)
+					if absf(target - curr) <= 0.015:
+						curr = target
+						phase = "hold"
+
+			if phase == "hold":
+				curr = target
+				var hold_rem: float = float(tr.get("hold_remaining", INF))
+				if is_finite(hold_rem):
+					hold_rem -= safe_dt
+					tr["hold_remaining"] = hold_rem
+					if hold_rem <= 0.0:
+						target = 0.0
+						phase = "out"
+
+			if phase == "out":
+				if fade_sec <= 0.001:
+					curr = 0.0
+				else:
+					curr -= maxf(0.01, curr) * clampf(step_rate * 2.2, 0.0, 1.0)
+				if curr <= 0.005:
+					to_erase.append(str(expr_name))
+					cleared.append(str(expr_name))
+					continue
+
+			tr["current"] = curr
+			tr["target"] = target
+			tr["phase"] = phase
+			values[str(expr_name)] = clampf(curr, 0.0, 1.0)
+
+		for expr_name in to_erase:
+			_tracks.erase(expr_name)
+		return {"values": values, "cleared": cleared}
+
+	func get_active_snapshot() -> Dictionary:
+		var out: Dictionary = {}
+		for k in _tracks.keys():
+			var tr: Dictionary = _tracks[k]
+			var v := float(tr.get("current", 0.0))
+			if v <= 0.001 and float(tr.get("target", 0.0)) > 0.001:
+				v = float(tr.get("target", 0.0))
+			if v > 0.001:
+				out[str(k)] = roundf(v * 1000.0) / 1000.0
+		return out
+
+	func clear() -> Array[String]:
+		var cleared: Array[String] = []
+		for k in _tracks.keys():
+			cleared.append(str(k))
+		_tracks.clear()
+		return cleared
+
 signal avatar_changed()
 
 var is_custom_vrm: bool = false
@@ -22,6 +200,8 @@ var loaded_vrm: VrmLoader.LoadedVrmAvatar = null
 var character_animator: CharacterAnimator = CharacterAnimator.new()
 var vrma_player: VrmaPlayer = VrmaPlayer.new()
 var manual_expressions: Dictionary = {} # expr_name -> float
+var bot_expression_mixer: BotExpressionMixer = BotExpressionMixer.new()
+var ext_vmc_blend_mode: String = "upper_body"
 
 var _blink_timer: float = 2.6
 var _target_lip_level: float = 0.0
@@ -32,8 +212,11 @@ var _idle_time: float = 0.0
 
 var _ext_vmc_last_ms: int = 0
 var _ext_vmc_bones: Dictionary = {}
+var _ext_vmc_hips_pos: Variant = null
 var _ext_vmc_blends: Dictionary = {}
+var _prev_ext_vmc_blends: Dictionary = {}
 var _ext_vmc_weight: float = 0.0
+var _active_bot_blends: Dictionary = {}
 
 var _current_norm_bones: Dictionary = {} # bone_name -> Quaternion
 var _rest_hips_pos: Vector3 = Vector3.ZERO
@@ -179,11 +362,25 @@ func apply_external_vmc_packet(osc_bytes: PackedByteArray) -> void:
 			continue
 		var q_vmc: Quaternion = b.get("rot", Quaternion.IDENTITY)
 		_ext_vmc_bones[bone_name] = OscVmcCodec.vmc_to_vrm1_rotation(q_vmc).normalized()
+		if bone_name == "hips":
+			var p_vmc: Vector3 = b.get("pos", Vector3.ZERO)
+			if p_vmc.length_squared() > 1e-8:
+				_ext_vmc_hips_pos = OscVmcCodec.vmc_to_vrm1_position(p_vmc)
 	var blends: Dictionary = frame.get("blends", {})
 	for k in blends.keys():
-		_ext_vmc_blends[str(k)] = float(blends[k])
+		_ext_vmc_blends[str(k)] = clampf(float(blends[k]), 0.0, 1.0)
 	if not bones.is_empty() or not blends.is_empty():
 		_ext_vmc_last_ms = Time.get_ticks_msec()
+
+
+func set_ext_vmc_blend_mode(mode: String) -> void:
+	ext_vmc_blend_mode = "full" if mode.strip_edges().to_lower() == "full" else "upper_body"
+
+
+func _should_override_ext_vmc_bone(bone_name: String) -> bool:
+	if ext_vmc_blend_mode == "full":
+		return true
+	return UPPER_BODY_VMC_BONES.has(bone_name)
 
 
 func update_local(dt: float, locomotion: Dictionary) -> void:
@@ -197,6 +394,7 @@ func update_local(dt: float, locomotion: Dictionary) -> void:
 		character_animator.update(loaded_vrm, _rest_hips_pos, dt, locomotion)
 
 	_apply_external_vmc_overlay(dt)
+	_apply_bot_expressions(dt)
 	_apply_auto_blink(dt)
 	_apply_lip_sync(dt)
 	for expr_name in manual_expressions.keys():
@@ -209,17 +407,25 @@ func _apply_external_vmc_overlay(dt: float) -> void:
 	var now := Time.get_ticks_msec()
 	var active := _ext_vmc_last_ms > 0 and (now - _ext_vmc_last_ms) <= 400
 	if active:
-		_ext_vmc_weight = minf(1.0, _ext_vmc_weight + dt * 8.0)
+		_ext_vmc_weight = minf(1.0, _ext_vmc_weight + dt / 0.12)
 	else:
 		_ext_vmc_weight = maxf(0.0, _ext_vmc_weight - dt / 0.25)
 		if _ext_vmc_weight <= 0.001:
 			_ext_vmc_bones.clear()
+			_ext_vmc_hips_pos = null
 			_ext_vmc_blends.clear()
+			for prev_k in _prev_ext_vmc_blends.keys():
+				var ename := str(prev_k)
+				if not manual_expressions.has(ename) and not _active_bot_blends.has(ename):
+					loaded_vrm.set_expression(ename, 0.0)
+			_prev_ext_vmc_blends.clear()
 			return
 
 	var w := _ext_vmc_weight * _ext_vmc_weight * (3.0 - 2.0 * _ext_vmc_weight)
 	var skel := loaded_vrm.skeleton
 	for bone_name in _ext_vmc_bones.keys():
+		if not _should_override_ext_vmc_bone(str(bone_name)):
+			continue
 		if not loaded_vrm.bone_indices.has(bone_name):
 			continue
 		var idx: int = int(loaded_vrm.bone_indices[bone_name])
@@ -230,10 +436,67 @@ func _apply_external_vmc_overlay(dt: float) -> void:
 		var base_pose := skel.get_bone_pose_rotation(idx)
 		skel.set_bone_pose_rotation(idx, base_pose.slerp(target_pose, w))
 
+	if ext_vmc_blend_mode == "full" and _ext_vmc_hips_pos is Vector3 and loaded_vrm.bone_indices.has("hips"):
+		var hips_idx: int = int(loaded_vrm.bone_indices["hips"])
+		var cur_pos := skel.get_bone_pose_position(hips_idx)
+		skel.set_bone_pose_position(hips_idx, cur_pos.lerp(_ext_vmc_hips_pos, w))
+
+	var next_ext_blends: Dictionary = {}
 	for k in _ext_vmc_blends.keys():
 		var ename := str(k)
-		if not manual_expressions.has(ename) and ename != "aa" and ename != "blink":
-			loaded_vrm.set_expression(ename, float(_ext_vmc_blends[k]) * w)
+		var scaled := clampf(float(_ext_vmc_blends[k]) * w, 0.0, 1.0)
+		if scaled > 0.001:
+			next_ext_blends[ename] = scaled
+			if not manual_expressions.has(ename) and ename != "aa" and ename != "blink":
+				loaded_vrm.set_expression(ename, scaled)
+	for prev_k in _prev_ext_vmc_blends.keys():
+		var ename := str(prev_k)
+		if not next_ext_blends.has(ename) and not manual_expressions.has(ename) and not _active_bot_blends.has(ename):
+			loaded_vrm.set_expression(ename, 0.0)
+	_prev_ext_vmc_blends = next_ext_blends
+
+
+func _apply_bot_expressions(dt: float) -> void:
+	if loaded_vrm == null:
+		return
+	var res: Dictionary = bot_expression_mixer.update(dt)
+	var values: Dictionary = res.get("values", {})
+	var cleared: Array = res.get("cleared", [])
+	_active_bot_blends = values
+	for k in cleared:
+		var ename := str(k)
+		if not manual_expressions.has(ename) and not _prev_ext_vmc_blends.has(ename):
+			loaded_vrm.set_expression(ename, 0.0)
+	for k in values.keys():
+		var ename := str(k)
+		if not manual_expressions.has(ename):
+			loaded_vrm.set_expression(ename, float(values[k]))
+
+
+func set_bot_expressions(blends: Dictionary, duration_ms: float = 0.0, fade_ms: float = 250.0) -> Dictionary:
+	var snap := bot_expression_mixer.set_expressions(blends, duration_ms, fade_ms)
+	if loaded_vrm != null and fade_ms <= 1.0:
+		for k in _active_bot_blends.keys():
+			if not snap.has(k) and not manual_expressions.has(str(k)):
+				loaded_vrm.set_expression(str(k), 0.0)
+		for k in snap.keys():
+			if not manual_expressions.has(str(k)):
+				loaded_vrm.set_expression(str(k), float(snap[k]))
+	_active_bot_blends = snap.duplicate()
+	return snap
+
+
+func get_bot_expressions() -> Dictionary:
+	return bot_expression_mixer.get_active_snapshot()
+
+
+func clear_bot_expressions() -> void:
+	var cleared := bot_expression_mixer.clear()
+	_active_bot_blends.clear()
+	if loaded_vrm != null:
+		for ename in cleared:
+			if not manual_expressions.has(ename):
+				loaded_vrm.set_expression(ename, 0.0)
 
 
 func set_manual_expression(expr_name: String, weight: float) -> void:
@@ -263,8 +526,11 @@ func get_available_expressions() -> Array[String]:
 	return out
 
 
-func load_vrma_bytes(bytes: PackedByteArray, anim_name: String = "anim.vrma") -> Dictionary:
-	return vrma_player.load_from_bytes(bytes, anim_name)
+func load_vrma_bytes(bytes: PackedByteArray, anim_name: String = "anim.vrma", loop_playback: bool = true) -> Dictionary:
+	var res := vrma_player.load_from_bytes(bytes, anim_name)
+	if bool(res.get("ok", false)):
+		vrma_player.set_loop(loop_playback)
+	return res
 
 
 func stop_vrma() -> void:
@@ -275,8 +541,20 @@ func get_vrma_player() -> VrmaPlayer:
 	return vrma_player
 
 
+func is_vrma_playing() -> bool:
+	return vrma_player.is_playing() or (vrma_player.active_pose and vrma_player.has_clip())
+
+
+func get_vrma_name() -> String:
+	return vrma_player.get_source_name()
+
+
+func get_anim_state() -> String:
+	return character_animator.current_state
+
+
 func _apply_auto_blink(dt: float) -> void:
-	if not auto_blink_enabled or loaded_vrm == null or manual_expressions.has("blink"):
+	if not auto_blink_enabled or loaded_vrm == null or manual_expressions.has("blink") or _active_bot_blends.has("blink"):
 		return
 	_blink_timer -= dt
 	var blink_val := 0.0
@@ -297,7 +575,7 @@ func _apply_lip_sync(dt: float) -> void:
 	_current_lip_level += (_target_lip_level - _current_lip_level) * smooth
 	_target_lip_level = maxf(0.0, _target_lip_level - dt * 4.5)
 	_last_raw_rms = maxf(0.0, _last_raw_rms - dt * 1.5)
-	if manual_expressions.has("aa"):
+	if manual_expressions.has("aa") or _active_bot_blends.has("aa"):
 		return
 	if _current_lip_level > 0.01:
 		loaded_vrm.set_expression("aa", _current_lip_level)

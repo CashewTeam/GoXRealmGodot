@@ -41,6 +41,24 @@ var _video_settings_btn: Button = null
 var _video_settings_panel: VideoSettingsPanelScript = null
 var _video_settings: Dictionary = VideoSettings.default_settings()
 
+# Bot Top Bar & ASR Monitor Panel
+var _bot_bar: PanelContainer = null
+var _bot_bar_dot: PanelContainer = null
+var _bot_bar_lbl: Label = null
+var _bot_takeover_btn: Button = null
+var _bot_disconnect_btn: Button = null
+
+var _asr_panel: PanelContainer = null
+var _asr_badge_lbl: Label = null
+var _asr_collapse_btn: Button = null
+var _asr_body: VBoxContainer = null
+var _asr_rms_lbl: Label = null
+var _asr_rms_bar: ProgressBar = null
+var _asr_partial_lbl: Label = null
+var _asr_log: RichTextLabel = null
+var _asr_collapsed: bool = false
+var _asr_transcript_lines: Array[String] = []
+
 # Room Create Modal
 var _room_create_dlg: AcceptDialog = null
 var _room_create_name: LineEdit = null
@@ -578,6 +596,135 @@ func _build_ui() -> void:
 	_video_settings_panel.settings_changed.connect(_on_video_settings_changed)
 	_video_settings_panel.closed.connect(_emit_blocking)
 	add_child(_video_settings_panel)
+
+	# 11. Bot Top Status Bar & Bottom-Right Streaming ASR Panel
+	_build_bot_overlays()
+
+
+func _build_bot_overlays() -> void:
+	_bot_bar = PanelContainer.new()
+	_bot_bar.anchor_left = 0.5
+	_bot_bar.anchor_right = 0.5
+	_bot_bar.anchor_top = 0.0
+	_bot_bar.anchor_bottom = 0.0
+	_bot_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_bot_bar.offset_left = -220
+	_bot_bar.offset_right = 220
+	_bot_bar.offset_top = 12
+	_bot_bar.offset_bottom = 52
+	_bot_bar.visible = false
+	_bot_bar.tooltip_text = "挂机建议保持窗口置于后台或缩窗，避免最小化导致截图超时"
+	UiTheme.style_panel(_bot_bar, UiTheme.COL_HUD, UiTheme.COL_BORDER_STRONG, 10, 10, 6)
+	add_child(_bot_bar)
+
+	var b_hbox := HBoxContainer.new()
+	b_hbox.add_theme_constant_override("separation", 8)
+	_bot_bar.add_child(b_hbox)
+
+	_bot_bar_dot = PanelContainer.new()
+	_bot_bar_dot.custom_minimum_size = Vector2(9, 9)
+	_bot_bar_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	UiTheme.style_panel(_bot_bar_dot, UiTheme.COL_GREEN, Color.TRANSPARENT, 5, 0, 0)
+	b_hbox.add_child(_bot_bar_dot)
+
+	_bot_bar_lbl = Label.new()
+	_bot_bar_lbl.text = "AI 托管中 · 127.0.0.1:25600"
+	_bot_bar_lbl.add_theme_font_size_override("font_size", 12)
+	b_hbox.add_child(_bot_bar_lbl)
+
+	_bot_takeover_btn = Button.new()
+	_bot_takeover_btn.text = "人工接管"
+	_bot_takeover_btn.add_theme_font_size_override("font_size", 11)
+	_bot_takeover_btn.pressed.connect(_on_bot_takeover_pressed)
+	b_hbox.add_child(_bot_takeover_btn)
+
+	_bot_disconnect_btn = Button.new()
+	_bot_disconnect_btn.text = "返回主页"
+	_bot_disconnect_btn.add_theme_font_size_override("font_size", 11)
+	UiTheme.style_hud_danger_button(_bot_disconnect_btn)
+	_bot_disconnect_btn.pressed.connect(_on_disconnect_pressed)
+	b_hbox.add_child(_bot_disconnect_btn)
+
+	_asr_panel = PanelContainer.new()
+	_asr_panel.anchor_left = 1.0
+	_asr_panel.anchor_right = 1.0
+	_asr_panel.anchor_top = 1.0
+	_asr_panel.anchor_bottom = 1.0
+	_asr_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_asr_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_asr_panel.offset_left = -360
+	_asr_panel.offset_right = -14
+	_asr_panel.offset_top = -244
+	_asr_panel.offset_bottom = -14
+	_asr_panel.visible = false
+	UiTheme.style_panel(_asr_panel, UiTheme.COL_HUD, UiTheme.COL_BORDER, 10, 10, 8)
+	add_child(_asr_panel)
+
+	var av := VBoxContainer.new()
+	av.add_theme_constant_override("separation", 6)
+	_asr_panel.add_child(av)
+
+	var a_hdr := HBoxContainer.new()
+	a_hdr.add_theme_constant_override("separation", 6)
+	av.add_child(a_hdr)
+	var a_title := Label.new()
+	a_title.text = "流式 ASR"
+	a_title.add_theme_font_size_override("font_size", 12)
+	a_hdr.add_child(a_title)
+
+	_asr_badge_lbl = Label.new()
+	_asr_badge_lbl.text = "未启用"
+	_asr_badge_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_asr_badge_lbl.add_theme_font_size_override("font_size", 11)
+	_asr_badge_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	a_hdr.add_child(_asr_badge_lbl)
+
+	var a_clr := Button.new()
+	a_clr.text = "清空"
+	a_clr.add_theme_font_size_override("font_size", 11)
+	a_clr.pressed.connect(_on_asr_clear_pressed)
+	a_hdr.add_child(a_clr)
+
+	_asr_collapse_btn = Button.new()
+	_asr_collapse_btn.text = "收起"
+	_asr_collapse_btn.add_theme_font_size_override("font_size", 11)
+	_asr_collapse_btn.pressed.connect(_on_asr_collapse_pressed)
+	a_hdr.add_child(_asr_collapse_btn)
+
+	_asr_body = VBoxContainer.new()
+	_asr_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_asr_body.add_theme_constant_override("separation", 5)
+	av.add_child(_asr_body)
+
+	var rms_row := HBoxContainer.new()
+	rms_row.add_theme_constant_override("separation", 8)
+	_asr_body.add_child(rms_row)
+	_asr_rms_lbl = Label.new()
+	_asr_rms_lbl.text = "待机 · 阈值 0.020"
+	_asr_rms_lbl.add_theme_font_size_override("font_size", 11)
+	_asr_rms_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	rms_row.add_child(_asr_rms_lbl)
+
+	_asr_rms_bar = ProgressBar.new()
+	_asr_rms_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_asr_rms_bar.custom_minimum_size = Vector2(80, 8)
+	_asr_rms_bar.show_percentage = false
+	_asr_rms_bar.max_value = 100.0
+	rms_row.add_child(_asr_rms_bar)
+
+	_asr_partial_lbl = Label.new()
+	_asr_partial_lbl.visible = false
+	_asr_partial_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_asr_partial_lbl.add_theme_font_size_override("font_size", 11)
+	_asr_partial_lbl.add_theme_color_override("font_color", Color("#7cc0ff"))
+	_asr_body.add_child(_asr_partial_lbl)
+
+	_asr_log = RichTextLabel.new()
+	_asr_log.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_asr_log.scroll_following = true
+	_asr_log.bbcode_enabled = false
+	_asr_log.add_theme_font_size_override("normal_font_size", 11)
+	_asr_body.add_child(_asr_log)
 
 
 func _build_sidebar_rooms(parent: VBoxContainer) -> void:
@@ -1175,6 +1322,12 @@ func _bind_signals() -> void:
 		if _cam_mode_lbl != null:
 			_cam_mode_lbl.text = "视角：%s (按 F5 切换)" % ("第一人称" if mode == "first" else "第三人称")
 	)
+	state.bot_status_updated.connect(_on_bot_status_updated)
+	state.bot_asr_rms_received.connect(_on_bot_asr_rms)
+	state.bot_asr_partial_received.connect(_on_bot_asr_partial)
+	state.bot_asr_transcript_received.connect(_on_bot_asr_transcript)
+	if not state.bot_status.is_empty():
+		_on_bot_status_updated(state.bot_status)
 
 
 func _on_local_avatar_changed() -> void:
@@ -1319,6 +1472,12 @@ func _set_esc_menu(open_menu: bool) -> void:
 	_esc_right_scroll.visible = open_menu
 	_esc_bottom_right.visible = open_menu
 	_hint_panel.visible = not open_menu
+	var state := get_node_or_null("/root/AppState")
+	var bot_on := state != null and bool(state.bot_active)
+	if _esc_top_center != null:
+		_esc_top_center.offset_top = 60 if bot_on else 14
+	if _asr_panel != null:
+		_asr_panel.visible = bot_on and not open_menu
 	if open_menu:
 		if world_ctrl != null and world_ctrl.local_player != null:
 			world_ctrl.local_player.release_mouse()
@@ -1332,6 +1491,117 @@ func _set_esc_menu(open_menu: bool) -> void:
 			if f != null:
 				f.release_focus()
 	_emit_blocking()
+
+
+func sync_bot_vrma_ui() -> void:
+	if world_ctrl == null or world_ctrl.local_player == null or world_ctrl.local_player.avatar_ctrl == null:
+		return
+	var vp := world_ctrl.local_player.avatar_ctrl.get_vrma_player()
+	if _vrma_controls_box != null:
+		_vrma_controls_box.visible = vp.has_clip()
+	if vp.has_clip() and _vrma_play_btn != null:
+		_vrma_play_btn.text = "暂停动画" if vp.is_playing() else "继续动画"
+
+
+func _on_bot_status_updated(st: Dictionary) -> void:
+	if not is_inside_tree():
+		return
+	var active := bool(st.get("active", false))
+	var takeover := bool(st.get("manualTakeover", false))
+	var eff_addr := str(st.get("effectiveListenAddr", "127.0.0.1:25600"))
+	var asr: Dictionary = st.get("asr", {}) if typeof(st.get("asr")) == TYPE_DICTIONARY else {}
+
+	if _esc_top_center != null:
+		_esc_top_center.offset_top = 60 if active else 14
+	if _bot_bar != null:
+		_bot_bar.visible = active
+		if _bot_bar_dot != null:
+			UiTheme.style_panel(_bot_bar_dot, UiTheme.COL_ORANGE if takeover else UiTheme.COL_GREEN, Color.TRANSPARENT, 5, 0, 0)
+		if _bot_bar_lbl != null:
+			_bot_bar_lbl.text = ("%s · %s" % ["人工接管中" if takeover else "AI 托管中", eff_addr])
+		if _bot_takeover_btn != null:
+			_bot_takeover_btn.text = "恢复 AI 托管" if takeover else "人工接管"
+
+	if _asr_panel != null:
+		_asr_panel.visible = active and not _esc_active
+		if _asr_badge_lbl != null:
+			if not bool(asr.get("enabled", false)):
+				_asr_badge_lbl.text = "未启用"
+			elif not str(asr.get("lastError", "")).is_empty():
+				_asr_badge_lbl.text = "异常: " + str(asr.get("lastError", ""))
+			elif bool(asr.get("running", false)):
+				_asr_badge_lbl.text = "运行中 [流式] · %d 条" % int(asr.get("totalCount", 0))
+			else:
+				_asr_badge_lbl.text = "待机中"
+
+
+func _on_bot_takeover_pressed() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	var state := get_node_or_null("/root/AppState")
+	if client == null or state == null:
+		return
+	if _bot_takeover_btn != null:
+		_bot_takeover_btn.disabled = true
+	await client.set_bot_takeover(not bool(state.bot_manual_takeover))
+	if _bot_takeover_btn != null:
+		_bot_takeover_btn.disabled = false
+
+
+func _on_asr_clear_pressed() -> void:
+	_asr_transcript_lines.clear()
+	if _asr_log != null:
+		_asr_log.clear()
+	if _asr_partial_lbl != null:
+		_asr_partial_lbl.text = ""
+		_asr_partial_lbl.visible = false
+
+
+func _on_asr_collapse_pressed() -> void:
+	_asr_collapsed = not _asr_collapsed
+	if _asr_body != null:
+		_asr_body.visible = not _asr_collapsed
+	if _asr_collapse_btn != null:
+		_asr_collapse_btn.text = "展开" if _asr_collapsed else "收起"
+	if _asr_panel != null:
+		_asr_panel.offset_top = -54 if _asr_collapsed else -244
+
+
+func _on_bot_asr_rms(ev: Dictionary) -> void:
+	if not is_inside_tree() or _asr_rms_bar == null or _asr_rms_lbl == null:
+		return
+	var rms := float(ev.get("rms", 0.0))
+	var thresh := float(ev.get("threshold", 0.020))
+	var voiced := bool(ev.get("voiced", false))
+	var who := str(ev.get("name", ""))
+	_asr_rms_bar.value = clampf(rms * 650.0, 0.0, 100.0)
+	_asr_rms_lbl.text = "%s%.3f / 阈值 %.3f" % [who + ": " if voiced and not who.is_empty() else "", rms, thresh]
+
+
+func _on_bot_asr_partial(p: Dictionary) -> void:
+	if not is_inside_tree() or _asr_partial_lbl == null:
+		return
+	var txt := str(p.get("text", "")).strip_edges()
+	var who := str(p.get("name", "Player"))
+	if txt.is_empty():
+		_asr_partial_lbl.visible = false
+	else:
+		_asr_partial_lbl.text = "[识别中] %s: %s" % [who, txt]
+		_asr_partial_lbl.visible = true
+
+
+func _on_bot_asr_transcript(tr: Dictionary) -> void:
+	if not is_inside_tree() or _asr_log == null:
+		return
+	if _asr_partial_lbl != null:
+		_asr_partial_lbl.visible = false
+	var who := str(tr.get("name", "Player"))
+	var txt := str(tr.get("text", "")).strip_edges()
+	if txt.is_empty():
+		return
+	_asr_transcript_lines.append("%s: %s" % [who, txt])
+	if _asr_transcript_lines.size() > 50:
+		_asr_transcript_lines.remove_at(0)
+	_asr_log.text = "\n".join(_asr_transcript_lines)
 
 
 func _refresh_all() -> void:

@@ -15,9 +15,16 @@ var _last_screen_id: int = -1
 var _last_ui_scale: float = 1.0
 var _video_settings: Dictionary = VideoSettings.default_settings()
 var _saved_windowed_rect: Rect2i = Rect2i()
+var _launch_args: Dictionary = {}
+var _auto_connect_attempted: bool = false
+var _bot_low_power_applied: bool = false
+var disable_auto_boot: bool = false
 
 
 func _ready() -> void:
+	_launch_args = _parse_launch_args()
+	if bool(_launch_args.get("bot_mode", false)) and DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_title("VRMLanBot (AI Agent)")
 	_video_settings = VideoSettings.load_settings()
 	_configure_desktop_window(true)
 	_apply_video_settings(_video_settings, false)
@@ -27,7 +34,11 @@ func _ready() -> void:
 			win.size_changed.connect(_on_window_changed)
 	_build_ui()
 	_bind_signals()
-	call_deferred("_boot_sidecar")
+	var client := get_node_or_null("/root/BridgeClient")
+	if client != null and client.has_method("set_rpc_handler"):
+		client.set_rpc_handler(_handle_bridge_rpc)
+	if not disable_auto_boot:
+		call_deferred("_boot_sidecar")
 
 
 func _configure_desktop_window(is_initial: bool) -> void:
@@ -134,6 +145,7 @@ func _bind_signals() -> void:
 	if state != null:
 		state.connected.connect(_on_state_connected)
 		state.disconnected.connect(_on_state_disconnected)
+		state.bot_status_updated.connect(_on_bot_status_updated)
 	if client != null:
 		client.transport_error.connect(func(msg: String) -> void:
 			if _lobby_view != null:
@@ -141,11 +153,83 @@ func _bind_signals() -> void:
 		)
 
 
+static func _parse_launch_args() -> Dictionary:
+	var out := {
+		"bot_mode": false,
+		"config_path": "",
+		"bot_config_path": "",
+		"api_addr": "",
+		"server_addr": "",
+		"password": "",
+		"room_id": 0,
+	}
+	var all_args: Array[String] = []
+	for a in OS.get_cmdline_args():
+		all_args.append(str(a))
+	for a in OS.get_cmdline_user_args():
+		all_args.append(str(a))
+
+	var i := 0
+	while i < all_args.size():
+		var tok := all_args[i]
+		var next_val := all_args[i + 1] if (i + 1 < all_args.size()) else ""
+		if tok == "--bot" or tok == "-bot" or tok == "--bot=true" or tok == "-bot=true":
+			out["bot_mode"] = true
+		elif tok.begins_with("--config=") or tok.begins_with("-config="):
+			out["config_path"] = tok.split("=", true, 1)[1]
+		elif (tok == "--config" or tok == "-config") and not next_val.is_empty():
+			out["config_path"] = next_val
+			i += 1
+		elif tok.begins_with("--bot-config=") or tok.begins_with("-bot-config="):
+			out["bot_config_path"] = tok.split("=", true, 1)[1]
+		elif (tok == "--bot-config" or tok == "-bot-config") and not next_val.is_empty():
+			out["bot_config_path"] = next_val
+			i += 1
+		elif tok.begins_with("--api-addr=") or tok.begins_with("-api-addr="):
+			out["api_addr"] = tok.split("=", true, 1)[1]
+		elif (tok == "--api-addr" or tok == "-api-addr") and not next_val.is_empty():
+			out["api_addr"] = next_val
+			i += 1
+		elif tok.begins_with("--server=") or tok.begins_with("-server="):
+			out["server_addr"] = tok.split("=", true, 1)[1]
+		elif (tok == "--server" or tok == "-server") and not next_val.is_empty():
+			out["server_addr"] = next_val
+			i += 1
+		elif tok.begins_with("--password=") or tok.begins_with("-password="):
+			out["password"] = tok.split("=", true, 1)[1]
+		elif (tok == "--password" or tok == "-password") and not next_val.is_empty():
+			out["password"] = next_val
+			i += 1
+		elif tok.begins_with("--room=") or tok.begins_with("-room="):
+			out["room_id"] = int(tok.split("=", true, 1)[1])
+		elif (tok == "--room" or tok == "-room") and not next_val.is_empty():
+			out["room_id"] = int(next_val)
+			i += 1
+		i += 1
+	return out
+
+
 func _boot_sidecar() -> void:
 	var client := get_node_or_null("/root/BridgeClient")
 	if client == null:
 		return
-	var start_res: Dictionary = client.start_sidecar()
+	var opts: Dictionary = {}
+	if bool(_launch_args.get("bot_mode", false)):
+		opts["edition"] = "bot"
+		opts["start_in_bot_mode"] = true
+		opts["config_path"] = str(_launch_args.get("config_path", "")) if not str(_launch_args.get("config_path", "")).is_empty() else ProjectSettings.globalize_path("user://bot_client_config.json")
+	elif not str(_launch_args.get("config_path", "")).is_empty():
+		opts["config_path"] = str(_launch_args.get("config_path", ""))
+	if not str(_launch_args.get("bot_config_path", "")).is_empty():
+		opts["bot_config_path"] = str(_launch_args.get("bot_config_path", ""))
+	if not str(_launch_args.get("api_addr", "")).is_empty():
+		opts["api_addr"] = str(_launch_args.get("api_addr", ""))
+	if not str(_launch_args.get("server_addr", "")).is_empty():
+		opts["auto_server"] = str(_launch_args.get("server_addr", ""))
+		opts["auto_password"] = str(_launch_args.get("password", ""))
+		opts["auto_room"] = int(_launch_args.get("room_id", 0))
+
+	var start_res: Dictionary = client.start_sidecar(opts)
 	if not bool(start_res.get("ok", false)):
 		_lobby_view.set_sidecar_status("Failed to start vrm-bridge: " + str(start_res.get("error", "unknown")), false)
 		return
@@ -165,6 +249,21 @@ func _boot_sidecar() -> void:
 			var fetched: Dictionary = await client.fetch_local_plain_avatar(plain_hash)
 			if bool(fetched.get("ok", false)):
 				world_ctrl.load_local_vrm_bytes(fetched["body"], str(prof.get("avatarFileName", "avatar.vrm")))
+
+		_apply_bot_runtime_options(state.bot_status)
+		if not _auto_connect_attempted and not bool(state.session_connected):
+			var ac_var: Variant = state.bot_status.get("autoConnect", null)
+			if typeof(ac_var) == TYPE_DICTIONARY:
+				var ac: Dictionary = ac_var
+				var ac_addr := str(ac.get("serverAddr", "")).strip_edges()
+				if not ac_addr.is_empty():
+					_auto_connect_attempted = true
+					var p_name := str(prof.get("name", "VRMLanBot"))
+					var uuid := str(prof.get("uuid", ""))
+					var ac_pwd := str(ac.get("password", ""))
+					var ac_room := int(ac.get("roomId", -1)) if ac.has("roomId") else -1
+					var ct := 0 if bool(state.bot_active) else 2
+					await client.connect_to_server(ac_addr, p_name, ac_pwd, uuid, ac_room, ct)
 
 
 func _on_local_vrm_selected(bytes: PackedByteArray, file_name: String) -> void:
@@ -211,6 +310,200 @@ func _sync_input_suppression(_blocked: bool = false) -> void:
 		return
 	var state := get_node_or_null("/root/AppState")
 	var connected_now: bool = state != null and bool(state.get("session_connected"))
+	var bot_taking_input: bool = state != null and bool(state.bot_active) and not bool(state.bot_manual_takeover)
 	var hud_blocks: bool = _in_world_hud != null and bool(_in_world_hud.is_input_blocking())
 	var lobby_modal: bool = _lobby_view != null and _lobby_view.has_method("has_open_modal") and bool(_lobby_view.has_open_modal())
-	world_ctrl.local_player.user_input_suppressed = (not connected_now) or hud_blocks or lobby_modal
+	world_ctrl.local_player.user_input_suppressed = (not connected_now) or bot_taking_input or hud_blocks or lobby_modal
+
+
+func _on_bot_status_updated(st: Dictionary) -> void:
+	_apply_bot_runtime_options(st)
+
+
+func _apply_bot_runtime_options(st: Dictionary) -> void:
+	var active := bool(st.get("active", false))
+	var takeover := bool(st.get("manualTakeover", false))
+	var cfg: Dictionary = st.get("config", {}) if typeof(st.get("config")) == TYPE_DICTIONARY else {}
+	var edition := str(st.get("edition", "sidecar"))
+
+	if DisplayServer.get_name() != "headless":
+		if edition == "bot":
+			DisplayServer.window_set_title("VRMLanBot (AI Agent)")
+		elif not bool(_launch_args.get("bot_mode", false)):
+			DisplayServer.window_set_title("VRMLanClient")
+
+	if world_ctrl != null:
+		world_ctrl.set_bot_control_active(active and not takeover)
+		world_ctrl.set_bot_vmc_blend_mode(str(cfg.get("vmcBlendMode", "upper_body")))
+		if world_ctrl.voice_engine != null:
+			world_ctrl.voice_engine.set_output_muted(active and bool(cfg.get("muteOutputAudio", true)))
+			if active and not takeover:
+				world_ctrl.voice_engine.stop_mic()
+
+	var low_power := active and bool(cfg.get("lowPowerRender", true))
+	if low_power:
+		_bot_low_power_applied = true
+		Engine.max_fps = 20
+		if world_ctrl != null:
+			world_ctrl.set_bot_low_power(true)
+		var vp := get_viewport()
+		if vp != null:
+			vp.scaling_3d_scale = minf(float(_video_settings.get("render_scale", 1.0)), 0.75)
+	elif _bot_low_power_applied:
+		_bot_low_power_applied = false
+		Engine.max_fps = 0
+		if world_ctrl != null:
+			world_ctrl.set_bot_low_power(false)
+		VideoSettings.apply_rendering_to_viewport(get_viewport(), _video_settings)
+
+	_sync_input_suppression()
+
+
+func _handle_bridge_rpc(method: String, params: Dictionary) -> Variant:
+	var state := get_node_or_null("/root/AppState")
+	var client := get_node_or_null("/root/BridgeClient")
+
+	match method:
+		"ping":
+			return {
+				"pong": true,
+				"inWorld": state != null and bool(state.session_connected),
+				"botActive": state != null and bool(state.bot_active),
+			}
+
+		"session.connect":
+			if client == null:
+				return {"__rpc_error": "bridge client unavailable"}
+			var server_addr := str(params.get("serverAddr", "")).strip_edges()
+			if server_addr.is_empty():
+				return {"__rpc_error": "serverAddr is required"}
+			var pwd := str(params.get("password", ""))
+			var room_id: int = int(params["roomId"]) if (params.has("roomId") and params["roomId"] != null) else -1
+			var prof: Dictionary = state.get_active_profile() if state != null else {}
+			var p_name := str(prof.get("name", "VRMLanBot"))
+			var uuid := str(prof.get("uuid", ""))
+			var ct := 0 if (state != null and bool(state.bot_active)) else 2
+			var resp: Dictionary = await client.connect_to_server(server_addr, p_name, pwd, uuid, room_id, ct)
+			if not bool(resp.get("ok", false)):
+				return {"__rpc_error": str(resp.get("error", "connect failed or rejected"))}
+			var welcome: Dictionary = resp.get("data", {}) if typeof(resp.get("data")) == TYPE_DICTIONARY else {}
+			return {
+				"connected": true,
+				"playerId": int(welcome.get("playerId", state.local_player_id if state != null else 0)),
+				"uuid": str(welcome.get("uuid", uuid)),
+				"clientType": ct,
+				"room": welcome.get("room", {}),
+				"roomId": int(state.room_id if state != null else 0),
+				"seatIndex": int(welcome.get("seatIndex", state.local_seat_index if state != null else 0)),
+			}
+
+		"session.disconnect":
+			if client != null:
+				await client.disconnect_from_server()
+			return {"disconnected": true}
+
+		"bot.get_state":
+			if world_ctrl == null:
+				return {"inWorld": false}
+			return world_ctrl.get_bot_world_snapshot()
+
+		"bot.seat.reset":
+			if state == null or not bool(state.session_connected) or world_ctrl == null:
+				return {"__rpc_error": "当前未在房间内，请先连接服务器"}
+			var seat_idx := world_ctrl.reset_local_to_assigned_seat()
+			if _in_world_hud != null:
+				_in_world_hud.append_chat("[系统] Bot 已复位到座位 #%d" % seat_idx)
+			return {"seatIndex": seat_idx}
+
+		"bot.avatar.load":
+			if client == null or world_ctrl == null:
+				return {"__rpc_error": "world controller unavailable"}
+			var plain_hash := str(params.get("plainHash", "")).strip_edges()
+			var file_name := str(params.get("fileName", "avatar.vrm")).strip_edges()
+			if plain_hash.is_empty():
+				return {"__rpc_error": "plainHash is required"}
+			var fetched: Dictionary = await client.fetch_local_plain_avatar(plain_hash)
+			if not bool(fetched.get("ok", false)):
+				return {"__rpc_error": "加载本地缓存 VRM 失败 (%d)" % int(fetched.get("status", 0))}
+			var body_bytes: PackedByteArray = fetched.get("body", PackedByteArray())
+			var load_res := world_ctrl.load_local_vrm_bytes(body_bytes, file_name if not file_name.is_empty() else "avatar.vrm")
+			if not bool(load_res.get("ok", false)):
+				return {"__rpc_error": str(load_res.get("error", "load vrm failed"))}
+			if _in_world_hud != null and _in_world_hud.has_method("_on_local_avatar_changed"):
+				_in_world_hud._on_local_avatar_changed()
+			var exprs: Array[String] = []
+			if world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
+				exprs = world_ctrl.local_player.avatar_ctrl.get_available_expressions()
+			return {
+				"loaded": true,
+				"plainHash": plain_hash,
+				"fileName": file_name,
+				"expressions": exprs,
+			}
+
+		"bot.motion.move":
+			if state != null and bool(state.bot_active) and bool(state.bot_manual_takeover):
+				return {"__rpc_error": "当前处于人工接管模式，请先恢复 AI 托管后再执行移动指令"}
+			var m_mode := str(params.get("mode", "stop")).strip_edges().to_lower()
+			if not (m_mode in ["move_to", "follow", "look_at", "stop"]):
+				return {"__rpc_error": "invalid move mode: " + m_mode}
+			if world_ctrl == null or world_ctrl.local_player == null:
+				return {"__rpc_error": "local player unavailable"}
+			return world_ctrl.local_player.set_bot_move_command(params)
+
+		"bot.motion.action":
+			if state != null and bool(state.bot_active) and bool(state.bot_manual_takeover):
+				return {"__rpc_error": "当前处于人工接管模式，请先恢复 AI 托管后再执行动作指令"}
+			var p_str := str(params.get("posture", "")).strip_edges().to_lower()
+			if not p_str.is_empty() and not (p_str in ["stand", "crouch", "prone"]):
+				return {"__rpc_error": "invalid posture: " + p_str}
+			if world_ctrl == null or world_ctrl.local_player == null:
+				return {"__rpc_error": "local player unavailable"}
+			return world_ctrl.local_player.set_bot_action(p_str, bool(params.get("jump", false)))
+
+		"bot.expression.set":
+			if world_ctrl == null or world_ctrl.local_player == null or world_ctrl.local_player.avatar_ctrl == null:
+				return {"__rpc_error": "avatar controller unavailable"}
+			var raw_blends: Variant = params.get("blends", {})
+			var blends: Dictionary = raw_blends if typeof(raw_blends) == TYPE_DICTIONARY else {}
+			var duration_ms := float(params.get("durationMs", 0.0)) if params.get("durationMs", null) != null else 0.0
+			var fade_ms := float(params.get("fadeMs", 250.0)) if params.get("fadeMs", null) != null else 250.0
+			var active_map := world_ctrl.local_player.avatar_ctrl.set_bot_expressions(blends, duration_ms, fade_ms)
+			return {"active": active_map}
+
+		"bot.vrma":
+			if world_ctrl == null or world_ctrl.local_player == null or world_ctrl.local_player.avatar_ctrl == null:
+				return {"__rpc_error": "avatar controller unavailable"}
+			var v_action := str(params.get("action", "play")).strip_edges().to_lower()
+			if v_action == "stop":
+				world_ctrl.local_player.avatar_ctrl.stop_vrma()
+				if _in_world_hud != null and _in_world_hud.has_method("sync_bot_vrma_ui"):
+					_in_world_hud.sync_bot_vrma_ui()
+				return {"playing": false}
+			var token := str(params.get("token", "")).strip_edges()
+			var anim_name := str(params.get("name", "bot_anim.vrma")).strip_edges()
+			var loop_play := bool(params.get("loop", true)) if params.has("loop") else true
+			if token.is_empty():
+				return {"__rpc_error": "vrma token is required"}
+			if client == null:
+				return {"__rpc_error": "bridge client unavailable"}
+			var vrma_resp: Dictionary = await client.fetch_bot_vrma(token)
+			if not bool(vrma_resp.get("ok", false)):
+				return {"__rpc_error": "读取 VRMA 文件失败 (%d)" % int(vrma_resp.get("status", 0))}
+			var load_vrma := world_ctrl.local_player.avatar_ctrl.load_vrma_bytes(vrma_resp.get("body", PackedByteArray()), anim_name, loop_play)
+			if not bool(load_vrma.get("ok", false)):
+				return {"__rpc_error": str(load_vrma.get("error", "load vrma failed"))}
+			if _in_world_hud != null and _in_world_hud.has_method("sync_bot_vrma_ui"):
+				_in_world_hud.sync_bot_vrma_ui()
+			return {"playing": true, "name": anim_name, "loop": loop_play}
+
+		"bot.vision.capture":
+			if world_ctrl == null:
+				return {"__rpc_error": "world controller unavailable"}
+			var cap_res: Dictionary = await world_ctrl.capture_bot_vision(params)
+			if not bool(cap_res.get("ok", false)):
+				return {"__rpc_error": str(cap_res.get("error", "vision capture failed"))}
+			return cap_res.get("result", {})
+
+		_:
+			return {"__rpc_error": "unknown RPC method: " + method}

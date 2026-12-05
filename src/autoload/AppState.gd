@@ -27,6 +27,12 @@ signal pong_received(rtt_ms: int)
 signal status_message(text: String)
 signal local_avatar_changed(plain_hash: String)
 signal camera_mode_changed(mode: String)
+signal bot_status_updated(status: Dictionary)
+signal bot_move_input_received(input: Dictionary)
+signal bot_voice_rms_received(rms: float, speaking: bool)
+signal bot_asr_transcript_received(tr: Dictionary)
+signal bot_asr_partial_received(p: Dictionary)
+signal bot_asr_rms_received(ev: Dictionary)
 
 var session_connected: bool = false
 var server_addr: String = ""
@@ -55,6 +61,13 @@ var embedded_status: Dictionary = {}
 var rtt_ms: int = -1
 var camera_mode: String = "third"
 var avatar_bytes_cache: Dictionary = {} # String cache_key -> PackedByteArray
+
+var bot_status: Dictionary = {}
+var bot_edition: String = "sidecar"
+var bot_active: bool = false
+var bot_manual_takeover: bool = false
+var bot_config: Dictionary = {}
+var bot_asr_status: Dictionary = {}
 
 
 static func normalize_world_type(val: Variant) -> int:
@@ -113,6 +126,23 @@ func apply_embedded_status(status: Variant) -> void:
 		return
 	embedded_status = status
 	embedded_status_updated.emit(embedded_status)
+
+
+func apply_bot_status(status: Variant) -> void:
+	if typeof(status) != TYPE_DICTIONARY:
+		return
+	var st: Dictionary = (status as Dictionary).duplicate(true)
+	bot_status = st
+	bot_edition = str(st.get("edition", "sidecar"))
+	if bot_edition.is_empty():
+		bot_edition = "sidecar"
+	bot_active = bool(st.get("active", false))
+	bot_manual_takeover = bool(st.get("manualTakeover", false))
+	var cfg_val: Variant = st.get("config", {})
+	bot_config = (cfg_val as Dictionary).duplicate(true) if typeof(cfg_val) == TYPE_DICTIONARY else {}
+	var asr_val: Variant = st.get("asr", {})
+	bot_asr_status = (asr_val as Dictionary).duplicate(true) if typeof(asr_val) == TYPE_DICTIONARY else {}
+	bot_status_updated.emit(bot_status)
 
 
 func _apply_room_info(room_dict: Dictionary, fallback_src: Dictionary = {}) -> void:
