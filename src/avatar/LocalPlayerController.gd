@@ -1,0 +1,333 @@
+class_name LocalPlayerController
+extends CharacterBody3D
+
+const VrmAvatarController = preload("res://src/avatar/VrmAvatarController.gd")
+const OverheadHud3D = preload("res://src/world/OverheadHud3D.gd")
+
+signal transform_sample(pos: Vector3, rot: Quaternion)
+signal vmc_sample(osc_bytes: PackedByteArray)
+signal coords_updated(pos: Vector3)
+signal camera_mode_toggled(mode: String)
+signal mouse_capture_changed(captured: bool)
+
+const WALK_SPEED := 3.6
+const SPRINT_SPEED := 6.6
+const CROUCH_SPEED := 1.9
+const PRONE_SPEED := 1.0
+const JUMP_VELOCITY := 5.8
+const GRAVITY := 18.0
+const SYNC_INTERVAL := 0.04 # 25Hz
+
+var input_enabled: bool = false
+var user_input_suppressed: bool = false
+var camera_mode: String = "third" # "third" or "first"
+var posture: String = "stand" # "stand" | "crouch" | "prone"
+
+var cam_yaw: float = 0.0
+var cam_pitch: float = 0.25
+var cam_dist: float = 3.6
+
+var _mouse_captured: bool = false
+var _right_dragging: bool = false
+var _sync_acc: float = 0.0
+var _was_grounded: bool = true
+var _cam_height_factor: float = 1.0
+var _third_target_y: float = 1.35
+var _first_forward_offset: float = 0.12
+
+var camera: Camera3D = null
+var avatar_root: Node3D = null
+var avatar_ctrl: VrmAvatarController = null
+var hud_3d: OverheadHud3D = null
+var _collision_shape: CollisionShape3D = null
+
+
+func _ready() -> void:
+	_setup_nodes()
+
+
+func _setup_nodes() -> void:
+	if _collision_shape == null:
+		_collision_shape = CollisionShape3D.new()
+		var cap := CapsuleShape3D.new()
+		cap.radius = 0.28
+		cap.height = 1.65
+		_collision_shape.shape = cap
+		_collision_shape.position = Vector3(0.0, 0.825, 0.0)
+		add_child(_collision_shape)
+
+	if avatar_root == null:
+		avatar_root = Node3D.new()
+		avatar_root.name = "AvatarRoot"
+		add_child(avatar_root)
+
+	if avatar_ctrl == null:
+		avatar_ctrl = VrmAvatarController.new(true, Color(0.22, 0.74, 0.97, 1.0))
+		avatar_root.add_child(avatar_ctrl)
+		avatar_ctrl.avatar_changed.connect(_on_avatar_changed)
+
+	if hud_3d == null:
+		hud_3d = OverheadHud3D.new("", avatar_ctrl.head_height)
+		hud_3d.visible = false # local HUD hidden by default in 1P/3P, shown if chat bubble triggers
+		add_child(hud_3d)
+
+	if camera == null:
+		camera = Camera3D.new()
+		camera.name = "PlayerCamera"
+		camera.fov = 60.0
+		camera.near = 0.05
+		camera.far = 300.0
+		camera.top_level = true
+		add_child(camera)
+		_apply_camera_layers()
+
+
+func _on_avatar_changed() -> void:
+	if hud_3d != null and avatar_ctrl != null:
+		hud_3d.set_base_height(avatar_ctrl.head_height)
+	_apply_camera_layers()
+
+
+func set_active(enabled: bool) -> void:
+	input_enabled = enabled
+	if camera != null:
+		camera.current = enabled
+	if not enabled:
+		release_mouse()
+
+
+func set_camera_mode(mode: String) -> void:
+	camera_mode = "first" if mode == "first" else "third"
+	if camera_mode == "first":
+		cam_pitch = clampf(cam_pitch, -1.35, 1.35)
+	else:
+		cam_pitch = clampf(cam_pitch, -0.25, 1.25)
+	_apply_camera_layers()
+
+
+func _apply_camera_layers() -> void:
+	if camera == null:
+		return
+	var hide_body := camera_mode == "first" and (posture != "stand" or _cam_height_factor < 0.96)
+	camera.cull_mask = 3 if camera_mode == "first" else 5
+	if avatar_ctrl != null:
+		avatar_ctrl.set_camera_visibility(camera_mode == "first", hide_body)
+
+
+func capture_mouse() -> void:
+	if not input_enabled or user_input_suppressed:
+		return
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if not _mouse_captured:
+		_mouse_captured = true
+		mouse_capture_changed.emit(true)
+
+
+func release_mouse() -> void:
+	if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if _mouse_captured:
+		_mouse_captured = false
+		mouse_capture_changed.emit(false)
+
+
+func teleport_to(pos: Vector3, body_yaw: float, seat_camera_yaw: Variant = null) -> void:
+	global_position = pos
+	velocity = Vector3.ZERO
+	_was_grounded = true
+	if avatar_root != null:
+		avatar_root.quaternion = Quaternion(Vector3.UP, body_yaw)
+	if seat_camera_yaw is float or seat_camera_yaw is int:
+		cam_yaw = float(seat_camera_yaw)
+	if avatar_ctrl != null:
+		avatar_ctrl.reset_spring_bones()
+	coords_updated.emit(global_position)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not input_enabled:
+		return
+
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed and not user_input_suppressed:
+			capture_mouse()
+		elif mb.button_index == MOUSE_BUTTON_RIGHT:
+			_right_dragging = mb.pressed
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed and camera_mode == "third":
+			cam_dist = clampf(cam_dist - 0.35, 1.6, 12.0)
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed and camera_mode == "third":
+			cam_dist = clampf(cam_dist + 0.35, 1.6, 12.0)
+	elif event is InputEventMouseMotion:
+		if _mouse_captured or _right_dragging:
+			var mm := event as InputEventMouseMotion
+			var sens := 0.0026
+			cam_yaw -= mm.relative.x * sens
+			var pitch_min := -1.35 if camera_mode == "first" else -0.25
+			var pitch_max := 1.35 if camera_mode == "first" else 1.25
+			cam_pitch = clampf(cam_pitch + mm.relative.y * sens, pitch_min, pitch_max)
+	elif event is InputEventKey:
+		var k := event as InputEventKey
+		if not k.pressed or k.echo:
+			return
+		if k.keycode == KEY_ESCAPE:
+			release_mouse()
+			return
+		if user_input_suppressed:
+			return
+		if k.keycode == KEY_F5:
+			var next_mode := "first" if camera_mode == "third" else "third"
+			set_camera_mode(next_mode)
+			camera_mode_toggled.emit(next_mode)
+		elif k.keycode == KEY_C:
+			posture = "stand" if posture == "crouch" else "crouch"
+			_apply_camera_layers()
+		elif k.keycode == KEY_Z:
+			posture = "stand" if posture == "prone" else "prone"
+			_apply_camera_layers()
+		elif k.keycode == KEY_R:
+			posture = "stand"
+			teleport_to(Vector3.ZERO, 0.0, PI)
+
+
+func _physics_process(delta: float) -> void:
+	if not input_enabled:
+		return
+	var dt := minf(delta, 0.05)
+	var locomotion := _step_movement(dt)
+	if avatar_ctrl != null:
+		avatar_ctrl.update_local(dt, locomotion)
+	_update_camera(dt)
+
+	_sync_acc += dt
+	if _sync_acc >= SYNC_INTERVAL:
+		_sync_acc = 0.0
+		var body_rot := avatar_root.quaternion if avatar_root != null else Quaternion.IDENTITY
+		transform_sample.emit(global_position, body_rot)
+		if avatar_ctrl != null:
+			var osc := avatar_ctrl.sample_vmc_bundle()
+			if not osc.is_empty():
+				vmc_sample.emit(osc)
+
+
+func _step_movement(dt: float) -> Dictionary:
+	var move_x := 0.0
+	var move_z := 0.0
+	if not user_input_suppressed:
+		if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+			move_z += 1.0
+		if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+			move_z -= 1.0
+		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+			move_x -= 1.0
+		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+			move_x += 1.0
+
+	var is_moving := absf(move_x) > 0.01 or absf(move_z) > 0.01
+	var shift_held := not user_input_suppressed and Input.is_key_pressed(KEY_SHIFT)
+	var is_sprinting := false
+	var speed := WALK_SPEED
+	if posture == "prone":
+		speed = PRONE_SPEED
+	elif posture == "crouch":
+		speed = CROUCH_SPEED
+	elif shift_held and is_moving:
+		speed = SPRINT_SPEED
+		is_sprinting = true
+
+	var active_speed := speed if is_moving else 0.0
+	if is_moving:
+		var forward := Vector3(-sin(cam_yaw), 0.0, -cos(cam_yaw))
+		var right := Vector3(cos(cam_yaw), 0.0, -sin(cam_yaw))
+		var dir := (forward * move_z + right * move_x).normalized()
+		velocity.x = dir.x * speed
+		velocity.z = dir.z * speed
+		if camera_mode == "third" and avatar_root != null:
+			var target_yaw := atan2(dir.x, dir.z)
+			var target_q := Quaternion(Vector3.UP, target_yaw)
+			avatar_root.quaternion = avatar_root.quaternion.slerp(target_q, 1.0 - exp(-14.0 * dt))
+	else:
+		velocity.x = 0.0
+		velocity.z = 0.0
+
+	if camera_mode == "first" and avatar_root != null:
+		var face_yaw := cam_yaw + PI
+		var target_q := Quaternion(Vector3.UP, face_yaw)
+		avatar_root.quaternion = avatar_root.quaternion.slerp(target_q, 1.0 - exp(-20.0 * dt))
+
+	var wants_jump := not user_input_suppressed and Input.is_key_pressed(KEY_SPACE)
+	var just_jumped := false
+	if wants_jump and is_on_floor():
+		if posture == "prone" or posture == "crouch":
+			posture = "stand"
+			_apply_camera_layers()
+		else:
+			velocity.y = JUMP_VELOCITY
+			just_jumped = true
+
+	if not is_on_floor():
+		velocity.y -= GRAVITY * dt
+	elif velocity.y < 0.0:
+		velocity.y = 0.0
+
+	move_and_slide()
+
+	# Safety floor clamp at y=0 if world floor isn't reached
+	if global_position.y < 0.0:
+		global_position.y = 0.0
+		if velocity.y < 0.0:
+			velocity.y = 0.0
+
+	var grounded := is_on_floor() or global_position.y <= 0.001
+	var just_landed := (not _was_grounded) and grounded
+	_was_grounded = grounded
+	coords_updated.emit(global_position)
+
+	return {
+		"move_speed": active_speed,
+		"is_sprinting": is_sprinting,
+		"is_grounded": grounded,
+		"vertical_velocity": velocity.y,
+		"just_jumped": just_jumped,
+		"just_landed": just_landed,
+		"posture": posture,
+		"look_pitch": cam_pitch if camera_mode == "first" else 0.0,
+	}
+
+
+func _update_camera(dt: float) -> void:
+	if camera == null:
+		return
+	var target_factor := 0.24 if posture == "prone" else (0.64 if posture == "crouch" else 1.0)
+	var target_third_y := 0.42 if posture == "prone" else (0.92 if posture == "crouch" else 1.35)
+	var target_fwd := 0.28 if (Input.is_key_pressed(KEY_SHIFT) and posture == "stand") else 0.12
+	var cam_blend := 1.0 - exp(-10.0 * clampf(dt, 0.001, 0.1))
+
+	_cam_height_factor += (target_factor - _cam_height_factor) * cam_blend
+	_third_target_y += (target_third_y - _third_target_y) * cam_blend
+	_first_forward_offset += (target_fwd - _first_forward_offset) * cam_blend
+
+	if camera_mode == "first":
+		var eye_h: float = (avatar_ctrl.rest_eye_height if avatar_ctrl != null else 1.52) * _cam_height_factor
+		var eye_pos := Vector3(global_position.x, global_position.y + eye_h, global_position.z)
+		var cam_pos := Vector3(
+			eye_pos.x - sin(cam_yaw) * _first_forward_offset,
+			eye_pos.y,
+			eye_pos.z - cos(cam_yaw) * _first_forward_offset
+		)
+		var cos_pitch := cos(cam_pitch)
+		var look_dir := Vector3(-sin(cam_yaw) * cos_pitch, -sin(cam_pitch), -cos(cam_yaw) * cos_pitch)
+		camera.global_position = cam_pos
+		camera.look_at(cam_pos + look_dir, Vector3.UP)
+		return
+
+	var target := Vector3(global_position.x, global_position.y + _third_target_y, global_position.z)
+	var horiz := cos(cam_pitch) * cam_dist
+	var vert := sin(cam_pitch) * cam_dist
+	var third_pos := Vector3(
+		target.x + sin(cam_yaw) * horiz,
+		target.y + vert,
+		target.z + cos(cam_yaw) * horiz
+	)
+	camera.global_position = third_pos
+	camera.look_at(target, Vector3.UP)

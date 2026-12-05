@@ -1,0 +1,10 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://src/ui/Main.gd" id="1_main"]
+[ext_resource type="Script" path="res://src/world/WorldController.gd" id="2_world"]
+
+[node name="Main" type="Node"]
+script = ExtResource("1_main")
+
+[node name="WorldController" type="Node3D" parent="."]
+script = ExtResource("2_world")

@@ -1,0 +1,570 @@
+extends Node
+
+const BridgeTransport = preload("res://src/net/BridgeTransport.gd")
+const GoSidecarTransport = preload("res://src/net/GoSidecarTransport.gd")
+const OscVmcCodec = preload("res://src/avatar/OscVmcCodec.gd")
+
+signal transport_ready(base_url: String, token: String, pid: int)
+signal transport_error(message: String)
+signal ws_connected()
+signal ws_disconnected(code: int, reason: String)
+
+signal transform_received(player_id: int, pos: Vector3, rot: Quaternion)
+signal vmc_received(player_id: int, osc_bytes: PackedByteArray, is_external_local: bool)
+signal voice_received(player_id: int, flags: int, audio_bytes: PackedByteArray)
+
+signal player_join(player: Dictionary)
+signal player_leave(player_id: int, reason: String)
+signal avatar_updated(ev: Dictionary)
+signal room_switched(ev: Dictionary)
+signal seat_updated(ev: Dictionary)
+signal room_layout_updated(ev: Dictionary)
+signal room_world_updated(ev: Dictionary)
+signal xr_world_sync(ev: Dictionary)
+signal player_role_updated(ev: Dictionary)
+signal server_error(ev: Dictionary)
+signal chat_received(msg: Dictionary)
+signal player_photo(ev: Dictionary)
+signal player_status(ev: Dictionary)
+signal pong_received(rtt_ms: int)
+signal session_disconnected(reason: String)
+
+var transport: BridgeTransport = null
+var player_id: int = 0
+
+var _seq_transform: int = 0
+var _seq_vmc: int = 0
+var _seq_voice: int = 0
+
+
+func _ready() -> void:
+	ensure_transport()
+
+
+func ensure_transport() -> BridgeTransport:
+	if transport == null:
+		set_transport(GoSidecarTransport.new())
+	return transport
+
+
+func set_transport(custom_transport: BridgeTransport) -> void:
+	if transport != null and is_instance_valid(transport):
+		transport.stop()
+		transport.queue_free()
+	transport = custom_transport
+	add_child(transport)
+	transport.transport_ready.connect(_on_transport_ready)
+	transport.transport_error.connect(_on_transport_error)
+	transport.ws_connected.connect(_on_ws_connected)
+	transport.ws_disconnected.connect(_on_ws_disconnected)
+	transport.ws_text_received.connect(_on_ws_text_received)
+	transport.ws_binary_received.connect(_on_ws_binary_received)
+
+
+func start_sidecar(options: Dictionary = {}) -> Dictionary:
+	var tr := ensure_transport()
+	return tr.start(options)
+
+
+func stop_sidecar() -> void:
+	if transport != null:
+		transport.stop()
+	player_id = 0
+	var state := _app_state()
+	if state != null:
+		state.clear_session("sidecar_stopped")
+
+
+func is_sidecar_running() -> bool:
+	return transport != null and transport.is_running()
+
+
+func is_ws_connected() -> bool:
+	return transport != null and transport.is_ws_connected()
+
+
+func _app_state() -> Node:
+	var tree := get_tree()
+	if tree == null or tree.root == null:
+		return null
+	return tree.root.get_node_or_null("AppState")
+
+
+func _on_transport_ready(base_url: String, token: String, pid: int) -> void:
+	transport_ready.emit(base_url, token, pid)
+
+
+func _on_transport_error(message: String) -> void:
+	transport_error.emit(message)
+
+
+func _on_ws_connected() -> void:
+	ws_connected.emit()
+
+
+func _on_ws_disconnected(code: int, reason: String) -> void:
+	ws_disconnected.emit(code, reason)
+
+
+func _on_ws_text_received(text: String) -> void:
+	var parsed: Variant = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return
+	var env: Dictionary = parsed
+	var msg_type := str(env.get("type", ""))
+	var data_val: Variant = env.get("data", {})
+	var data: Dictionary = data_val if typeof(data_val) == TYPE_DICTIONARY else {}
+	var state := _app_state()
+
+	match msg_type:
+		"player_join":
+			if state != null:
+				state.on_ws_player_join(data)
+			player_join.emit(data)
+		"player_leave":
+			var pid := int(data.get("playerId", 0))
+			var reason := str(data.get("reason", "disconnect"))
+			if state != null:
+				state.on_ws_player_leave(pid, reason)
+			player_leave.emit(pid, reason)
+		"avatar_updated":
+			if state != null:
+				state.on_ws_avatar_updated(data)
+			avatar_updated.emit(data)
+		"room_switched":
+			if state != null:
+				state.on_ws_room_switched(data)
+			room_switched.emit(data)
+		"seat_updated":
+			if state != null:
+				state.on_ws_seat_updated(data)
+			seat_updated.emit(data)
+		"room_layout_updated":
+			if state != null:
+				state.on_ws_room_layout_updated(data)
+			room_layout_updated.emit(data)
+		"room_world_updated":
+			if state != null:
+				state.on_ws_room_world_updated(data)
+			room_world_updated.emit(data)
+		"xr_world_sync":
+			if state != null:
+				state.xr_world_sync_received.emit(data)
+			xr_world_sync.emit(data)
+		"player_role_updated":
+			if state != null:
+				state.on_ws_player_role_updated(data)
+			player_role_updated.emit(data)
+		"server_error":
+			if state != null:
+				state.server_error.emit(data)
+			server_error.emit(data)
+		"chat":
+			if state != null:
+				state.chat_received.emit(data)
+			chat_received.emit(data)
+		"player_photo":
+			player_photo.emit(data)
+		"player_status":
+			player_status.emit(data)
+		"pong":
+			var rtt := -1
+			if data.has("rttMs"):
+				rtt = int(data["rttMs"])
+			elif data.has("t"):
+				rtt = maxi(0, Time.get_ticks_msec() - int(data["t"]))
+			if rtt >= 0:
+				if state != null:
+					state.rtt_ms = rtt
+					state.pong_received.emit(rtt)
+				pong_received.emit(rtt)
+		"disconnected":
+			var disc_reason := str(data.get("reason", "disconnected"))
+			player_id = 0
+			if state != null:
+				state.clear_session(disc_reason)
+			session_disconnected.emit(disc_reason)
+
+
+func _on_ws_binary_received(packet: PackedByteArray) -> void:
+	var decoded := OscVmcCodec.decode_binary_frame(packet)
+	if not bool(decoded.get("ok", false)):
+		return
+	var msg_type := int(decoded["msg_type"])
+	var pid := int(decoded["player_id"])
+	var flags := int(decoded["flags"])
+	var payload: PackedByteArray = decoded["payload"]
+
+	match msg_type:
+		OscVmcCodec.MSG_TRANSFORM:
+			var tf := OscVmcCodec.decode_transform_payload(payload)
+			if bool(tf.get("ok", false)):
+				transform_received.emit(pid, tf["pos"], tf["rot"])
+		OscVmcCodec.MSG_VMC_OSC:
+			var is_ext := ((flags & OscVmcCodec.FLAG_VMC_EXTERNAL_LOCAL) != 0) or (pid == 0)
+			vmc_received.emit(pid, payload, is_ext)
+		OscVmcCodec.MSG_VOICE:
+			voice_received.emit(pid, flags, payload)
+
+
+# --- Profiles & Preferences ---
+
+func get_profiles() -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_GET, "/bridge/profiles")
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+func select_profile(uuid: String) -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/profiles/select", {"uuid": uuid})
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+func create_profile(p_name: String = "") -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/profiles/create", {"name": p_name})
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+func update_profile(uuid: String, patch: Dictionary) -> Dictionary:
+	var path := "/bridge/profiles/" + uuid.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_PUT, path, patch)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+func delete_profile(uuid: String) -> Dictionary:
+	var path := "/bridge/profiles/" + uuid.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_DELETE, path)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+func save_camera_mode(camera_mode: String) -> Dictionary:
+	var mode := "first" if camera_mode == "first" else "third"
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_PUT, "/bridge/preferences", {"cameraMode": mode})
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+func save_profile_avatar(uuid: String, data: PackedByteArray, file_name: String) -> Dictionary:
+	var path := "/bridge/profiles/%s/avatar?name=%s" % [uuid.uri_encode(), file_name.uri_encode()]
+	var raw_resp := await ensure_transport().request_raw(HTTPClient.METHOD_POST, path, data, "application/octet-stream")
+	var parsed: Variant = JSON.parse_string(raw_resp.get("body", PackedByteArray()).get_string_from_utf8())
+	var out := {"ok": bool(raw_resp.get("ok", false)), "status": int(raw_resp.get("status", 0)), "data": parsed, "error": str(raw_resp.get("error", ""))}
+	if bool(out["ok"]) and _app_state() != null:
+		_app_state().apply_profile_store(parsed)
+	return out
+
+
+func clear_profile_avatar(uuid: String) -> Dictionary:
+	var path := "/bridge/profiles/" + uuid.uri_encode() + "/avatar"
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_DELETE, path)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+# --- Model Library ---
+
+func add_models(paths: Array) -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/models/add", {"paths": paths})
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+func import_model_bytes(data: PackedByteArray, file_name: String) -> Dictionary:
+	var path := "/bridge/models/import?name=" + file_name.uri_encode()
+	var raw_resp := await ensure_transport().request_raw(HTTPClient.METHOD_POST, path, data, "application/octet-stream")
+	var parsed: Variant = JSON.parse_string(raw_resp.get("body", PackedByteArray()).get_string_from_utf8())
+	var out := {"ok": bool(raw_resp.get("ok", false)), "status": int(raw_resp.get("status", 0)), "data": parsed, "error": str(raw_resp.get("error", ""))}
+	if bool(out["ok"]) and _app_state() != null:
+		_app_state().apply_profile_store(parsed)
+	return out
+
+
+func rename_model(model_id: String, alias: String) -> Dictionary:
+	var path := "/bridge/models/" + model_id.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_PUT, path, {"alias": alias})
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+func relocate_model(model_id: String, file_path: String) -> Dictionary:
+	var path := "/bridge/models/" + model_id.uri_encode() + "/relocate"
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, path, {"path": file_path})
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+func remove_model(model_id: String) -> Dictionary:
+	var path := "/bridge/models/" + model_id.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_DELETE, path)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+func select_model(model_id: String, wear_now: bool = false) -> Dictionary:
+	var path := "/bridge/models/" + model_id.uri_encode() + "/select"
+	if wear_now:
+		path += "?wear=1"
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, path)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		var data: Variant = resp.get("data")
+		_app_state().apply_profile_store(data)
+		if typeof(data) == TYPE_DICTIONARY and not str(data.get("plainHash", "")).is_empty():
+			_app_state().local_avatar_changed.emit(str(data["plainHash"]))
+	return resp
+
+
+# --- Servers & Discovery & Embedded Server ---
+
+func add_server(srv: Dictionary) -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/servers", srv)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+func update_server(server_id: String, srv: Dictionary) -> Dictionary:
+	var path := "/bridge/servers/" + server_id.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_PUT, path, srv)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+func delete_server(server_id: String) -> Dictionary:
+	var path := "/bridge/servers/" + server_id.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_DELETE, path)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_profile_store(resp.get("data"))
+	return resp
+
+
+func ping_servers(targets: Array) -> Dictionary:
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/servers/ping", {"targets": targets})
+
+
+func discover_lan_servers(port: int = 25545) -> Dictionary:
+	return await ensure_transport().request_json(HTTPClient.METHOD_GET, "/bridge/discover?port=%d" % port)
+
+
+func get_embedded_server_status() -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_GET, "/bridge/embedded-server/status")
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_embedded_status(resp.get("data"))
+	return resp
+
+
+func save_embedded_server_config(cfg: Dictionary) -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_PUT, "/bridge/embedded-server/config", cfg)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_embedded_status(resp.get("data"))
+	return resp
+
+
+func start_embedded_server(cfg: Dictionary) -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/embedded-server/start", cfg)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_embedded_status(resp.get("data"))
+	return resp
+
+
+func stop_embedded_server() -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/embedded-server/stop")
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_embedded_status(resp.get("data"))
+	return resp
+
+
+# --- World Session ---
+
+func connect_to_server(
+	server_addr: String,
+	player_name: String,
+	password: String = "",
+	uuid: String = "",
+	room_id: int = -1,
+	client_type: int = 2
+) -> Dictionary:
+	var payload: Dictionary = {
+		"serverAddr": server_addr,
+		"name": player_name,
+		"password": password,
+		"uuid": uuid,
+		"clientType": client_type,
+	}
+	if room_id >= 0:
+		payload["roomId"] = room_id
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/connect", payload)
+	if bool(resp.get("ok", false)):
+		var welcome: Variant = resp.get("data")
+		if typeof(welcome) == TYPE_DICTIONARY:
+			player_id = int(welcome.get("playerId", 0))
+			if _app_state() != null:
+				_app_state().apply_welcome(welcome, server_addr)
+	return resp
+
+
+func disconnect_from_server() -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/disconnect")
+	player_id = 0
+	if _app_state() != null:
+		_app_state().clear_session("client_disconnect")
+	return resp
+
+
+func get_status() -> Dictionary:
+	return await ensure_transport().request_json(HTTPClient.METHOD_GET, "/bridge/status")
+
+
+func send_chat(text: String) -> Dictionary:
+	var trimmed := text.strip_edges()
+	if trimmed.is_empty():
+		return {"ok": false, "status": 0, "error": "empty chat"}
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/chat", {"text": trimmed})
+
+
+func fetch_rooms() -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_GET, "/bridge/rooms")
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		var data: Variant = resp.get("data")
+		if typeof(data) == TYPE_DICTIONARY and data.has("rooms") and typeof(data["rooms"]) == TYPE_ARRAY:
+			_app_state().rooms = data["rooms"].duplicate(true)
+			_app_state().rooms_updated.emit(_app_state().rooms)
+	return resp
+
+
+func create_room(room_name: String, layout_type: int = -1, round_radius: float = 0.0) -> Dictionary:
+	var payload: Dictionary = {"name": room_name}
+	if layout_type >= 0:
+		payload["layoutType"] = layout_type
+	if round_radius > 0.0:
+		payload["roundRadius"] = round_radius
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/rooms/create", payload)
+
+
+func switch_room(room_id: int) -> Dictionary:
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/rooms/switch", {"roomId": room_id})
+
+
+func select_seat(seat_index: int) -> Dictionary:
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/seat/select", {"seatIndex": seat_index})
+
+
+func update_room_layout(layout_type: int, round_radius: float = 0.0) -> Dictionary:
+	var payload: Dictionary = {"layoutType": layout_type}
+	if round_radius > 0.0:
+		payload["roundRadius"] = round_radius
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/rooms/layout", payload)
+
+
+func update_room_world(action: String, world_type: String, world_asset_hash: String = "") -> Dictionary:
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/rooms/world", {
+		"action": action,
+		"worldType": world_type,
+		"worldAssetHash": world_asset_hash,
+	})
+
+
+func set_world_subscribed(subscribed: bool) -> Dictionary:
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/world/subscribe", {"subscribed": subscribed})
+
+
+func send_xr_world_sync(payload: Dictionary) -> Dictionary:
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/xr/world-sync", payload)
+
+
+func update_player_role(target_player_id: int, uuid: String, is_admin: bool) -> Dictionary:
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/players/role", {
+		"playerId": target_player_id,
+		"uuid": uuid,
+		"isAdmin": is_admin,
+	})
+
+
+# --- Avatars ---
+
+func upload_avatar(data: PackedByteArray, file_name: String) -> Dictionary:
+	var path := "/bridge/avatar/upload?name=" + file_name.uri_encode()
+	var raw_resp := await ensure_transport().request_raw(HTTPClient.METHOD_POST, path, data, "application/octet-stream")
+	var parsed: Variant = JSON.parse_string(raw_resp.get("body", PackedByteArray()).get_string_from_utf8())
+	var out := {"ok": bool(raw_resp.get("ok", false)), "status": int(raw_resp.get("status", 0)), "data": parsed, "error": str(raw_resp.get("error", ""))}
+	if bool(out["ok"]) and _app_state() != null and typeof(parsed) == TYPE_DICTIONARY:
+		var h := str(parsed.get("hash", ""))
+		if not h.is_empty():
+			_app_state().avatar_bytes_cache[h] = data
+	return out
+
+
+func restore_saved_avatar() -> Dictionary:
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/avatar/restore")
+
+
+func fetch_local_plain_avatar(plain_hash: String) -> Dictionary:
+	var cache_key := "local:" + plain_hash
+	var state := _app_state()
+	if state != null and state.avatar_bytes_cache.has(cache_key):
+		return {"ok": true, "status": 200, "body": state.avatar_bytes_cache[cache_key], "error": ""}
+	var path := "/bridge/avatar/local/" + plain_hash.uri_encode()
+	var resp := await ensure_transport().request_raw(HTTPClient.METHOD_GET, path, PackedByteArray(), "")
+	if bool(resp.get("ok", false)) and state != null:
+		state.avatar_bytes_cache[cache_key] = resp["body"]
+	return resp
+
+
+func fetch_avatar(avatar_hash: String, encrypted: bool = false, iv: String = "") -> Dictionary:
+	var cache_key := "%s|%s|%s" % [avatar_hash, "1" if encrypted else "0", iv]
+	var state := _app_state()
+	if state != null and state.avatar_bytes_cache.has(cache_key):
+		return {"ok": true, "status": 200, "body": state.avatar_bytes_cache[cache_key], "error": ""}
+	var path := "/bridge/avatar/" + avatar_hash.uri_encode()
+	var query_parts: Array[String] = []
+	if encrypted:
+		query_parts.append("encrypted=1")
+	if not iv.is_empty():
+		query_parts.append("iv=" + iv.uri_encode())
+	if not query_parts.is_empty():
+		path += "?" + "&".join(query_parts)
+	var resp := await ensure_transport().request_raw(HTTPClient.METHOD_GET, path, PackedByteArray(), "")
+	if bool(resp.get("ok", false)) and state != null:
+		state.avatar_bytes_cache[cache_key] = resp["body"]
+	return resp
+
+
+# --- High-frequency Binary Upstreams ---
+
+func send_transform(pos: Vector3, rot: Quaternion) -> Error:
+	if player_id <= 0 or transport == null or not transport.is_ws_connected():
+		return ERR_UNAVAILABLE
+	_seq_transform += 1
+	var frame := OscVmcCodec.encode_transform_frame(player_id, _seq_transform, pos, rot)
+	return transport.send_ws_binary(frame)
+
+
+func send_vmc(osc_payload: PackedByteArray, flags: int = 0) -> Error:
+	if player_id <= 0 or transport == null or not transport.is_ws_connected():
+		return ERR_UNAVAILABLE
+	_seq_vmc += 1
+	var frame := OscVmcCodec.encode_vmc_frame(player_id, _seq_vmc, osc_payload, flags)
+	return transport.send_ws_binary(frame)
+
+
+func send_voice(codec_flag: int, audio_payload: PackedByteArray) -> Error:
+	if player_id <= 0 or transport == null or not transport.is_ws_connected():
+		return ERR_UNAVAILABLE
+	_seq_voice += 1
+	var frame := OscVmcCodec.encode_voice_frame(player_id, _seq_voice, codec_flag, audio_payload)
+	return transport.send_ws_binary(frame)
