@@ -55,9 +55,12 @@ func _build_environment() -> void:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.06, 0.09, 0.16, 1.0)
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = 1.0
+	env.tonemap_white = 1.6
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.75, 0.82, 0.96, 1.0)
-	env.ambient_light_energy = 0.55
+	env.ambient_light_color = Color(0.78, 0.84, 0.96, 1.0)
+	env.ambient_light_energy = 0.30
 
 	var world_env := WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
@@ -67,7 +70,7 @@ func _build_environment() -> void:
 	sun_light = DirectionalLight3D.new()
 	sun_light.name = "SunLight"
 	sun_light.light_color = Color.WHITE
-	sun_light.light_energy = 1.25
+	sun_light.light_energy = 0.82
 	sun_light.shadow_enabled = true
 	sun_light.position = Vector3(12.0, 20.0, 10.0)
 	sun_light.look_at_from_position(Vector3(12.0, 20.0, 10.0), Vector3.ZERO, Vector3.UP)
@@ -95,7 +98,7 @@ func _build_default_world() -> void:
 	plane.size = Vector2(120.0, 120.0)
 	floor_mesh.mesh = plane
 	var floor_mat := StandardMaterial3D.new()
-	floor_mat.albedo_color = Color(0.102, 0.133, 0.196, 1.0)
+	floor_mat.albedo_color = Color(0.13, 0.17, 0.25, 1.0)
 	floor_mat.roughness = 0.9
 	floor_mesh.material_override = floor_mat
 	floor_body.add_child(floor_mesh)
@@ -108,7 +111,7 @@ func _build_default_world() -> void:
 
 	# Four reference pillars at (±8, ±8)
 	var pillar_mat := StandardMaterial3D.new()
-	pillar_mat.albedo_color = Color(0.17, 0.23, 0.33, 1.0)
+	pillar_mat.albedo_color = Color(0.21, 0.28, 0.40, 1.0)
 	pillar_mat.roughness = 0.6
 	var ring_points: Array[Vector2] = [
 		Vector2(8.0, 8.0),

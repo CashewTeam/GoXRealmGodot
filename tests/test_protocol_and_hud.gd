@@ -536,6 +536,21 @@ func _test_floor_seat_pad_orientation() -> bool:
 			wc.queue_free()
 			return false
 
+	if not _assert_true(wc.sun_light != null and wc.sun_light.light_energy <= 1.0, "sun_light energy should be <= 1.0"):
+		wc.queue_free()
+		return false
+	var world_env := wc.get_node_or_null("WorldEnvironment") as WorldEnvironment
+	if not _assert_true(world_env != null and world_env.environment != null, "WorldEnvironment missing"):
+		wc.queue_free()
+		return false
+	var env := world_env.environment
+	if not _assert_true(env.tonemap_mode == Environment.TONE_MAPPER_FILMIC, "expected TONE_MAPPER_FILMIC"):
+		wc.queue_free()
+		return false
+	if not _assert_true(env.tonemap_white > 1.0 and env.ambient_light_energy <= 0.4, "expected balanced FILMIC tonemap_white and ambient_light_energy"):
+		wc.queue_free()
+		return false
+
 	wc.queue_free()
 	return true
 

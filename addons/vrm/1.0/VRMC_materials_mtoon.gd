@@ -317,10 +317,10 @@ func _assign_texture(new_mat: ShaderMaterial, gltf_images: Array[Texture2D], glt
 func _assign_color(new_mat: ShaderMaterial, has_alpha: bool, property_name: String, color_array: Array) -> void:
 	var col: Color
 	if has_alpha:
-		col = Color(color_array[0], color_array[1], color_array[2], color_array[3])
+		col = Color(maxf(0.0, float(color_array[0])), maxf(0.0, float(color_array[1])), maxf(0.0, float(color_array[2])), clampf(float(color_array[3]), 0.0, 1.0))
 	else:
-		col = Color(color_array[0], color_array[1], color_array[2])
-
+		col = Color(maxf(0.0, float(color_array[0])), maxf(0.0, float(color_array[1])), maxf(0.0, float(color_array[2])))
+	col = col.linear_to_srgb()
 	_assign_property(new_mat, property_name, col)
 
 

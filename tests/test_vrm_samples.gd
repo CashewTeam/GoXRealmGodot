@@ -133,6 +133,26 @@ func _verify_vrm1_extras(av: VrmLoaderScript.LoadedVrmAvatar, path: String) -> b
 		_fail("expected MToon ShaderMaterial on VRM 1.0 %s" % path.get_file())
 		return false
 
+	if path.get_file() == "VRM1_Constraint_Twist_Sample.vrm":
+		var checked_skin_shade := false
+		for mi in av.mesh_instances:
+			if mi.mesh == null:
+				continue
+			for s in range(mi.mesh.get_surface_count()):
+				var mat := mi.mesh.surface_get_material(s)
+				if mat is ShaderMaterial and mat.resource_name == "Body_00_SKIN":
+					var shade_col: Color = (mat as ShaderMaterial).get_shader_parameter("_ShadeColor")
+					if shade_col.g <= 0.78 or shade_col.g >= 0.85:
+						_fail("expected VRM 1.0 Body_00_SKIN _ShadeColor linear->sRGB g in (0.78, 0.85), got %.4f" % shade_col.g)
+						return false
+					checked_skin_shade = true
+					break
+			if checked_skin_shade:
+				break
+		if not checked_skin_shade:
+			_fail("missing Body_00_SKIN ShaderMaterial on VRM1_Constraint_Twist_Sample.vrm")
+			return false
+
 	var applier := av.root.get_node_or_null("BoneNodeConstraintApplier")
 	if applier != null:
 		applier.call("_ready")
