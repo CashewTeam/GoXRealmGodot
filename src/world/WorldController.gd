@@ -5,6 +5,8 @@ const SeatingMath = preload("res://src/world/SeatingMath.gd")
 const LocalPlayerController = preload("res://src/avatar/LocalPlayerController.gd")
 const VrmAvatarController = preload("res://src/avatar/VrmAvatarController.gd")
 const OverheadHud3D = preload("res://src/world/OverheadHud3D.gd")
+const XrMeshWorld = preload("res://src/world/XrMeshWorld.gd")
+const VoiceEngine = preload("res://src/audio/VoiceEngine.gd")
 
 signal local_coords_updated(pos: Vector3)
 
@@ -25,12 +27,16 @@ var session_active: bool = false
 var default_world_group: Node3D = null
 var seating_guides_group: Node3D = null
 var xr_world_root: Node3D = null
+var xr_fallback_grid: MeshInstance3D = null
+var xr_mesh_world: XrMeshWorld = null
+var voice_engine: VoiceEngine = null
 var idle_camera: Camera3D = null
 var local_player: LocalPlayerController = null
 var sun_light: DirectionalLight3D = null
 
 var _idle_orbit_t: float = 0.0
 var _remotes: Dictionary = {} # int player_id -> RemotePlayerEntry
+var _default_colliders: Array[CollisionShape3D] = []
 
 
 func _ready() -> void:
@@ -38,6 +44,7 @@ func _ready() -> void:
 	_build_default_world()
 	_build_seating_guides(SeatingMath.ROOM_LAYOUT_ROUND, SeatingMath.DEFAULT_ROUND_RADIUS)
 	_build_idle_camera()
+	_build_voice_engine()
 	_build_local_player()
 	_connect_bridge_signals()
 
@@ -79,6 +86,7 @@ func _build_default_world() -> void:
 	floor_col.shape = floor_shape
 	floor_col.position = Vector3(0.0, -0.1, 0.0)
 	floor_body.add_child(floor_col)
+	_default_colliders.append(floor_col)
 
 	var floor_mesh := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
@@ -115,6 +123,7 @@ func _build_default_world() -> void:
 		cyl_col.height = 3.2
 		p_col.shape = cyl_col
 		p_body.add_child(p_col)
+		_default_colliders.append(p_col)
 
 		var p_mesh := MeshInstance3D.new()
 		var cyl := CylinderMesh.new()
@@ -131,6 +140,13 @@ func _build_default_world() -> void:
 	xr_world_root.name = "XrWorldRoot"
 	xr_world_root.visible = false
 	add_child(xr_world_root)
+
+	xr_fallback_grid = _create_grid_mesh(60, 1.0, Color(0.165, 0.231, 0.345, 0.7), Color(0.102, 0.141, 0.212, 0.5))
+	xr_fallback_grid.position.y = -0.02
+	xr_world_root.add_child(xr_fallback_grid)
+
+	xr_mesh_world = XrMeshWorld.new()
+	xr_world_root.add_child(xr_mesh_world)
 
 
 func _create_grid_mesh(size: int, step: float, axis_color: Color, line_color: Color) -> MeshInstance3D:
@@ -206,6 +222,15 @@ func _build_idle_camera() -> void:
 	idle_camera.look_at(Vector3(0.0, 1.2, 0.0), Vector3.UP)
 
 
+func _build_voice_engine() -> void:
+	voice_engine = VoiceEngine.new()
+	voice_engine.name = "VoiceEngine"
+	add_child(voice_engine)
+	voice_engine.voice_frame_ready.connect(_on_voice_frame_ready)
+	voice_engine.local_activity.connect(_on_local_voice_activity)
+	voice_engine.remote_activity.connect(_on_remote_voice_activity)
+
+
 func _build_local_player() -> void:
 	local_player = LocalPlayerController.new()
 	local_player.name = "LocalPlayer"
@@ -215,6 +240,10 @@ func _build_local_player() -> void:
 	local_player.vmc_sample.connect(_on_local_vmc_sample)
 	local_player.coords_updated.connect(func(pos: Vector3) -> void: local_coords_updated.emit(pos))
 	local_player.camera_mode_toggled.connect(_on_local_camera_mode_toggled)
+	local_player.ptt_changed.connect(func(pressed: bool) -> void:
+		if voice_engine != null:
+			voice_engine.set_ptt_pressed(pressed)
+	)
 
 
 func _connect_bridge_signals() -> void:
@@ -229,11 +258,14 @@ func _connect_bridge_signals() -> void:
 		state.room_switched.connect(_on_room_switched)
 		state.seat_updated.connect(_on_seat_updated)
 		state.room_layout_updated.connect(_on_room_layout_updated)
+		state.room_world_updated.connect(_on_room_world_updated)
+		state.xr_world_sync_received.connect(_on_xr_world_sync_received)
 		state.chat_received.connect(_on_chat_received)
 		state.camera_mode_changed.connect(_on_state_camera_mode_changed)
 	if client != null:
 		client.transform_received.connect(_on_remote_transform)
 		client.vmc_received.connect(_on_remote_vmc)
+		client.voice_received.connect(_on_remote_voice)
 
 
 func _process(delta: float) -> void:
@@ -290,6 +322,7 @@ func _on_session_connected(welcome: Dictionary) -> void:
 	var layout_type: int = int(welcome.get("roomLayoutType", 0))
 	var round_radius: float = float(welcome.get("roomRoundRadius", SeatingMath.DEFAULT_ROUND_RADIUS))
 	_build_seating_guides(layout_type, round_radius)
+	set_world_type(str(welcome.get("roomWorldType", "default")))
 
 	var local_pid := int(welcome.get("playerId", 0))
 	var local_seat := int(welcome.get("seatIndex", 1))
@@ -309,6 +342,9 @@ func _on_session_connected(welcome: Dictionary) -> void:
 func _on_session_disconnected(_reason: String) -> void:
 	session_active = false
 	_clear_remotes()
+	if voice_engine != null:
+		voice_engine.stop_mic()
+	set_world_type("default")
 	if local_player != null:
 		local_player.set_active(false)
 	if idle_camera != null:
@@ -350,6 +386,7 @@ func _on_room_switched(ev: Dictionary) -> void:
 	var layout_type: int = int(ev.get("roomLayoutType", 0))
 	var round_radius: float = float(ev.get("roomRoundRadius", SeatingMath.DEFAULT_ROUND_RADIUS))
 	_build_seating_guides(layout_type, round_radius)
+	set_world_type(str(ev.get("roomWorldType", "default")))
 
 	var plist: Variant = ev.get("players", [])
 	if typeof(plist) == TYPE_ARRAY:
@@ -383,6 +420,57 @@ func _on_room_layout_updated(ev: Dictionary) -> void:
 	var layout_type := int(ev.get("layoutType", ev.get("roomLayoutType", 0)))
 	var round_radius := float(ev.get("roundRadius", ev.get("roomRoundRadius", SeatingMath.DEFAULT_ROUND_RADIUS)))
 	_build_seating_guides(layout_type, round_radius)
+
+
+func _on_room_world_updated(ev: Dictionary) -> void:
+	set_world_type(str(ev.get("worldType", "default")))
+
+
+func _on_xr_world_sync_received(ev: Dictionary) -> void:
+	if xr_mesh_world != null:
+		xr_mesh_world.apply_sync(ev)
+
+
+func set_world_type(world_type: String) -> void:
+	var is_xr := (world_type.strip_edges().to_lower() == "xr")
+	if default_world_group != null:
+		default_world_group.visible = not is_xr
+	for c in _default_colliders:
+		if is_instance_valid(c):
+			c.disabled = is_xr
+	if xr_world_root != null:
+		xr_world_root.visible = is_xr
+	if xr_mesh_world != null:
+		xr_mesh_world.set_collision_enabled(is_xr)
+		if not is_xr:
+			xr_mesh_world.clear()
+	if local_player != null:
+		local_player.xr_mode = is_xr
+
+
+func _on_voice_frame_ready(codec_flag: int, pcm_bytes: PackedByteArray) -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	if client != null and session_active:
+		client.send_voice(codec_flag, pcm_bytes)
+
+
+func _on_local_voice_activity(rms: float, _transmitting: bool) -> void:
+	if local_player != null and local_player.avatar_ctrl != null:
+		local_player.avatar_ctrl.set_voice_rms(rms)
+
+
+func _on_remote_voice(pid: int, flags: int, audio_bytes: PackedByteArray) -> void:
+	if voice_engine != null:
+		voice_engine.handle_remote_voice(pid, flags, audio_bytes)
+
+
+func _on_remote_voice_activity(pid: int, rms: float, speaking: bool) -> void:
+	if _remotes.has(pid):
+		var r: RemotePlayerEntry = _remotes[pid]
+		if r.avatar_ctrl != null:
+			r.avatar_ctrl.set_voice_rms(rms)
+		if r.hud_3d != null and speaking:
+			r.hud_3d.set_speaking(true)
 
 
 func _on_chat_received(msg: Dictionary) -> void:
@@ -462,6 +550,8 @@ func _spawn_or_update_remote(player: Dictionary) -> void:
 			if entry.hud_3d != null and entry.avatar_ctrl != null:
 				entry.hud_3d.set_base_height(entry.avatar_ctrl.head_height)
 		)
+		if voice_engine != null:
+			voice_engine.attach_remote_player(pid, entry.root, entry.avatar_ctrl.rest_eye_height)
 		_remotes[pid] = entry
 
 	entry.player_name = str(player.get("name", "Player %d" % pid))
@@ -541,6 +631,8 @@ func _load_remote_avatar_if_needed(
 
 
 func _remove_remote(pid: int) -> void:
+	if voice_engine != null:
+		voice_engine.remove_remote_player(pid)
 	if not _remotes.has(pid):
 		return
 	var r: RemotePlayerEntry = _remotes[pid]
@@ -550,6 +642,8 @@ func _remove_remote(pid: int) -> void:
 
 
 func _clear_remotes() -> void:
+	if voice_engine != null:
+		voice_engine.clear_remote_players()
 	for pid in _remotes.keys():
 		var r: RemotePlayerEntry = _remotes[pid]
 		if r.root != null and is_instance_valid(r.root):

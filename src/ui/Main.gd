@@ -17,6 +17,10 @@ var _embedded_label: Label = null
 var _hud_root: Control = null
 var _hud_top_label: Label = null
 var _hud_cam_btn: Button = null
+var _hud_mic_btn: Button = null
+var _hud_voice_mode_btn: Button = null
+var _hud_wire_btn: Button = null
+var _hud_labels_btn: Button = null
 var _hud_vrm_btn: Button = null
 var _hud_disc_btn: Button = null
 var _chat_log: RichTextLabel = null
@@ -164,6 +168,26 @@ func _build_ui() -> void:
 	_hud_cam_btn.text = "3P [F5]"
 	_hud_cam_btn.pressed.connect(_on_toggle_camera_pressed)
 	top_hbox.add_child(_hud_cam_btn)
+
+	_hud_mic_btn = Button.new()
+	_hud_mic_btn.text = "Mic: Off"
+	_hud_mic_btn.pressed.connect(_on_toggle_mic_pressed)
+	top_hbox.add_child(_hud_mic_btn)
+
+	_hud_voice_mode_btn = Button.new()
+	_hud_voice_mode_btn.text = "Mode: VAD"
+	_hud_voice_mode_btn.pressed.connect(_on_toggle_voice_mode_pressed)
+	top_hbox.add_child(_hud_voice_mode_btn)
+
+	_hud_wire_btn = Button.new()
+	_hud_wire_btn.text = "XR Wire"
+	_hud_wire_btn.pressed.connect(_on_toggle_xr_wire_pressed)
+	top_hbox.add_child(_hud_wire_btn)
+
+	_hud_labels_btn = Button.new()
+	_hud_labels_btn.text = "XR Labels"
+	_hud_labels_btn.pressed.connect(_on_toggle_xr_labels_pressed)
+	top_hbox.add_child(_hud_labels_btn)
 
 	_hud_vrm_btn = Button.new()
 	_hud_vrm_btn.text = "Wear VRM"
@@ -385,6 +409,44 @@ func _on_toggle_camera_pressed() -> void:
 		state.set_camera_mode_local(next_mode)
 	if client != null:
 		client.save_camera_mode(next_mode)
+
+
+func _on_toggle_mic_pressed() -> void:
+	if world_ctrl == null or world_ctrl.voice_engine == null:
+		return
+	var ve := world_ctrl.voice_engine
+	if not ve.mic_active:
+		ve.start_mic()
+		ve.set_muted(false)
+		_hud_mic_btn.text = "Mic: On"
+	else:
+		ve.set_muted(not ve.muted)
+		_hud_mic_btn.text = "Mic: Muted" if ve.muted else "Mic: On"
+
+
+func _on_toggle_voice_mode_pressed() -> void:
+	if world_ctrl == null or world_ctrl.voice_engine == null:
+		return
+	var ve := world_ctrl.voice_engine
+	var next := "ptt" if ve.mode == "vad" else "vad"
+	ve.set_mode(next)
+	_hud_voice_mode_btn.text = "Mode: PTT [V]" if next == "ptt" else "Mode: VAD"
+
+
+func _on_toggle_xr_wire_pressed() -> void:
+	if world_ctrl == null or world_ctrl.xr_mesh_world == null:
+		return
+	var xm := world_ctrl.xr_mesh_world
+	xm.set_wireframe_enabled(not xm.wireframe_enabled)
+	_hud_wire_btn.text = "XR Wire: On" if xm.wireframe_enabled else "XR Wire"
+
+
+func _on_toggle_xr_labels_pressed() -> void:
+	if world_ctrl == null or world_ctrl.xr_mesh_world == null:
+		return
+	var xm := world_ctrl.xr_mesh_world
+	xm.set_labels_visible(not xm.labels_visible)
+	_hud_labels_btn.text = "XR Labels: On" if xm.labels_visible else "XR Labels: Off"
 
 
 func _on_camera_mode_changed(mode: String) -> void:

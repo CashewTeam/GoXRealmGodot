@@ -9,6 +9,7 @@ signal vmc_sample(osc_bytes: PackedByteArray)
 signal coords_updated(pos: Vector3)
 signal camera_mode_toggled(mode: String)
 signal mouse_capture_changed(captured: bool)
+signal ptt_changed(pressed: bool)
 
 const WALK_SPEED := 3.6
 const SPRINT_SPEED := 6.6
@@ -20,6 +21,7 @@ const SYNC_INTERVAL := 0.04 # 25Hz
 
 var input_enabled: bool = false
 var user_input_suppressed: bool = false
+var xr_mode: bool = false
 var camera_mode: String = "third" # "third" or "first"
 var posture: String = "stand" # "stand" | "crouch" | "prone"
 
@@ -168,7 +170,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			cam_pitch = clampf(cam_pitch + mm.relative.y * sens, pitch_min, pitch_max)
 	elif event is InputEventKey:
 		var k := event as InputEventKey
-		if not k.pressed or k.echo:
+		if k.echo:
+			return
+		if k.keycode == KEY_V and not user_input_suppressed:
+			ptt_changed.emit(k.pressed)
+			return
+		if not k.pressed:
 			return
 		if k.keycode == KEY_ESCAPE:
 			release_mouse()
@@ -272,13 +279,17 @@ func _step_movement(dt: float) -> Dictionary:
 
 	move_and_slide()
 
-	# Safety floor clamp at y=0 if world floor isn't reached
-	if global_position.y < 0.0:
-		global_position.y = 0.0
-		if velocity.y < 0.0:
-			velocity.y = 0.0
+	if not xr_mode:
+		# Safety floor clamp at y=0 in default flat world
+		if global_position.y < 0.0:
+			global_position.y = 0.0
+			if velocity.y < 0.0:
+				velocity.y = 0.0
+	elif global_position.y < -20.0:
+		# Safety respawn in XR multi-floor world if falling out of bounds
+		teleport_to(Vector3(0.0, 1.0, 0.0), 0.0)
 
-	var grounded := is_on_floor() or global_position.y <= 0.001
+	var grounded := is_on_floor() or (not xr_mode and global_position.y <= 0.001)
 	var just_landed := (not _was_grounded) and grounded
 	_was_grounded = grounded
 	coords_updated.emit(global_position)

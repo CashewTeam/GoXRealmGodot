@@ -32,3 +32,7 @@ enabled=PackedStringArray("res://addons/Godot-MToon-Shader/plugin.cfg", "res://a
 [physics]
 
 3d/physics_engine="Jolt Physics"
+
+[audio]
+
+driver/enable_input=true
