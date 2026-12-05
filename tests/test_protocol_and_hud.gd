@@ -254,7 +254,29 @@ func _test_ui_layout_1280x800() -> bool:
 		host.queue_free()
 		return false
 
-	# Check ESC open + expr debug open
+	# Check ESC open + expr debug open with populated room & seats
+	var st := AppStateScript.new()
+	st.name = "AppState"
+	root.add_child(st)
+	st.apply_welcome({
+		"playerId": 1,
+		"uuid": "u1",
+		"isAdmin": true,
+		"seatIndex": 1,
+		"room": {
+			"roomId": 0,
+			"name": "Public Lobby Very Long Room Name",
+			"layoutType": 0,
+			"roundRadius": 1.125,
+			"worldType": 0,
+			"maxPlayers": 7,
+		},
+		"players": [
+			{"playerId": 1, "name": "LocalPlayer", "isAdmin": true, "seatIndex": 1, "clientType": 2},
+			{"playerId": 2, "name": "RemotePlayer", "isAdmin": false, "seatIndex": 2, "clientType": 1},
+		],
+	}, "127.0.0.1:25545")
+	hud._on_rooms_updated([{"roomId": 0, "name": "Public Lobby Very Long Room Name", "playerCount": 2}])
 	hud._set_esc_menu(true)
 	hud._expr_panel.visible = true
 	await process_frame
@@ -272,17 +294,31 @@ func _test_ui_layout_1280x800() -> bool:
 		[r_rs, "esc_right_scroll"], [r_br, "esc_bottom_right"], [r_ex, "expr_panel"]
 	]:
 		if not _assert_inside_viewport(pair[0], vp_rect, pair[1]):
+			st.queue_free()
 			host.queue_free()
 			return false
-	if not _assert_true(r_rs.position.x > 900.0 and r_rs.size.y > 500.0, "right sidebar geometry unexpected: %s" % str(r_rs)):
+	if not _assert_true(r_rs.end.x <= 1280.0 and r_rs.position.x > 900.0 and r_rs.size.y > 500.0, "right sidebar geometry unexpected: %s" % str(r_rs)):
+		st.queue_free()
+		host.queue_free()
+		return false
+	var r_vbox: Control = hud._esc_right_scroll.get_child(0) as Control
+	var rv_min_x: float = r_vbox.get_combined_minimum_size().x
+	if not _assert_true(rv_min_x <= 300.0, "right sidebar internal r_vbox min_x=%f exceeds 300px" % rv_min_x):
+		st.queue_free()
+		host.queue_free()
+		return false
+	if not _assert_true(absf(r_br.get_center().x - 640.0) <= 20.0 and r_br.position.y > 700.0 and r_br.end.y <= 800.0, "controls card not bottom-centered: %s" % str(r_br)):
+		st.queue_free()
 		host.queue_free()
 		return false
 	if not _assert_no_overlap(
 		[r_tl, r_chat, r_tc, r_rs, r_br, r_ex],
 		["tl_box", "chat_box", "esc_top_center", "esc_right_scroll", "esc_bottom_right", "expr_panel"]
 	):
+		st.queue_free()
 		host.queue_free()
 		return false
 
+	st.queue_free()
 	host.queue_free()
 	return true

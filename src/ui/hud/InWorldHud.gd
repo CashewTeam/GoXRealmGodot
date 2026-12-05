@@ -232,6 +232,8 @@ func _build_ui() -> void:
 	_hint_panel.anchor_right = 0.5
 	_hint_panel.anchor_top = 1.0
 	_hint_panel.anchor_bottom = 1.0
+	_hint_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_hint_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_hint_panel.offset_left = -245
 	_hint_panel.offset_right = 245
 	_hint_panel.offset_top = -42
@@ -367,17 +369,18 @@ func _build_ui() -> void:
 	_tab_players_list.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tv.add_child(_tab_players_list)
 
-	# 7. ESC Right Scrollable Sidebar (296px right column, keeps center 3D view clear!)
+	# 7. ESC Right Scrollable Sidebar (300px right column, keeps center 3D view clear!)
 	_esc_right_scroll = ScrollContainer.new()
 	_esc_right_scroll.anchor_left = 1.0
 	_esc_right_scroll.anchor_right = 1.0
 	_esc_right_scroll.anchor_top = 0.0
 	_esc_right_scroll.anchor_bottom = 1.0
-	_esc_right_scroll.offset_left = -310
+	_esc_right_scroll.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_esc_right_scroll.offset_left = -314
 	_esc_right_scroll.offset_right = -14
 	_esc_right_scroll.offset_top = 14
-	_esc_right_scroll.offset_bottom = -104
-	_esc_right_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_esc_right_scroll.offset_bottom = -14
+	_esc_right_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	_esc_right_scroll.visible = false
 	add_child(_esc_right_scroll)
 
@@ -393,36 +396,41 @@ func _build_ui() -> void:
 	_build_sidebar_avatar_vrma(r_vbox)
 	_build_sidebar_voice(r_vbox)
 
-	# 8. ESC Bottom-Right Controls Card
+	# 8. ESC Bottom-Center Operation Hint / Controls Card
 	_esc_bottom_right = PanelContainer.new()
-	_esc_bottom_right.anchor_left = 1.0
-	_esc_bottom_right.anchor_right = 1.0
+	_esc_bottom_right.anchor_left = 0.5
+	_esc_bottom_right.anchor_right = 0.5
 	_esc_bottom_right.anchor_top = 1.0
 	_esc_bottom_right.anchor_bottom = 1.0
-	_esc_bottom_right.offset_left = -310
-	_esc_bottom_right.offset_right = -14
-	_esc_bottom_right.offset_top = -96
+	_esc_bottom_right.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_esc_bottom_right.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_esc_bottom_right.offset_left = -205
+	_esc_bottom_right.offset_right = 205
+	_esc_bottom_right.offset_top = -82
 	_esc_bottom_right.offset_bottom = -14
 	_esc_bottom_right.visible = false
-	UiTheme.style_panel(_esc_bottom_right, UiTheme.COL_HUD, UiTheme.COL_BORDER, 10, 12, 9)
+	UiTheme.style_panel(_esc_bottom_right, UiTheme.COL_HUD, UiTheme.COL_BORDER, 10, 14, 9)
 	add_child(_esc_bottom_right)
 	var brv := VBoxContainer.new()
 	brv.add_theme_constant_override("separation", 2)
 	_esc_bottom_right.add_child(brv)
 	var k1 := Label.new()
 	k1.text = "WASD 移动 · Shift 疾跑 · Space 跳 · C 蹲 · Z 趴 · V 说话"
+	k1.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	k1.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	k1.add_theme_font_size_override("font_size", 11)
 	k1.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	brv.add_child(k1)
 	var k2 := Label.new()
 	k2.text = "T 聊天 · ESC 开关菜单 · Tab 玩家表 · F5 视角 · R 回座"
+	k2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	k2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	k2.add_theme_font_size_override("font_size", 11)
 	k2.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	brv.add_child(k2)
 	_cam_mode_lbl = Label.new()
 	_cam_mode_lbl.text = "视角：第三人称 (按 F5 切换)"
+	_cam_mode_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_cam_mode_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_cam_mode_lbl.add_theme_font_size_override("font_size", 11)
 	_cam_mode_lbl.add_theme_color_override("font_color", Color("#7cc0ff"))
@@ -480,12 +488,16 @@ func _build_sidebar_rooms(parent: VBoxContainer) -> void:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 6)
 	card.add_child(v)
-	v.add_child(_mk_lbl("房间管理"))
+	var r_title := _mk_lbl("房间管理")
+	r_title.add_theme_font_size_override("font_size", 12)
+	v.add_child(r_title)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 4)
 	v.add_child(row)
 	_room_select = OptionButton.new()
 	_room_select.clip_text = true
+	_room_select.fit_to_longest_item = false
+	_room_select.add_theme_font_size_override("font_size", 12)
 	_room_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_room_select.item_selected.connect(_on_room_selected)
 	row.add_child(_room_select)
@@ -513,29 +525,36 @@ func _build_sidebar_seating(parent: VBoxContainer) -> void:
 	var h := HBoxContainer.new()
 	v.add_child(h)
 	var lbl := _mk_lbl("座位与布局")
+	lbl.add_theme_font_size_override("font_size", 12)
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.add_child(lbl)
 	_layout_round_btn = Button.new()
 	_layout_round_btn.text = "Round"
+	_layout_round_btn.clip_text = true
 	_layout_round_btn.toggle_mode = true
 	_layout_round_btn.add_theme_font_size_override("font_size", 11)
 	_layout_round_btn.pressed.connect(func() -> void: await _apply_layout(0))
 	h.add_child(_layout_round_btn)
 	_layout_side_btn = Button.new()
 	_layout_side_btn.text = "Side"
+	_layout_side_btn.clip_text = true
 	_layout_side_btn.toggle_mode = true
 	_layout_side_btn.add_theme_font_size_override("font_size", 11)
 	_layout_side_btn.pressed.connect(func() -> void: await _apply_layout(1))
 	h.add_child(_layout_side_btn)
 
 	var r_row := HBoxContainer.new()
+	r_row.add_theme_constant_override("separation", 4)
 	v.add_child(r_row)
-	r_row.add_child(_mk_lbl("环形半径"))
+	var r_lbl := _mk_lbl("环形半径")
+	r_lbl.add_theme_font_size_override("font_size", 11)
+	r_row.add_child(r_lbl)
 	_radius_slider = HSlider.new()
 	_radius_slider.min_value = 0.6
 	_radius_slider.max_value = 5.0
 	_radius_slider.step = 0.05
 	_radius_slider.value = 1.125
+	_radius_slider.custom_minimum_size = Vector2(56, 0)
 	_radius_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_radius_slider.value_changed.connect(func(val: float) -> void: _radius_val_lbl.text = "%.2fm" % val)
 	_radius_slider.drag_ended.connect(func(ch: bool) -> void:
@@ -545,9 +564,11 @@ func _build_sidebar_seating(parent: VBoxContainer) -> void:
 	r_row.add_child(_radius_slider)
 	_radius_val_lbl = Label.new()
 	_radius_val_lbl.text = "1.13m"
+	_radius_val_lbl.add_theme_font_size_override("font_size", 11)
 	r_row.add_child(_radius_val_lbl)
 	_radius_reset_btn = Button.new()
 	_radius_reset_btn.text = "默认"
+	_radius_reset_btn.add_theme_font_size_override("font_size", 11)
 	_radius_reset_btn.pressed.connect(func() -> void:
 		_radius_slider.value = 1.125
 		await _apply_radius(1.125)
@@ -571,6 +592,8 @@ func _build_sidebar_seating(parent: VBoxContainer) -> void:
 
 	var rst := Button.new()
 	rst.text = "重置位置与视角 (R)"
+	rst.clip_text = true
+	rst.add_theme_font_size_override("font_size", 11)
 	rst.pressed.connect(func() -> void:
 		if world_ctrl != null:
 			world_ctrl.reset_local_to_assigned_seat()
@@ -586,6 +609,7 @@ func _build_sidebar_world(parent: VBoxContainer) -> void:
 	card.add_child(v)
 
 	var lbl := _mk_lbl("世界与场景")
+	lbl.add_theme_font_size_override("font_size", 12)
 	v.add_child(lbl)
 
 	var h := HBoxContainer.new()
@@ -594,6 +618,7 @@ func _build_sidebar_world(parent: VBoxContainer) -> void:
 
 	_world_default_btn = Button.new()
 	_world_default_btn.text = "默认"
+	_world_default_btn.clip_text = true
 	_world_default_btn.toggle_mode = true
 	_world_default_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_world_default_btn.add_theme_font_size_override("font_size", 11)
@@ -601,6 +626,7 @@ func _build_sidebar_world(parent: VBoxContainer) -> void:
 	h.add_child(_world_default_btn)
 	_world_xr_btn = Button.new()
 	_world_xr_btn.text = "XR 扫描"
+	_world_xr_btn.clip_text = true
 	_world_xr_btn.toggle_mode = true
 	_world_xr_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_world_xr_btn.add_theme_font_size_override("font_size", 11)
@@ -608,6 +634,7 @@ func _build_sidebar_world(parent: VBoxContainer) -> void:
 	h.add_child(_world_xr_btn)
 	_world_usd_btn = Button.new()
 	_world_usd_btn.text = "USD 预留"
+	_world_usd_btn.clip_text = true
 	_world_usd_btn.toggle_mode = true
 	_world_usd_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_world_usd_btn.add_theme_font_size_override("font_size", 11)
@@ -663,10 +690,12 @@ func _build_sidebar_members(parent: VBoxContainer) -> void:
 	var h := HBoxContainer.new()
 	v.add_child(h)
 	var lbl := _mk_lbl("房间成员与管理员")
+	lbl.add_theme_font_size_override("font_size", 12)
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.add_child(lbl)
 	_members_count_lbl = Label.new()
 	_members_count_lbl.text = "1 人"
+	_members_count_lbl.add_theme_font_size_override("font_size", 11)
 	h.add_child(_members_count_lbl)
 
 	_members_list = ItemList.new()
@@ -674,7 +703,9 @@ func _build_sidebar_members(parent: VBoxContainer) -> void:
 	v.add_child(_members_list)
 
 	_toggle_admin_btn = Button.new()
-	_toggle_admin_btn.text = "授予 / 撤销选中成员管理员"
+	_toggle_admin_btn.text = "授予 / 撤销选中管理员"
+	_toggle_admin_btn.clip_text = true
+	_toggle_admin_btn.add_theme_font_size_override("font_size", 11)
 	_toggle_admin_btn.pressed.connect(_on_toggle_selected_member_admin)
 	v.add_child(_toggle_admin_btn)
 
@@ -774,15 +805,19 @@ func _build_sidebar_avatar_vrma(parent: VBoxContainer) -> void:
 
 	var dbg_btn := Button.new()
 	dbg_btn.text = "表情组 / 口型调试"
+	dbg_btn.clip_text = true
+	dbg_btn.add_theme_font_size_override("font_size", 11)
 	dbg_btn.pressed.connect(func() -> void: _expr_panel.visible = not _expr_panel.visible)
 	v.add_child(dbg_btn)
 
 	_avatar_status_lbl = Label.new()
 	_avatar_status_lbl.text = "当前模型：默认占位体"
+	_avatar_status_lbl.add_theme_font_size_override("font_size", 11)
 	_avatar_status_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	v.add_child(_avatar_status_lbl)
 	_vmc_status_lbl = Label.new()
 	_vmc_status_lbl.text = "VMC：等待导入 VRM"
+	_vmc_status_lbl.add_theme_font_size_override("font_size", 11)
 	_vmc_status_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	v.add_child(_vmc_status_lbl)
 
@@ -795,9 +830,12 @@ func _build_sidebar_voice(parent: VBoxContainer) -> void:
 	card.add_child(v)
 
 	var r1 := HBoxContainer.new()
+	r1.add_theme_constant_override("separation", 4)
 	v.add_child(r1)
 	_mic_toggle_btn = Button.new()
 	_mic_toggle_btn.text = "开启麦克风"
+	_mic_toggle_btn.clip_text = true
+	_mic_toggle_btn.add_theme_font_size_override("font_size", 11)
 	_mic_toggle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	UiTheme.style_primary_button(_mic_toggle_btn)
 	_mic_toggle_btn.pressed.connect(_on_toggle_mic_active)
@@ -805,14 +843,19 @@ func _build_sidebar_voice(parent: VBoxContainer) -> void:
 
 	_mic_mute_btn = Button.new()
 	_mic_mute_btn.text = "静音"
+	_mic_mute_btn.clip_text = true
+	_mic_mute_btn.add_theme_font_size_override("font_size", 11)
 	_mic_mute_btn.disabled = true
 	_mic_mute_btn.pressed.connect(_on_toggle_mic_mute)
 	r1.add_child(_mic_mute_btn)
 
 	var r_dev := HBoxContainer.new()
+	r_dev.add_theme_constant_override("separation", 4)
 	v.add_child(r_dev)
 	_mic_device_opt = OptionButton.new()
 	_mic_device_opt.clip_text = true
+	_mic_device_opt.fit_to_longest_item = false
+	_mic_device_opt.add_theme_font_size_override("font_size", 11)
 	_mic_device_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_mic_device_opt.item_selected.connect(func(idx: int) -> void:
 		if world_ctrl != null and world_ctrl.voice_engine != null:
@@ -825,10 +868,15 @@ func _build_sidebar_voice(parent: VBoxContainer) -> void:
 	r_dev.add_child(dev_ref)
 
 	var r2 := HBoxContainer.new()
+	r2.add_theme_constant_override("separation", 6)
 	v.add_child(r2)
-	r2.add_child(_mk_lbl("模式"))
+	var mode_lbl := _mk_lbl("模式")
+	mode_lbl.add_theme_font_size_override("font_size", 11)
+	r2.add_child(mode_lbl)
 	_voice_mode_opt = OptionButton.new()
 	_voice_mode_opt.clip_text = true
+	_voice_mode_opt.fit_to_longest_item = false
+	_voice_mode_opt.add_theme_font_size_override("font_size", 11)
 	_voice_mode_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_voice_mode_opt.add_item("自由麦 (VAD)", 0)
 	_voice_mode_opt.add_item("按键说话 (按住 V)", 1)
@@ -843,6 +891,7 @@ func _build_sidebar_voice(parent: VBoxContainer) -> void:
 	v.add_child(r3)
 	_loopback_chk = CheckBox.new()
 	_loopback_chk.text = "耳返"
+	_loopback_chk.add_theme_font_size_override("font_size", 11)
 	_loopback_chk.toggled.connect(func(on: bool) -> void:
 		if world_ctrl != null and world_ctrl.voice_engine != null:
 			world_ctrl.voice_engine.set_loopback_test(on)
@@ -851,6 +900,7 @@ func _build_sidebar_voice(parent: VBoxContainer) -> void:
 
 	_out_mute_chk = CheckBox.new()
 	_out_mute_chk.text = "静音输出"
+	_out_mute_chk.add_theme_font_size_override("font_size", 11)
 	_out_mute_chk.toggled.connect(func(on: bool) -> void:
 		if world_ctrl != null and world_ctrl.voice_engine != null:
 			world_ctrl.voice_engine.set_output_muted(on)
@@ -866,6 +916,8 @@ func _build_sidebar_voice(parent: VBoxContainer) -> void:
 
 	_voice_status_lbl = Label.new()
 	_voice_status_lbl.text = "语音：未开启（3D 空间接收已就绪）"
+	_voice_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_voice_status_lbl.add_theme_font_size_override("font_size", 11)
 	v.add_child(_voice_status_lbl)
 
 
@@ -1273,15 +1325,15 @@ func _refresh_seating_ui() -> void:
 	for i in range(_seat_buttons.size()):
 		var b := _seat_buttons[i]
 		if i == 0:
-			b.text = "自由 (0)"
+			b.text = "自由"
 			b.disabled = false
 			UiTheme.style_seat_button(b, "mine" if local_seat == 0 else "empty")
 		elif i == local_seat:
-			b.text = "#%d (我)" % i
+			b.text = "#%d(我)" % i
 			b.disabled = false
 			UiTheme.style_seat_button(b, "mine")
 		elif occ.has(i):
-			b.text = "#%d 占用" % i
+			b.text = "#%d占" % i
 			b.disabled = true
 			UiTheme.style_seat_button(b, "occupied")
 		else:

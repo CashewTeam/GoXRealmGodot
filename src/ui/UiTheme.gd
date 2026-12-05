@@ -40,6 +40,7 @@ static func make_flat_box(bg: Color, border: Color, radius: int = 6, pad_h: int 
 
 static func build_dark_theme() -> Theme:
 	var theme := Theme.new()
+	theme.default_font_size = 13
 
 	var panel_bg := make_flat_box(COL_HUD, COL_BORDER, 10, 10, 10, 1)
 	theme.set_stylebox("panel", "PanelContainer", panel_bg)
@@ -49,10 +50,10 @@ static func build_dark_theme() -> Theme:
 	theme.set_stylebox("panel", "AcceptDialog", popup_bg)
 	theme.set_stylebox("panel", "ConfirmationDialog", popup_bg)
 
-	var btn_norm := make_flat_box(COL_CONTROL, COL_BORDER, 6, 11, 5, 1)
-	var btn_hover := make_flat_box(COL_CONTROL_HOVER, COL_BORDER_STRONG, 6, 11, 5, 1)
-	var btn_pressed := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.22), 6, 11, 5, 1)
-	var btn_disabled := make_flat_box(Color(0.227, 0.227, 0.235, 0.48), COL_DIVIDER, 6, 11, 5, 1)
+	var btn_norm := make_flat_box(COL_CONTROL, COL_BORDER, 6, 8, 4, 1)
+	var btn_hover := make_flat_box(COL_CONTROL_HOVER, COL_BORDER_STRONG, 6, 8, 4, 1)
+	var btn_pressed := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.22), 6, 8, 4, 1)
+	var btn_disabled := make_flat_box(Color(0.227, 0.227, 0.235, 0.48), COL_DIVIDER, 6, 8, 4, 1)
 
 	theme.set_stylebox("normal", "Button", btn_norm)
 	theme.set_stylebox("hover", "Button", btn_hover)
@@ -111,9 +112,9 @@ static func style_panel(panel: PanelContainer, bg: Color, border: Color, radius:
 static func style_primary_button(btn: Button) -> void:
 	if btn == null:
 		return
-	var norm := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.14), 6, 12, 5, 1)
-	var hov := make_flat_box(COL_ACCENT_HOVER, Color(1.0, 1.0, 1.0, 0.22), 6, 12, 5, 1)
-	var prs := make_flat_box(Color("#0070e0"), Color(1.0, 1.0, 1.0, 0.25), 6, 12, 5, 1)
+	var norm := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.14), 6, 9, 4, 1)
+	var hov := make_flat_box(COL_ACCENT_HOVER, Color(1.0, 1.0, 1.0, 0.22), 6, 9, 4, 1)
+	var prs := make_flat_box(Color("#0070e0"), Color(1.0, 1.0, 1.0, 0.25), 6, 9, 4, 1)
 	btn.add_theme_stylebox_override("normal", norm)
 	btn.add_theme_stylebox_override("hover", hov)
 	btn.add_theme_stylebox_override("pressed", prs)
@@ -125,8 +126,8 @@ static func style_primary_button(btn: Button) -> void:
 static func style_danger_button(btn: Button) -> void:
 	if btn == null:
 		return
-	var norm := make_flat_box(Color(1.0, 0.271, 0.227, 0.14), Color(1.0, 0.271, 0.227, 0.42), 6, 12, 5, 1)
-	var hov := make_flat_box(Color(1.0, 0.271, 0.227, 0.25), Color(1.0, 0.271, 0.227, 0.65), 6, 12, 5, 1)
+	var norm := make_flat_box(Color(1.0, 0.271, 0.227, 0.14), Color(1.0, 0.271, 0.227, 0.42), 6, 9, 4, 1)
+	var hov := make_flat_box(Color(1.0, 0.271, 0.227, 0.25), Color(1.0, 0.271, 0.227, 0.65), 6, 9, 4, 1)
 	btn.add_theme_stylebox_override("normal", norm)
 	btn.add_theme_stylebox_override("hover", hov)
 	btn.add_theme_stylebox_override("pressed", hov)
@@ -179,15 +180,15 @@ static func style_seg_button(btn: Button, active: bool) -> void:
 	if btn == null:
 		return
 	if active:
-		var act := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.18), 4, 8, 3, 1)
+		var act := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.18), 4, 6, 3, 1)
 		btn.add_theme_stylebox_override("normal", act)
 		btn.add_theme_stylebox_override("hover", act)
 		btn.add_theme_stylebox_override("pressed", act)
 		btn.add_theme_color_override("font_color", Color.WHITE)
 		btn.add_theme_color_override("font_hover_color", Color.WHITE)
 	else:
-		var inact := make_flat_box(Color.TRANSPARENT, Color.TRANSPARENT, 4, 8, 3, 0)
-		var hov := make_flat_box(Color(1.0, 1.0, 1.0, 0.06), Color.TRANSPARENT, 4, 8, 3, 0)
+		var inact := make_flat_box(Color.TRANSPARENT, Color.TRANSPARENT, 4, 6, 3, 0)
+		var hov := make_flat_box(Color(1.0, 1.0, 1.0, 0.06), Color.TRANSPARENT, 4, 6, 3, 0)
 		btn.add_theme_stylebox_override("normal", inact)
 		btn.add_theme_stylebox_override("hover", hov)
 		btn.add_theme_stylebox_override("pressed", hov)
@@ -199,21 +200,21 @@ static func style_seat_button(btn: Button, state_kind: String) -> void:
 	if btn == null:
 		return
 	if state_kind == "mine":
-		var sb := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.22), 6, 5, 4, 1)
+		var sb := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.22), 6, 4, 3, 1)
 		btn.add_theme_stylebox_override("normal", sb)
 		btn.add_theme_stylebox_override("hover", sb)
 		btn.add_theme_stylebox_override("pressed", sb)
 		btn.add_theme_color_override("font_color", Color.WHITE)
 	elif state_kind == "occupied":
-		var sb := make_flat_box(Color(0.188, 0.820, 0.345, 0.14), Color(0.188, 0.820, 0.345, 0.35), 6, 5, 4, 1)
+		var sb := make_flat_box(Color(0.188, 0.820, 0.345, 0.14), Color(0.188, 0.820, 0.345, 0.35), 6, 4, 3, 1)
 		var dis := sb.duplicate() as StyleBoxFlat
 		btn.add_theme_stylebox_override("normal", sb)
 		btn.add_theme_stylebox_override("disabled", dis)
 		btn.add_theme_color_override("font_color", Color("#9ff7b5"))
 		btn.add_theme_color_override("font_disabled_color", Color("#9ff7b5"))
 	else:
-		var sb := make_flat_box(COL_CONTROL, COL_BORDER, 6, 5, 4, 1)
-		var hov := make_flat_box(COL_CONTROL_HOVER, COL_ACCENT, 6, 5, 4, 1)
+		var sb := make_flat_box(COL_CONTROL, COL_BORDER, 6, 4, 3, 1)
+		var hov := make_flat_box(COL_CONTROL_HOVER, COL_ACCENT, 6, 4, 3, 1)
 		btn.add_theme_stylebox_override("normal", sb)
 		btn.add_theme_stylebox_override("hover", hov)
 		btn.add_theme_color_override("font_color", COL_TEXT)
