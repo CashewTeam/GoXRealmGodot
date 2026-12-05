@@ -4,6 +4,9 @@ const AppStateScript = preload("res://src/autoload/AppState.gd")
 const OverheadHud3DScript = preload("res://src/world/OverheadHud3D.gd")
 const VoiceEngineScript = preload("res://src/audio/VoiceEngine.gd")
 const VrmAvatarControllerScript = preload("res://src/avatar/VrmAvatarController.gd")
+const LobbyViewScript = preload("res://src/ui/lobby/LobbyView.gd")
+const InWorldHudScript = preload("res://src/ui/hud/InWorldHud.gd")
+const UiTheme = preload("res://src/ui/UiTheme.gd")
 
 
 func _fail(msg: String) -> void:
@@ -26,11 +29,17 @@ func _assert_near(a: float, b: float, eps: float, msg: String) -> bool:
 
 
 func _init() -> void:
+	call_deferred("_run_all")
+
+
+func _run_all() -> void:
 	if not _test_app_state_protocol_schemas():
 		return
 	if not _test_overhead_hud_bubbles():
 		return
 	if not _test_voice_and_lip_debug():
+		return
+	if not await _test_ui_layout_1280x800():
 		return
 	print("ALL Protocol & HUD Parity TESTS PASSED")
 	quit(0)
@@ -174,4 +183,106 @@ func _test_voice_and_lip_debug() -> bool:
 
 	ctrl.free()
 	ve.free()
+	return true
+
+
+func _assert_no_overlap(rects: Array, names: Array) -> bool:
+	for i in range(rects.size()):
+		for j in range(i + 1, rects.size()):
+			var ra: Rect2 = rects[i]
+			var rb: Rect2 = rects[j]
+			if ra.intersects(rb):
+				_fail("UI panels overlap: %s (%s) vs %s (%s)" % [names[i], str(ra), names[j], str(rb)])
+				return false
+	return true
+
+
+func _assert_inside_viewport(r: Rect2, vp: Rect2, label: String) -> bool:
+	if not vp.encloses(r):
+		_fail("Panel %s out of 1280x800 bounds: %s" % [label, str(r)])
+		return false
+	return true
+
+
+func _test_ui_layout_1280x800() -> bool:
+	var vp_rect := Rect2(Vector2.ZERO, Vector2(1280, 800))
+	var host := Control.new()
+	host.position = Vector2.ZERO
+	host.size = Vector2(1280, 800)
+	host.theme = UiTheme.build_dark_theme()
+	root.add_child(host)
+
+	var lobby := LobbyViewScript.new()
+	host.add_child(lobby)
+	lobby.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var hud := InWorldHudScript.new()
+	host.add_child(hud)
+	hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	await process_frame
+	await process_frame
+
+	if not _assert_true(lobby.size == Vector2(1280, 800), "LobbyView size=%s expected (1280, 800)" % str(lobby.size)):
+		host.queue_free()
+		return false
+	var tb_rect: Rect2 = lobby._top_toolbar.get_rect()
+	var sb_rect: Rect2 = lobby._bottom_statusbar.get_rect()
+	if not _assert_near(tb_rect.position.y, 0.0, 1.0, "Lobby top toolbar y"):
+		host.queue_free()
+		return false
+	if not _assert_near(sb_rect.end.y, 800.0, 1.0, "Lobby bottom statusbar end.y"):
+		host.queue_free()
+		return false
+
+	if not _assert_true(hud.size == Vector2(1280, 800), "InWorldHud size=%s expected (1280, 800)" % str(hud.size)):
+		host.queue_free()
+		return false
+
+	# Check ESC closed layout (top-left stats, bottom-center pointer hint, bottom-left chat)
+	var r_tl: Rect2 = hud._tl_box.get_rect()
+	var r_hint: Rect2 = hud._hint_panel.get_rect()
+	var r_chat: Rect2 = hud._chat_box.get_rect()
+	for pair in [[r_tl, "tl_box"], [r_hint, "hint_panel"], [r_chat, "chat_box"]]:
+		if not _assert_inside_viewport(pair[0], vp_rect, pair[1]):
+			host.queue_free()
+			return false
+	if not _assert_true(r_hint.position.y > 700.0, "pointer hint should be bottom-center, got %s" % str(r_hint)):
+		host.queue_free()
+		return false
+	if not _assert_no_overlap([r_tl, r_hint, r_chat], ["tl_box", "hint_panel", "chat_box"]):
+		host.queue_free()
+		return false
+
+	# Check ESC open + expr debug open
+	hud._set_esc_menu(true)
+	hud._expr_panel.visible = true
+	await process_frame
+	await process_frame
+
+	r_tl = hud._tl_box.get_rect()
+	r_chat = hud._chat_box.get_rect()
+	var r_tc: Rect2 = hud._esc_top_center.get_rect()
+	var r_rs: Rect2 = hud._esc_right_scroll.get_rect()
+	var r_br: Rect2 = hud._esc_bottom_right.get_rect()
+	var r_ex: Rect2 = hud._expr_panel.get_rect()
+
+	for pair in [
+		[r_tl, "tl_box"], [r_chat, "chat_box"], [r_tc, "esc_top_center"],
+		[r_rs, "esc_right_scroll"], [r_br, "esc_bottom_right"], [r_ex, "expr_panel"]
+	]:
+		if not _assert_inside_viewport(pair[0], vp_rect, pair[1]):
+			host.queue_free()
+			return false
+	if not _assert_true(r_rs.position.x > 900.0 and r_rs.size.y > 500.0, "right sidebar geometry unexpected: %s" % str(r_rs)):
+		host.queue_free()
+		return false
+	if not _assert_no_overlap(
+		[r_tl, r_chat, r_tc, r_rs, r_br, r_ex],
+		["tl_box", "chat_box", "esc_top_center", "esc_right_scroll", "esc_bottom_right", "expr_panel"]
+	):
+		host.queue_free()
+		return false
+
+	host.queue_free()
 	return true

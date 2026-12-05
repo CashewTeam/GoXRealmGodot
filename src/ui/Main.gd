@@ -37,14 +37,15 @@ func _build_ui() -> void:
 	add_child(ui_layer)
 
 	_ui_root = Control.new()
-	_ui_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_ui_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ui_root.theme = UiTheme.build_dark_theme()
 	ui_layer.add_child(_ui_root)
+	_ui_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	_lobby_view = LobbyViewScript.new()
 	_lobby_view.local_vrm_selected.connect(_on_local_vrm_selected)
 	_ui_root.add_child(_lobby_view)
+	_lobby_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	_in_world_hud = InWorldHudScript.new()
 	_in_world_hud.visible = false
@@ -55,6 +56,7 @@ func _build_ui() -> void:
 			_lobby_view.open_models_modal()
 	)
 	_ui_root.add_child(_in_world_hud)
+	_in_world_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 
 func _bind_signals() -> void:
@@ -141,4 +143,5 @@ func _sync_input_suppression(_blocked: bool = false) -> void:
 	var state := get_node_or_null("/root/AppState")
 	var connected_now: bool = state != null and bool(state.get("session_connected"))
 	var hud_blocks: bool = _in_world_hud != null and bool(_in_world_hud.is_input_blocking())
-	world_ctrl.local_player.user_input_suppressed = (not connected_now) or hud_blocks
+	var lobby_modal: bool = _lobby_view != null and _lobby_view.has_method("has_open_modal") and bool(_lobby_view.has_open_modal())
+	world_ctrl.local_player.user_input_suppressed = (not connected_now) or hud_blocks or lobby_modal

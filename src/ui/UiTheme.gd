@@ -1,145 +1,219 @@
 class_name UiTheme
 extends RefCounted
 
+# Classic macOS Dark Mode palette matching desktop frontend/src/style.css
+const COL_WINDOW := Color("#1e1e1e")
+const COL_TOOLBAR := Color("#2a2a2c")
+const COL_SURFACE := Color("#262628")
+const COL_SURFACE_ELEVATED := Color("#2f2f32")
+const COL_SHEET := Color("#242426")
+const COL_HUD := Color(0.118, 0.118, 0.125, 0.94)
+const COL_HUD_CHAT := Color(0.094, 0.094, 0.102, 0.92)
+const COL_INPUT := Color("#1b1b1d")
+const COL_CONTROL := Color("#3a3a3c")
+const COL_CONTROL_HOVER := Color("#464649")
+const COL_BORDER := Color(1.0, 1.0, 1.0, 0.11)
+const COL_BORDER_STRONG := Color(1.0, 1.0, 1.0, 0.18)
+const COL_DIVIDER := Color(1.0, 1.0, 1.0, 0.08)
+const COL_TEXT := Color("#f5f5f7")
+const COL_MUTED := Color("#98989d")
+const COL_TERTIARY := Color("#6e6e73")
+const COL_ACCENT := Color("#0a84ff")
+const COL_ACCENT_HOVER := Color("#218fff")
+const COL_GREEN := Color("#30d158")
+const COL_ORANGE := Color("#ff9f0a")
+const COL_DANGER := Color("#ff453a")
+
+
+static func make_flat_box(bg: Color, border: Color, radius: int = 6, pad_h: int = 10, pad_v: int = 6, border_w: int = 1) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(border_w)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = pad_h
+	sb.content_margin_right = pad_h
+	sb.content_margin_top = pad_v
+	sb.content_margin_bottom = pad_v
+	return sb
+
 
 static func build_dark_theme() -> Theme:
 	var theme := Theme.new()
 
-	var panel_bg := StyleBoxFlat.new()
-	panel_bg.bg_color = Color(0.06, 0.09, 0.16, 0.90)
-	panel_bg.border_color = Color(0.22, 0.30, 0.44, 0.85)
-	panel_bg.set_border_width_all(1)
-	panel_bg.set_corner_radius_all(10)
-	panel_bg.set_content_margin_all(10)
+	var panel_bg := make_flat_box(COL_HUD, COL_BORDER, 10, 10, 10, 1)
 	theme.set_stylebox("panel", "PanelContainer", panel_bg)
 
-	var popup_bg := StyleBoxFlat.new()
-	popup_bg.bg_color = Color(0.07, 0.10, 0.18, 0.98)
-	popup_bg.border_color = Color(0.27, 0.37, 0.54, 1.0)
-	popup_bg.set_border_width_all(1)
-	popup_bg.set_corner_radius_all(10)
-	popup_bg.set_content_margin_all(12)
+	var popup_bg := make_flat_box(COL_SHEET, COL_BORDER_STRONG, 12, 14, 14, 1)
 	theme.set_stylebox("panel", "PopupPanel", popup_bg)
 	theme.set_stylebox("panel", "AcceptDialog", popup_bg)
+	theme.set_stylebox("panel", "ConfirmationDialog", popup_bg)
 
-	var btn_norm := StyleBoxFlat.new()
-	btn_norm.bg_color = Color(0.14, 0.19, 0.30, 0.96)
-	btn_norm.border_color = Color(0.27, 0.36, 0.50, 0.90)
-	btn_norm.set_border_width_all(1)
-	btn_norm.set_corner_radius_all(6)
-	btn_norm.set_content_margin_all(6)
-	btn_norm.content_margin_left = 10
-	btn_norm.content_margin_right = 10
-
-	var btn_hover := btn_norm.duplicate() as StyleBoxFlat
-	btn_hover.bg_color = Color(0.20, 0.27, 0.41, 1.0)
-	btn_hover.border_color = Color(0.22, 0.74, 0.97, 0.95)
-
-	var btn_pressed := btn_norm.duplicate() as StyleBoxFlat
-	btn_pressed.bg_color = Color(0.10, 0.42, 0.64, 1.0)
-	btn_pressed.border_color = Color(0.38, 0.82, 1.0, 1.0)
-
-	var btn_disabled := btn_norm.duplicate() as StyleBoxFlat
-	btn_disabled.bg_color = Color(0.09, 0.12, 0.19, 0.55)
-	btn_disabled.border_color = Color(0.20, 0.24, 0.32, 0.45)
+	var btn_norm := make_flat_box(COL_CONTROL, COL_BORDER, 6, 11, 5, 1)
+	var btn_hover := make_flat_box(COL_CONTROL_HOVER, COL_BORDER_STRONG, 6, 11, 5, 1)
+	var btn_pressed := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.22), 6, 11, 5, 1)
+	var btn_disabled := make_flat_box(Color(0.227, 0.227, 0.235, 0.48), COL_DIVIDER, 6, 11, 5, 1)
 
 	theme.set_stylebox("normal", "Button", btn_norm)
 	theme.set_stylebox("hover", "Button", btn_hover)
 	theme.set_stylebox("pressed", "Button", btn_pressed)
 	theme.set_stylebox("disabled", "Button", btn_disabled)
-	theme.set_color("font_color", "Button", Color(0.93, 0.96, 1.0, 1.0))
-	theme.set_color("font_hover_color", "Button", Color(1.0, 1.0, 1.0, 1.0))
-	theme.set_color("font_pressed_color", "Button", Color(1.0, 1.0, 1.0, 1.0))
-	theme.set_color("font_disabled_color", "Button", Color(0.45, 0.52, 0.64, 0.8))
+	theme.set_stylebox("focus", "Button", btn_hover)
+	theme.set_color("font_color", "Button", COL_TEXT)
+	theme.set_color("font_hover_color", "Button", Color.WHITE)
+	theme.set_color("font_pressed_color", "Button", Color.WHITE)
+	theme.set_color("font_disabled_color", "Button", Color(0.596, 0.596, 0.616, 0.55))
 
 	theme.set_stylebox("normal", "OptionButton", btn_norm)
 	theme.set_stylebox("hover", "OptionButton", btn_hover)
 	theme.set_stylebox("pressed", "OptionButton", btn_pressed)
 	theme.set_stylebox("disabled", "OptionButton", btn_disabled)
+	theme.set_color("font_color", "OptionButton", COL_TEXT)
 
-	var edit_norm := StyleBoxFlat.new()
-	edit_norm.bg_color = Color(0.05, 0.07, 0.13, 0.95)
-	edit_norm.border_color = Color(0.24, 0.31, 0.44, 0.90)
-	edit_norm.set_border_width_all(1)
-	edit_norm.set_corner_radius_all(6)
-	edit_norm.set_content_margin_all(6)
-
-	var edit_focus := edit_norm.duplicate() as StyleBoxFlat
-	edit_focus.border_color = Color(0.22, 0.74, 0.97, 1.0)
-
+	var edit_norm := make_flat_box(COL_INPUT, COL_BORDER_STRONG, 6, 9, 5, 1)
+	var edit_focus := make_flat_box(COL_INPUT, COL_ACCENT, 6, 9, 5, 1)
 	theme.set_stylebox("normal", "LineEdit", edit_norm)
 	theme.set_stylebox("focus", "LineEdit", edit_focus)
-	theme.set_color("font_color", "LineEdit", Color(0.95, 0.97, 1.0, 1.0))
-	theme.set_color("font_placeholder_color", "LineEdit", Color(0.52, 0.60, 0.72, 0.85))
+	theme.set_stylebox("read_only", "LineEdit", make_flat_box(Color(0.106, 0.106, 0.114, 0.72), COL_BORDER, 6, 9, 5, 1))
+	theme.set_color("font_color", "LineEdit", COL_TEXT)
+	theme.set_color("font_placeholder_color", "LineEdit", COL_TERTIARY)
 
-	var list_bg := StyleBoxFlat.new()
-	list_bg.bg_color = Color(0.05, 0.08, 0.14, 0.88)
-	list_bg.border_color = Color(0.20, 0.27, 0.39, 0.88)
-	list_bg.set_border_width_all(1)
-	list_bg.set_corner_radius_all(8)
-	list_bg.set_content_margin_all(4)
+	var list_bg := make_flat_box(COL_INPUT, COL_BORDER, 8, 4, 4, 1)
 	theme.set_stylebox("panel", "ItemList", list_bg)
-	theme.set_color("font_color", "ItemList", Color(0.90, 0.94, 0.99, 1.0))
-	theme.set_color("font_selected_color", "ItemList", Color(0.22, 0.84, 1.0, 1.0))
+	theme.set_color("font_color", "ItemList", COL_TEXT)
+	theme.set_color("font_selected_color", "ItemList", Color("#7cc0ff"))
 
-	var tab_panel := StyleBoxFlat.new()
-	tab_panel.bg_color = Color(0.08, 0.12, 0.20, 0.94)
-	tab_panel.border_color = Color(0.22, 0.30, 0.43, 0.95)
-	tab_panel.set_border_width_all(1)
-	tab_panel.set_corner_radius_all(8)
-	tab_panel.set_content_margin_all(10)
+	var tab_panel := make_flat_box(COL_SURFACE, COL_BORDER, 8, 10, 10, 1)
 	theme.set_stylebox("panel", "TabContainer", tab_panel)
-	theme.set_color("font_color", "Label", Color(0.92, 0.95, 0.99, 1.0))
-	theme.set_color("font_color", "CheckBox", Color(0.92, 0.95, 0.99, 1.0))
+	theme.set_color("font_color", "Label", COL_TEXT)
+	theme.set_color("font_color", "CheckBox", COL_TEXT)
+
+	var sep := StyleBoxLine.new()
+	sep.color = COL_DIVIDER
+	sep.thickness = 1
+	theme.set_stylebox("separator", "HSeparator", sep)
+	theme.set_stylebox("separator", "VSeparator", sep)
+
+	var pb_bg := make_flat_box(Color(1.0, 1.0, 1.0, 0.10), Color.TRANSPARENT, 4, 0, 0, 0)
+	var pb_fill := make_flat_box(COL_GREEN, Color.TRANSPARENT, 4, 0, 0, 0)
+	theme.set_stylebox("background", "ProgressBar", pb_bg)
+	theme.set_stylebox("fill", "ProgressBar", pb_fill)
 
 	return theme
+
+
+static func style_panel(panel: PanelContainer, bg: Color, border: Color, radius: int = 10, pad_h: int = 10, pad_v: int = 10) -> void:
+	if panel == null:
+		return
+	panel.add_theme_stylebox_override("panel", make_flat_box(bg, border, radius, pad_h, pad_v, 1))
 
 
 static func style_primary_button(btn: Button) -> void:
 	if btn == null:
 		return
-	var norm := StyleBoxFlat.new()
-	norm.bg_color = Color(0.07, 0.46, 0.72, 1.0)
-	norm.border_color = Color(0.22, 0.74, 0.97, 0.95)
-	norm.set_border_width_all(1)
-	norm.set_corner_radius_all(6)
-	norm.set_content_margin_all(6)
-	norm.content_margin_left = 12
-	norm.content_margin_right = 12
-	var hov := norm.duplicate() as StyleBoxFlat
-	hov.bg_color = Color(0.11, 0.56, 0.85, 1.0)
+	var norm := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.14), 6, 12, 5, 1)
+	var hov := make_flat_box(COL_ACCENT_HOVER, Color(1.0, 1.0, 1.0, 0.22), 6, 12, 5, 1)
+	var prs := make_flat_box(Color("#0070e0"), Color(1.0, 1.0, 1.0, 0.25), 6, 12, 5, 1)
 	btn.add_theme_stylebox_override("normal", norm)
 	btn.add_theme_stylebox_override("hover", hov)
-	btn.add_theme_stylebox_override("pressed", norm)
+	btn.add_theme_stylebox_override("pressed", prs)
+	btn.add_theme_color_override("font_color", Color.WHITE)
+	btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	btn.add_theme_color_override("font_pressed_color", Color.WHITE)
 
 
 static func style_danger_button(btn: Button) -> void:
 	if btn == null:
 		return
-	var norm := StyleBoxFlat.new()
-	norm.bg_color = Color(0.65, 0.15, 0.18, 0.95)
-	norm.border_color = Color(0.92, 0.35, 0.38, 0.95)
-	norm.set_border_width_all(1)
-	norm.set_corner_radius_all(6)
-	norm.set_content_margin_all(6)
-	norm.content_margin_left = 12
-	norm.content_margin_right = 12
-	var hov := norm.duplicate() as StyleBoxFlat
-	hov.bg_color = Color(0.78, 0.20, 0.24, 1.0)
+	var norm := make_flat_box(Color(1.0, 0.271, 0.227, 0.14), Color(1.0, 0.271, 0.227, 0.42), 6, 12, 5, 1)
+	var hov := make_flat_box(Color(1.0, 0.271, 0.227, 0.25), Color(1.0, 0.271, 0.227, 0.65), 6, 12, 5, 1)
 	btn.add_theme_stylebox_override("normal", norm)
 	btn.add_theme_stylebox_override("hover", hov)
-	btn.add_theme_stylebox_override("pressed", norm)
+	btn.add_theme_stylebox_override("pressed", hov)
+	btn.add_theme_color_override("font_color", Color("#ff9c96"))
+	btn.add_theme_color_override("font_hover_color", Color("#ffb8b3"))
+	btn.add_theme_color_override("font_pressed_color", Color.WHITE)
+
+
+static func style_hud_danger_button(btn: Button) -> void:
+	if btn == null:
+		return
+	var norm := make_flat_box(Color(0.173, 0.094, 0.094, 0.94), Color(1.0, 0.271, 0.227, 0.45), 8, 12, 6, 1)
+	var hov := make_flat_box(Color(1.0, 0.271, 0.227, 0.28), Color(1.0, 0.271, 0.227, 0.70), 8, 12, 6, 1)
+	btn.add_theme_stylebox_override("normal", norm)
+	btn.add_theme_stylebox_override("hover", hov)
+	btn.add_theme_stylebox_override("pressed", hov)
+	btn.add_theme_color_override("font_color", Color("#ff9c96"))
+	btn.add_theme_color_override("font_hover_color", Color("#ffb8b3"))
 
 
 static func style_pill(panel: PanelContainer, online: bool = false) -> void:
 	if panel == null:
 		return
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.07, 0.30, 0.21, 0.85) if online else Color(0.11, 0.15, 0.24, 0.88)
-	sb.border_color = Color(0.20, 0.78, 0.48, 0.85) if online else Color(0.24, 0.31, 0.44, 0.8)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(14)
-	sb.set_content_margin_all(4)
-	sb.content_margin_left = 10
-	sb.content_margin_right = 10
-	panel.add_theme_stylebox_override("panel", sb)
+	var bg := Color(0.188, 0.820, 0.345, 0.11) if online else COL_INPUT
+	var brd := Color(0.188, 0.820, 0.345, 0.36) if online else COL_BORDER
+	panel.add_theme_stylebox_override("panel", make_flat_box(bg, brd, 6, 10, 4, 1))
+
+
+static func style_badge(panel: PanelContainer, kind: String) -> void:
+	if panel == null:
+		return
+	var bg := Color(1.0, 1.0, 1.0, 0.07)
+	var brd := COL_BORDER
+	if kind == "count":
+		bg = COL_CONTROL
+		brd = COL_BORDER
+	elif kind == "online":
+		bg = Color(0.188, 0.820, 0.345, 0.14)
+		brd = Color(0.188, 0.820, 0.345, 0.36)
+	elif kind == "offline":
+		bg = Color(1.0, 0.271, 0.227, 0.12)
+		brd = Color(1.0, 0.271, 0.227, 0.30)
+	elif kind == "lock":
+		bg = Color(1.0, 0.624, 0.039, 0.14)
+		brd = Color(1.0, 0.624, 0.039, 0.35)
+	panel.add_theme_stylebox_override("panel", make_flat_box(bg, brd, 10, 8, 2, 1))
+
+
+static func style_seg_button(btn: Button, active: bool) -> void:
+	if btn == null:
+		return
+	if active:
+		var act := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.18), 4, 8, 3, 1)
+		btn.add_theme_stylebox_override("normal", act)
+		btn.add_theme_stylebox_override("hover", act)
+		btn.add_theme_stylebox_override("pressed", act)
+		btn.add_theme_color_override("font_color", Color.WHITE)
+		btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	else:
+		var inact := make_flat_box(Color.TRANSPARENT, Color.TRANSPARENT, 4, 8, 3, 0)
+		var hov := make_flat_box(Color(1.0, 1.0, 1.0, 0.06), Color.TRANSPARENT, 4, 8, 3, 0)
+		btn.add_theme_stylebox_override("normal", inact)
+		btn.add_theme_stylebox_override("hover", hov)
+		btn.add_theme_stylebox_override("pressed", hov)
+		btn.add_theme_color_override("font_color", COL_MUTED)
+		btn.add_theme_color_override("font_hover_color", COL_TEXT)
+
+
+static func style_seat_button(btn: Button, state_kind: String) -> void:
+	if btn == null:
+		return
+	if state_kind == "mine":
+		var sb := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.22), 6, 5, 4, 1)
+		btn.add_theme_stylebox_override("normal", sb)
+		btn.add_theme_stylebox_override("hover", sb)
+		btn.add_theme_stylebox_override("pressed", sb)
+		btn.add_theme_color_override("font_color", Color.WHITE)
+	elif state_kind == "occupied":
+		var sb := make_flat_box(Color(0.188, 0.820, 0.345, 0.14), Color(0.188, 0.820, 0.345, 0.35), 6, 5, 4, 1)
+		var dis := sb.duplicate() as StyleBoxFlat
+		btn.add_theme_stylebox_override("normal", sb)
+		btn.add_theme_stylebox_override("disabled", dis)
+		btn.add_theme_color_override("font_color", Color("#9ff7b5"))
+		btn.add_theme_color_override("font_disabled_color", Color("#9ff7b5"))
+	else:
+		var sb := make_flat_box(COL_CONTROL, COL_BORDER, 6, 5, 4, 1)
+		var hov := make_flat_box(COL_CONTROL_HOVER, COL_ACCENT, 6, 5, 4, 1)
+		btn.add_theme_stylebox_override("normal", sb)
+		btn.add_theme_stylebox_override("hover", hov)
+		btn.add_theme_color_override("font_color", COL_TEXT)

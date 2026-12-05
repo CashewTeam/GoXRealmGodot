@@ -4,21 +4,29 @@ const UiTheme = preload("res://src/ui/UiTheme.gd")
 
 signal local_vrm_selected(bytes: PackedByteArray, file_name: String)
 
-# Top toolbar
+# Layout chrome & centered column
+var _top_toolbar: PanelContainer = null
+var _bottom_statusbar: PanelContainer = null
+var _home_scroll: ScrollContainer = null
+var _home_center_wrap: MarginContainer = null
+var _home_column: VBoxContainer = null
+
+# Top toolbar controls
 var _profile_opt: OptionButton = null
 var _emb_pill: PanelContainer = null
+var _emb_dot: PanelContainer = null
 var _emb_pill_lbl: Label = null
 var _emb_toggle_btn: Button = null
 var _emb_join_btn: Button = null
 
-# Banner & main lists
+# Banner & server card lists
 var _banner_panel: PanelContainer = null
 var _banner_lbl: Label = null
 var _saved_count_lbl: Label = null
-var _saved_list: ItemList = null
+var _saved_rows_box: VBoxContainer = null
 var _lan_port_spin: SpinBox = null
 var _lan_scan_lbl: Label = null
-var _lan_list: ItemList = null
+var _lan_rows_box: VBoxContainer = null
 
 # Bottom status bar
 var _statusbar_profile_lbl: Label = null
@@ -84,19 +92,22 @@ var _saved_servers_cache: Array = []
 var _ping_results: Dictionary = {}
 var _lan_servers_cache: Array = []
 var _models_cache: Array = []
+var _selected_saved_id: String = ""
 var _sidecar_ready: bool = false
 
 
 func _ready() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_build_ui()
 	_bind_state()
+	resized.connect(_update_center_column_margins)
+	call_deferred("_update_center_column_margins")
 
 
 func set_sidecar_status(msg: String, ready: bool = true) -> void:
 	_sidecar_ready = ready
 	if not msg.is_empty():
-		_show_banner(msg)
+		_show_banner(msg, not ready)
 
 
 func refresh_all() -> void:
@@ -114,49 +125,112 @@ func open_models_modal() -> void:
 		_models_dlg.popup_centered(Vector2i(660, 460))
 
 
-func _show_banner(msg: String) -> void:
+func has_open_modal() -> bool:
+	for dlg in [
+		_profile_dlg, _prof_vrm_fd, _models_dlg, _models_add_fd,
+		_models_reloc_fd, _model_rename_dlg, _server_dlg,
+		_direct_dlg, _pwd_dlg, _confirm_dlg, _emb_dlg
+	]:
+		if dlg != null and dlg.visible:
+			return true
+	return false
+
+
+func _show_banner(msg: String, is_err: bool = false) -> void:
 	if _banner_lbl == null or _banner_panel == null:
 		return
 	_banner_lbl.text = msg
+	if is_err:
+		UiTheme.style_panel(_banner_panel, Color(1.0, 0.271, 0.227, 0.14), Color(1.0, 0.271, 0.227, 0.42), 8, 12, 8)
+		_banner_lbl.add_theme_color_override("font_color", Color("#ffb3ae"))
+	else:
+		UiTheme.style_panel(_banner_panel, Color(0.039, 0.518, 1.0, 0.14), Color(0.039, 0.518, 1.0, 0.36), 8, 12, 8)
+		_banner_lbl.add_theme_color_override("font_color", Color("#b7dcff"))
 	_banner_panel.visible = not msg.is_empty()
 
 
+func _update_center_column_margins() -> void:
+	if _home_scroll == null or _home_center_wrap == null:
+		return
+	var avail_w: float = _home_scroll.size.x
+	if avail_w <= 0.0:
+		avail_w = size.x - 48.0
+	var pad_x: int = int(maxf(0.0, (avail_w - 1040.0) * 0.5))
+	_home_center_wrap.add_theme_constant_override("margin_left", pad_x)
+	_home_center_wrap.add_theme_constant_override("margin_right", pad_x + 4)
+
+
 func _build_ui() -> void:
+	# Opaque #1e1e1e macOS window backdrop
 	var bg := ColorRect.new()
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	bg.color = Color(0.04, 0.06, 0.11, 0.56)
+	bg.color = UiTheme.COL_WINDOW
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bg)
-
-	var margin := MarginContainer.new()
-	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 24)
-	margin.add_theme_constant_override("margin_right", 24)
-	margin.add_theme_constant_override("margin_top", 18)
-	margin.add_theme_constant_override("margin_bottom", 18)
-	add_child(margin)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	var root_vbox := VBoxContainer.new()
-	root_vbox.add_theme_constant_override("separation", 10)
-	margin.add_child(root_vbox)
+	root_vbox.add_theme_constant_override("separation", 0)
+	add_child(root_vbox)
+	root_vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	# --- 1. Top Unified Toolbar ---
-	var top_panel := PanelContainer.new()
-	root_vbox.add_child(top_panel)
+	# --- 1. Top Unified macOS Toolbar (52px full-bleed) ---
+	_top_toolbar = PanelContainer.new()
+	_top_toolbar.custom_minimum_size = Vector2(0, 52)
+	var tb_sb := StyleBoxFlat.new()
+	tb_sb.bg_color = UiTheme.COL_TOOLBAR
+	tb_sb.border_color = Color(0.0, 0.0, 0.0, 0.55)
+	tb_sb.border_width_bottom = 1
+	tb_sb.set_corner_radius_all(0)
+	tb_sb.content_margin_left = 16
+	tb_sb.content_margin_right = 16
+	tb_sb.content_margin_top = 8
+	tb_sb.content_margin_bottom = 8
+	_top_toolbar.add_theme_stylebox_override("panel", tb_sb)
+	root_vbox.add_child(_top_toolbar)
+
 	var top_hbox := HBoxContainer.new()
 	top_hbox.add_theme_constant_override("separation", 8)
-	top_panel.add_child(top_hbox)
+	top_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	_top_toolbar.add_child(top_hbox)
+
+	# Brand icon [VRM] + Title
+	var brand_badge := PanelContainer.new()
+	brand_badge.custom_minimum_size = Vector2(28, 28)
+	UiTheme.style_panel(brand_badge, Color("#0a84ff"), Color(1.0, 1.0, 1.0, 0.16), 7, 4, 2)
+	top_hbox.add_child(brand_badge)
+	var brand_ic := Label.new()
+	brand_ic.text = "VRM"
+	brand_ic.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	brand_ic.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	brand_ic.add_theme_font_size_override("font_size", 11)
+	brand_ic.add_theme_color_override("font_color", Color.WHITE)
+	brand_badge.add_child(brand_ic)
 
 	var brand := Label.new()
-	brand.text = "VRMLanGodot"
-	brand.add_theme_font_size_override("font_size", 18)
+	brand.text = "VRMLanClient"
+	brand.add_theme_font_size_override("font_size", 14)
+	brand.add_theme_color_override("font_color", UiTheme.COL_TEXT)
 	top_hbox.add_child(brand)
-	top_hbox.add_child(VSeparator.new())
+
+	var div1 := VSeparator.new()
+	div1.custom_minimum_size = Vector2(4, 20)
+	top_hbox.add_child(div1)
+
+	# Profile Switcher Pill (#1b1b1d with blue dot)
+	var prof_pill := PanelContainer.new()
+	UiTheme.style_panel(prof_pill, UiTheme.COL_INPUT, UiTheme.COL_BORDER, 6, 8, 2)
+	top_hbox.add_child(prof_pill)
+	var prof_pill_h := HBoxContainer.new()
+	prof_pill_h.add_theme_constant_override("separation", 6)
+	prof_pill.add_child(prof_pill_h)
+	var p_dot := _make_dot(UiTheme.COL_ACCENT)
+	prof_pill_h.add_child(p_dot)
 
 	_profile_opt = OptionButton.new()
-	_profile_opt.custom_minimum_size = Vector2(150, 0)
+	_profile_opt.flat = true
+	_profile_opt.custom_minimum_size = Vector2(130, 24)
 	_profile_opt.item_selected.connect(_on_profile_selected)
-	top_hbox.add_child(_profile_opt)
+	prof_pill_h.add_child(_profile_opt)
 
 	var prof_btn := Button.new()
 	prof_btn.text = "角色配置"
@@ -175,9 +249,16 @@ func _build_ui() -> void:
 	_emb_pill = PanelContainer.new()
 	UiTheme.style_pill(_emb_pill, false)
 	top_hbox.add_child(_emb_pill)
+	var emb_ph := HBoxContainer.new()
+	emb_ph.add_theme_constant_override("separation", 6)
+	_emb_pill.add_child(emb_ph)
+	_emb_dot = _make_dot(UiTheme.COL_TERTIARY)
+	emb_ph.add_child(_emb_dot)
 	_emb_pill_lbl = Label.new()
 	_emb_pill_lbl.text = "内置服未运行"
-	_emb_pill.add_child(_emb_pill_lbl)
+	_emb_pill_lbl.add_theme_font_size_override("font_size", 12)
+	_emb_pill_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	emb_ph.add_child(_emb_pill_lbl)
 
 	_emb_toggle_btn = Button.new()
 	_emb_toggle_btn.text = "启动内置服"
@@ -196,46 +277,82 @@ func _build_ui() -> void:
 	emb_set_btn.pressed.connect(func() -> void: _emb_dlg.popup_centered(Vector2i(560, 480)))
 	top_hbox.add_child(emb_set_btn)
 
-	# --- 2. Dismissible Banner ---
+	# --- 2. Main Content Workspace (single-column centered <= 1040px) ---
+	var main_margin := MarginContainer.new()
+	main_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	main_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	main_margin.add_theme_constant_override("margin_left", 24)
+	main_margin.add_theme_constant_override("margin_right", 24)
+	main_margin.add_theme_constant_override("margin_top", 18)
+	main_margin.add_theme_constant_override("margin_bottom", 12)
+	root_vbox.add_child(main_margin)
+
+	var main_vbox := VBoxContainer.new()
+	main_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	main_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	main_vbox.add_theme_constant_override("separation", 14)
+	main_margin.add_child(main_vbox)
+
+	# Dismissible Banner
 	_banner_panel = PanelContainer.new()
 	_banner_panel.visible = false
-	root_vbox.add_child(_banner_panel)
+	main_vbox.add_child(_banner_panel)
 	var b_row := HBoxContainer.new()
+	b_row.add_theme_constant_override("separation", 8)
 	_banner_panel.add_child(b_row)
 	_banner_lbl = Label.new()
 	_banner_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_banner_lbl.add_theme_font_size_override("font_size", 12)
 	_banner_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	b_row.add_child(_banner_lbl)
 	var b_close := Button.new()
 	b_close.text = "×"
+	b_close.custom_minimum_size = Vector2(24, 24)
 	b_close.pressed.connect(func() -> void: _banner_panel.visible = false)
 	b_row.add_child(b_close)
 
-	# --- 3. Split Workspace: Saved Servers | LAN Worlds ---
-	var split := HSplitContainer.new()
-	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	split.split_offset = 600
-	root_vbox.add_child(split)
+	# Centered vertical scroll workspace
+	_home_scroll = ScrollContainer.new()
+	_home_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_home_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_home_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_home_scroll.resized.connect(_update_center_column_margins)
+	main_vbox.add_child(_home_scroll)
 
-	# Left: 收藏服务器
-	var left_panel := PanelContainer.new()
-	left_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	split.add_child(left_panel)
-	var lv := VBoxContainer.new()
-	lv.add_theme_constant_override("separation", 8)
-	left_panel.add_child(lv)
+	_home_center_wrap = MarginContainer.new()
+	_home_center_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_home_scroll.add_child(_home_center_wrap)
+
+	_home_column = VBoxContainer.new()
+	_home_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_home_column.add_theme_constant_override("separation", 20)
+	_home_center_wrap.add_child(_home_column)
+
+	# === Section 1: 收藏服务器 (vertical stacked full-width inset grouped card) ===
+	var sec_saved := VBoxContainer.new()
+	sec_saved.add_theme_constant_override("separation", 10)
+	_home_column.add_child(sec_saved)
 
 	var sh := HBoxContainer.new()
-	sh.add_theme_constant_override("separation", 6)
-	lv.add_child(sh)
+	sh.add_theme_constant_override("separation", 8)
+	sec_saved.add_child(sh)
 	var st := Label.new()
 	st.text = "收藏服务器"
-	st.add_theme_font_size_override("font_size", 16)
+	st.add_theme_font_size_override("font_size", 15)
 	sh.add_child(st)
+
+	var cnt_pill := PanelContainer.new()
+	UiTheme.style_badge(cnt_pill, "count")
+	sh.add_child(cnt_pill)
 	_saved_count_lbl = Label.new()
-	_saved_count_lbl.text = "(0)"
-	_saved_count_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sh.add_child(_saved_count_lbl)
+	_saved_count_lbl.text = "0"
+	_saved_count_lbl.add_theme_font_size_override("font_size", 11)
+	_saved_count_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	cnt_pill.add_child(_saved_count_lbl)
+
+	var sh_sp := Control.new()
+	sh_sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sh.add_child(sh_sp)
 
 	var add_srv := Button.new()
 	add_srv.text = "+ 添加服务器"
@@ -253,58 +370,41 @@ func _build_ui() -> void:
 	ref_srv.pressed.connect(_on_ping_all_pressed)
 	sh.add_child(ref_srv)
 
-	_saved_list = ItemList.new()
-	_saved_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_saved_list.item_activated.connect(_join_saved_idx)
-	lv.add_child(_saved_list)
+	var saved_card := PanelContainer.new()
+	UiTheme.style_panel(saved_card, UiTheme.COL_SURFACE, UiTheme.COL_BORDER, 10, 0, 0)
+	sec_saved.add_child(saved_card)
+	_saved_rows_box = VBoxContainer.new()
+	_saved_rows_box.add_theme_constant_override("separation", 0)
+	saved_card.add_child(_saved_rows_box)
 
-	var s_foot := HBoxContainer.new()
-	s_foot.add_theme_constant_override("separation", 8)
-	lv.add_child(s_foot)
-	var join_srv_btn := Button.new()
-	join_srv_btn.text = "立即加入选中"
-	join_srv_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	UiTheme.style_primary_button(join_srv_btn)
-	join_srv_btn.pressed.connect(func() -> void:
-		var sel := _saved_list.get_selected_items()
-		if not sel.is_empty():
-			await _join_saved_idx(sel[0])
-	)
-	s_foot.add_child(join_srv_btn)
-
-	var edit_srv_btn := Button.new()
-	edit_srv_btn.text = "编辑"
-	edit_srv_btn.pressed.connect(_on_edit_selected_server)
-	s_foot.add_child(edit_srv_btn)
-
-	var del_srv_btn := Button.new()
-	del_srv_btn.text = "删除"
-	UiTheme.style_danger_button(del_srv_btn)
-	del_srv_btn.pressed.connect(_on_delete_selected_server)
-	s_foot.add_child(del_srv_btn)
-
-	# Right: 局域网世界
-	var right_panel := PanelContainer.new()
-	right_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	split.add_child(right_panel)
-	var rv := VBoxContainer.new()
-	rv.add_theme_constant_override("separation", 8)
-	right_panel.add_child(rv)
+	# === Section 2: 局域网世界 (stacked below Saved Servers) ===
+	var sec_lan := VBoxContainer.new()
+	sec_lan.add_theme_constant_override("separation", 10)
+	_home_column.add_child(sec_lan)
 
 	var lh := HBoxContainer.new()
-	lh.add_theme_constant_override("separation", 6)
-	rv.add_child(lh)
+	lh.add_theme_constant_override("separation", 8)
+	sec_lan.add_child(lh)
 	var lt := Label.new()
 	lt.text = "局域网世界"
-	lt.add_theme_font_size_override("font_size", 16)
+	lt.add_theme_font_size_override("font_size", 15)
 	lh.add_child(lt)
 	_lan_scan_lbl = Label.new()
 	_lan_scan_lbl.text = "准备就绪"
-	_lan_scan_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_lan_scan_lbl.add_theme_font_size_override("font_size", 12)
+	_lan_scan_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	lh.add_child(_lan_scan_lbl)
 
-	lh.add_child(_mk_lbl("扫描端口"))
+	var lh_sp := Control.new()
+	lh_sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lh.add_child(lh_sp)
+
+	var port_lbl := _mk_lbl("扫描端口")
+	port_lbl.add_theme_font_size_override("font_size", 12)
+	port_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	lh.add_child(port_lbl)
 	_lan_port_spin = SpinBox.new()
+	_lan_port_spin.custom_minimum_size = Vector2(78, 28)
 	_lan_port_spin.min_value = 1
 	_lan_port_spin.max_value = 65535
 	_lan_port_spin.value = 25545
@@ -315,39 +415,171 @@ func _build_ui() -> void:
 	scan_btn.pressed.connect(_on_scan_lan_pressed)
 	lh.add_child(scan_btn)
 
-	_lan_list = ItemList.new()
-	_lan_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_lan_list.item_activated.connect(_join_lan_idx)
-	rv.add_child(_lan_list)
+	var lan_card := PanelContainer.new()
+	UiTheme.style_panel(lan_card, UiTheme.COL_SURFACE, UiTheme.COL_BORDER, 10, 0, 0)
+	sec_lan.add_child(lan_card)
+	_lan_rows_box = VBoxContainer.new()
+	_lan_rows_box.add_theme_constant_override("separation", 0)
+	lan_card.add_child(_lan_rows_box)
 
-	var join_lan_btn := Button.new()
-	join_lan_btn.text = "加入选中的局域网世界"
-	UiTheme.style_primary_button(join_lan_btn)
-	join_lan_btn.pressed.connect(func() -> void:
-		var sel := _lan_list.get_selected_items()
-		if not sel.is_empty():
-			await _join_lan_idx(sel[0])
-	)
-	rv.add_child(join_lan_btn)
+	# --- 3. Bottom macOS Status Bar (28px full-bleed) ---
+	_bottom_statusbar = PanelContainer.new()
+	_bottom_statusbar.custom_minimum_size = Vector2(0, 28)
+	var sb_sb := StyleBoxFlat.new()
+	sb_sb.bg_color = UiTheme.COL_TOOLBAR
+	sb_sb.border_color = Color(0.0, 0.0, 0.0, 0.55)
+	sb_sb.border_width_top = 1
+	sb_sb.set_corner_radius_all(0)
+	sb_sb.content_margin_left = 16
+	sb_sb.content_margin_right = 16
+	sb_sb.content_margin_top = 2
+	sb_sb.content_margin_bottom = 2
+	_bottom_statusbar.add_theme_stylebox_override("panel", sb_sb)
+	root_vbox.add_child(_bottom_statusbar)
 
-	# --- 4. Bottom Status Bar ---
-	var foot := PanelContainer.new()
-	root_vbox.add_child(foot)
 	var fh := HBoxContainer.new()
-	foot.add_child(fh)
+	_bottom_statusbar.add_child(fh)
 	_statusbar_profile_lbl = Label.new()
 	_statusbar_profile_lbl.text = "正在加载玩家角色..."
 	_statusbar_profile_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_statusbar_profile_lbl.add_theme_font_size_override("font_size", 11)
+	_statusbar_profile_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	fh.add_child(_statusbar_profile_lbl)
+
 	_statusbar_emb_copy_btn = Button.new()
+	_statusbar_emb_copy_btn.flat = true
 	_statusbar_emb_copy_btn.visible = false
+	_statusbar_emb_copy_btn.add_theme_font_size_override("font_size", 11)
+	_statusbar_emb_copy_btn.add_theme_color_override("font_color", Color("#82d996"))
+	_statusbar_emb_copy_btn.add_theme_color_override("font_hover_color", Color("#a9f5bc"))
 	_statusbar_emb_copy_btn.pressed.connect(func() -> void:
-		DisplayServer.clipboard_set(_statusbar_emb_copy_btn.text.replace("复制本机地址: ", ""))
-		_show_banner("已复制局域网联机地址: " + _statusbar_emb_copy_btn.text.replace("复制本机地址: ", ""))
+		var addr_txt := _statusbar_emb_copy_btn.text.replace("复制本机地址: ", "")
+		DisplayServer.clipboard_set(addr_txt)
+		_show_banner("已复制局域网联机地址: " + addr_txt)
 	)
 	fh.add_child(_statusbar_emb_copy_btn)
 
+	_render_saved_servers()
+	_render_lan_servers()
 	_build_dialogs()
+
+
+static func _make_dot(col: Color) -> PanelContainer:
+	var dot := PanelContainer.new()
+	dot.custom_minimum_size = Vector2(8, 8)
+	dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = col
+	sb.set_corner_radius_all(4)
+	sb.set_content_margin_all(0)
+	dot.add_theme_stylebox_override("panel", sb)
+	return dot
+
+
+func _make_empty_row(text_msg: String) -> Control:
+	var m := MarginContainer.new()
+	m.custom_minimum_size = Vector2(0, 72)
+	m.add_theme_constant_override("margin_left", 16)
+	m.add_theme_constant_override("margin_right", 16)
+	m.add_theme_constant_override("margin_top", 22)
+	m.add_theme_constant_override("margin_bottom", 22)
+	var lbl := Label.new()
+	lbl.text = text_msg
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lbl.add_theme_font_size_override("font_size", 13)
+	lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	m.add_child(lbl)
+	return m
+
+
+func _make_tag(txt: String, kind: String, text_col: Color) -> PanelContainer:
+	var p := PanelContainer.new()
+	UiTheme.style_badge(p, kind)
+	var l := Label.new()
+	l.text = txt
+	l.add_theme_font_size_override("font_size", 11)
+	l.add_theme_color_override("font_color", text_col)
+	p.add_child(l)
+	return p
+
+
+func _build_server_row(
+	add_divider: bool,
+	icon_txt: String,
+	is_online: bool,
+	title_txt: String,
+	sub_txt: String,
+	tags: Array,
+	action_buttons: Array
+) -> Control:
+	var outer := VBoxContainer.new()
+	outer.add_theme_constant_override("separation", 0)
+	if add_divider:
+		outer.add_child(HSeparator.new())
+
+	var row_pad := MarginContainer.new()
+	row_pad.add_theme_constant_override("margin_left", 14)
+	row_pad.add_theme_constant_override("margin_right", 14)
+	row_pad.add_theme_constant_override("margin_top", 12)
+	row_pad.add_theme_constant_override("margin_bottom", 12)
+	outer.add_child(row_pad)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	row_pad.add_child(row)
+
+	# 38x38 icon badge
+	var icon_box := PanelContainer.new()
+	icon_box.custom_minimum_size = Vector2(38, 38)
+	var ic_brd := Color(0.188, 0.820, 0.345, 0.35) if is_online else UiTheme.COL_BORDER
+	UiTheme.style_panel(icon_box, UiTheme.COL_INPUT, ic_brd, 8, 2, 2)
+	row.add_child(icon_box)
+	var ic_lbl := Label.new()
+	ic_lbl.text = icon_txt
+	ic_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ic_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	ic_lbl.add_theme_font_size_override("font_size", 11)
+	ic_lbl.add_theme_color_override("font_color", UiTheme.COL_GREEN if is_online else UiTheme.COL_MUTED)
+	icon_box.add_child(ic_lbl)
+
+	# 2-line server name & address
+	var info := VBoxContainer.new()
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info.add_theme_constant_override("separation", 3)
+	row.add_child(info)
+
+	var t_lbl := Label.new()
+	t_lbl.text = title_txt
+	t_lbl.add_theme_font_size_override("font_size", 14)
+	t_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT)
+	t_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	info.add_child(t_lbl)
+
+	var s_lbl := Label.new()
+	s_lbl.text = sub_txt
+	s_lbl.add_theme_font_size_override("font_size", 12)
+	s_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	s_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	info.add_child(s_lbl)
+
+	# Status tags
+	var tag_row := HBoxContainer.new()
+	tag_row.add_theme_constant_override("separation", 7)
+	tag_row.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(tag_row)
+	for tag_ctrl in tags:
+		tag_row.add_child(tag_ctrl)
+
+	# Inline action buttons
+	var act_row := HBoxContainer.new()
+	act_row.add_theme_constant_override("separation", 6)
+	act_row.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(act_row)
+	for btn in action_buttons:
+		act_row.add_child(btn)
+
+	return outer
 
 
 func _build_dialogs() -> void:
@@ -691,6 +923,8 @@ func _bind_state() -> void:
 
 
 func _on_profiles_updated(store: Dictionary) -> void:
+	if not is_inside_tree():
+		return
 	_profiles_cache = store.get("profiles", []) if typeof(store.get("profiles")) == TYPE_ARRAY else []
 	_saved_servers_cache = store.get("servers", []) if typeof(store.get("servers")) == TYPE_ARRAY else []
 	_models_cache = store.get("models", []) if typeof(store.get("models")) == TYPE_ARRAY else []
@@ -732,7 +966,7 @@ func _on_profiles_updated(store: Dictionary) -> void:
 	_prof_avatar_lbl.text = av_name if (has_av and not av_name.is_empty()) else "默认占位体（未绑定 VRM）"
 	_prof_vrm_clear_btn.visible = has_av
 
-	_statusbar_profile_lbl.text = "玩家: %s  |  UUID: %s  |  模型: %s" % [
+	_statusbar_profile_lbl.text = "当前玩家: %s  |  UUID: %s  |  绑定模型: %s" % [
 		cur_name,
 		cur_uuid.substr(0, 8) if cur_uuid.length() >= 8 else cur_uuid,
 		av_name if (has_av and not av_name.is_empty()) else "默认占位体"
@@ -754,24 +988,93 @@ func _on_profiles_updated(store: Dictionary) -> void:
 
 
 func _render_saved_servers() -> void:
-	_saved_list.clear()
-	_saved_count_lbl.text = "(%d)" % _saved_servers_cache.size()
-	for s_var in _saved_servers_cache:
-		var s: Dictionary = s_var
+	if _saved_rows_box == null:
+		return
+	for ch in _saved_rows_box.get_children():
+		ch.queue_free()
+	_saved_count_lbl.text = "%d" % _saved_servers_cache.size()
+	if _saved_servers_cache.is_empty():
+		_saved_rows_box.add_child(_make_empty_row("暂无收藏服务器，点击「+ 添加服务器」添加常用联机地址"))
+		return
+
+	for i in range(_saved_servers_cache.size()):
+		var s: Dictionary = _saved_servers_cache[i]
 		var sid := str(s.get("id", ""))
 		var addr := "%s:%d" % [str(s.get("host", "")), int(s.get("port", 25545))]
-		var suffix := ""
-		if _ping_results.has(sid):
-			var pr: Dictionary = _ping_results[sid]
-			if bool(pr.get("online", false)):
-				var lock_s := " [需密码]" if bool(pr.get("passwordEnabled", false)) else ""
-				suffix = " — 在线 %d 人 | %dms%s" % [int(pr.get("onlinePlayers", 0)), int(pr.get("rttMs", 0)), lock_s]
-			else:
-				suffix = " — 离线"
-		_saved_list.add_item("%s (%s)%s" % [str(s.get("name", addr)), addr, suffix])
+		var sname := str(s.get("name", addr))
+		var pr: Dictionary = _ping_results.get(sid, {})
+		var has_pr := _ping_results.has(sid)
+		var is_online := has_pr and bool(pr.get("online", false))
+
+		var tags: Array = []
+		if not has_pr:
+			tags.append(_make_tag("未检测", "neutral", UiTheme.COL_MUTED))
+		elif is_online:
+			var max_p := int(pr.get("maxPlayers", 7))
+			var on_p := int(pr.get("onlinePlayers", 0))
+			tags.append(_make_tag("在线 %d/%d" % [on_p, max_p], "online", Color("#9ff7b5")))
+			tags.append(_make_tag("%d ms" % int(pr.get("rttMs", 0)), "neutral", UiTheme.COL_MUTED))
+			if bool(pr.get("passwordEnabled", false)):
+				tags.append(_make_tag("需密码", "lock", Color("#ffd089")))
+		else:
+			tags.append(_make_tag("离线", "offline", Color("#ff9c96")))
+
+		var join_btn := Button.new()
+		join_btn.text = "加入"
+		UiTheme.style_primary_button(join_btn)
+		var cap_idx: int = i
+		join_btn.pressed.connect(func() -> void: await _join_saved_idx(cap_idx))
+
+		var edit_btn := Button.new()
+		edit_btn.text = "编辑"
+		var cap_sid: String = sid
+		edit_btn.pressed.connect(func() -> void: _open_server_dialog(cap_sid))
+
+		var del_btn := Button.new()
+		del_btn.text = "删除"
+		UiTheme.style_danger_button(del_btn)
+		var cap_srv: Dictionary = s
+		del_btn.pressed.connect(func() -> void: _confirm_delete_server(cap_srv))
+
+		var sub_info := addr if sname != addr else "TCP/UDP 联机服务端"
+		_saved_rows_box.add_child(_build_server_row(
+			i > 0, "VRM", is_online, sname, sub_info, tags, [join_btn, edit_btn, del_btn]
+		))
+
+
+func _render_lan_servers() -> void:
+	if _lan_rows_box == null:
+		return
+	for ch in _lan_rows_box.get_children():
+		ch.queue_free()
+	if _lan_servers_cache.is_empty():
+		_lan_rows_box.add_child(_make_empty_row("未发现局域网服务端，可确认端口或点击「扫描局域网」"))
+		return
+
+	for i in range(_lan_servers_cache.size()):
+		var s: Dictionary = _lan_servers_cache[i]
+		var addr := "%s:%d" % [str(s.get("host", "")), int(s.get("port", 25545))]
+		var sname := str(s.get("name", addr))
+		var tags: Array = [
+			_make_tag("在线 %d/%d" % [int(s.get("players", 0)), int(s.get("maxPlayers", 7))], "online", Color("#9ff7b5"))
+		]
+		if bool(s.get("passwordEnabled", false)):
+			tags.append(_make_tag("需密码", "lock", Color("#ffd089")))
+
+		var join_btn := Button.new()
+		join_btn.text = "加入"
+		UiTheme.style_primary_button(join_btn)
+		var cap_idx: int = i
+		join_btn.pressed.connect(func() -> void: await _join_lan_idx(cap_idx))
+
+		_lan_rows_box.add_child(_build_server_row(
+			i > 0, "LAN", true, sname, addr, tags, [join_btn]
+		))
 
 
 func _on_embedded_updated(st: Dictionary) -> void:
+	if not is_inside_tree():
+		return
 	var running := bool(st.get("running", false))
 	var port := int(st.get("port", 25545))
 	var cfg: Variant = st.get("config", {})
@@ -786,6 +1089,10 @@ func _on_embedded_updated(st: Dictionary) -> void:
 		_emb_lan_chk.button_pressed = bool(c.get("enableLanDiscovery", true))
 
 	UiTheme.style_pill(_emb_pill, running)
+	if _emb_dot != null:
+		var dsb := _emb_dot.get_theme_stylebox("panel") as StyleBoxFlat
+		if dsb != null:
+			dsb.bg_color = UiTheme.COL_GREEN if running else UiTheme.COL_TERTIARY
 	_emb_join_btn.visible = running
 	_emb_modal_join_btn.visible = running
 
@@ -816,6 +1123,7 @@ func _on_embedded_updated(st: Dictionary) -> void:
 	]
 	if running:
 		_emb_pill_lbl.text = "内置服运行中 :%d" % port
+		_emb_pill_lbl.add_theme_color_override("font_color", Color("#d6fbe0"))
 		_emb_toggle_btn.text = "停止内置服"
 		_emb_modal_toggle_btn.text = "停止内置服务端"
 		_emb_modal_status_lbl.text = "运行中（端口 %d · 在线 %d 人 · 房间 %d 个）" % [
@@ -823,6 +1131,7 @@ func _on_embedded_updated(st: Dictionary) -> void:
 		]
 	else:
 		_emb_pill_lbl.text = "内置服未运行"
+		_emb_pill_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 		_emb_toggle_btn.text = "启动内置服"
 		_emb_modal_toggle_btn.text = "启动内置服务端"
 		_emb_modal_status_lbl.text = "未运行"
@@ -932,17 +1241,7 @@ func _on_server_dlg_confirmed() -> void:
 	await _on_ping_all_pressed()
 
 
-func _on_edit_selected_server() -> void:
-	var sel := _saved_list.get_selected_items()
-	if not sel.is_empty() and sel[0] < _saved_servers_cache.size():
-		_open_server_dialog(str(_saved_servers_cache[sel[0]].get("id", "")))
-
-
-func _on_delete_selected_server() -> void:
-	var sel := _saved_list.get_selected_items()
-	if sel.is_empty() or sel[0] >= _saved_servers_cache.size():
-		return
-	var s: Dictionary = _saved_servers_cache[sel[0]]
+func _confirm_delete_server(s: Dictionary) -> void:
 	var sid := str(s.get("id", ""))
 	_confirm_dlg.dialog_text = "确定删除收藏服务器「%s」吗？" % str(s.get("name", sid))
 	_confirm_action = func() -> void:
@@ -999,20 +1298,12 @@ func _on_scan_lan_pressed() -> void:
 		return
 	_lan_scan_lbl.text = "正在扫描..."
 	var resp: Dictionary = await client.discover_lan_servers(int(_lan_port_spin.value))
-	_lan_list.clear()
 	_lan_servers_cache.clear()
 	if bool(resp.get("ok", false)) and typeof(resp.get("data")) == TYPE_DICTIONARY:
 		var list_val: Variant = (resp["data"] as Dictionary).get("servers", [])
 		if typeof(list_val) == TYPE_ARRAY:
 			_lan_servers_cache = list_val
-	for s_var in _lan_servers_cache:
-		var s: Dictionary = s_var
-		var addr := "%s:%d" % [str(s.get("host", "")), int(s.get("port", 25545))]
-		var sname := str(s.get("name", addr))
-		var lock_s := " [需密码]" if bool(s.get("passwordEnabled", false)) else ""
-		_lan_list.add_item("%s (%s) — %d/%d 人%s" % [
-			sname, addr, int(s.get("players", 0)), int(s.get("maxPlayers", 7)), lock_s
-		])
+	_render_lan_servers()
 	_lan_scan_lbl.text = "发现 %d 个世界" % _lan_servers_cache.size()
 
 
@@ -1142,7 +1433,7 @@ func _on_toggle_embedded_server() -> void:
 	else:
 		var resp: Dictionary = await client.start_embedded_server(_collect_emb_cfg())
 		if not bool(resp.get("ok", false)):
-			_show_banner("启动内置服失败: " + str(resp.get("error", "")))
+			_show_banner("启动内置服失败: " + str(resp.get("error", "")), true)
 	_emb_toggle_btn.disabled = false
 	_emb_modal_toggle_btn.disabled = false
 
@@ -1173,7 +1464,7 @@ func _connect_to(addr: String, password: String) -> void:
 	var resp: Dictionary = await client.connect_to_server(addr, p_name, password, uuid, -1, 2)
 	if not bool(resp.get("ok", false)):
 		var err_str := str(resp.get("error", "连接失败"))
-		_show_banner("连接失败: " + err_str)
+		_show_banner("连接失败: " + err_str, true)
 		if "password" in err_str.to_lower() or "密码" in err_str:
 			_open_password_dialog(addr)
 		return
