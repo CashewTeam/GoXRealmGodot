@@ -1,0 +1,10 @@
+.godot/
+bin/*.exe
+bin/vrm-bridge*
+*.tmp
+client_config.json
+bot_config.json
+cache/
+export_presets.cfg
+.DS_Store
+Thumbs.db
