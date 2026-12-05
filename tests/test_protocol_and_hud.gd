@@ -46,6 +46,8 @@ func _run_all() -> void:
 		return
 	if not _test_floor_seat_pad_orientation():
 		return
+	if not _test_hidpi_scaling():
+		return
 	if not await _test_ui_layout_1280x800():
 		return
 	print("ALL Protocol & HUD Parity TESTS PASSED")
@@ -535,4 +537,45 @@ func _test_floor_seat_pad_orientation() -> bool:
 			return false
 
 	wc.queue_free()
+	return true
+
+
+func _test_hidpi_scaling() -> bool:
+	# Windows DPI scaling (96 base DPI, screen_scale often 1.0 on Win)
+	if not _assert_near(UiTheme.compute_hidpi_scale("Windows", 1.0, 96), 1.0, 1e-4, "Win 96dpi"):
+		return false
+	if not _assert_near(UiTheme.compute_hidpi_scale("Windows", 1.0, 120), 1.25, 1e-4, "Win 120dpi"):
+		return false
+	if not _assert_near(UiTheme.compute_hidpi_scale("Windows", 1.0, 144), 1.5, 1e-4, "Win 144dpi"):
+		return false
+	if not _assert_near(UiTheme.compute_hidpi_scale("Windows", 1.0, 192), 2.0, 1e-4, "Win 192dpi"):
+		return false
+
+	# macOS Retina backing scale (baseline 72 DPI)
+	if not _assert_near(UiTheme.compute_hidpi_scale("macOS", 2.0, 144), 2.0, 1e-4, "macOS Retina 2x"):
+		return false
+	if not _assert_near(UiTheme.compute_hidpi_scale("macOS", 1.0, 72), 1.0, 1e-4, "macOS 1x"):
+		return false
+
+	# Initial window rect on Retina 2880x1800 -> 2560x1600 centered
+	var mac_rect := UiTheme.compute_initial_window_rect(Vector2i(1280, 800), 2.0, Rect2i(0, 0, 2880, 1800))
+	if not _assert_true(mac_rect.size == Vector2i(2560, 1600), "macOS Retina initial window size=%s" % str(mac_rect.size)):
+		return false
+	if not _assert_true(mac_rect.position == Vector2i(160, 100), "macOS Retina centered pos=%s" % str(mac_rect.position)):
+		return false
+
+	# Initial window rect at 1.5x Windows on 1920x1040 usable area clamps within screen edges
+	var win_usable := Rect2i(0, 0, 1920, 1040)
+	var win_rect := UiTheme.compute_initial_window_rect(Vector2i(1280, 800), 1.5, win_usable)
+	if not _assert_true(win_usable.encloses(win_rect), "Win 1.5x initial rect must stay inside usable_rect: %s" % str(win_rect)):
+		return false
+
+	# Min window size scales and clamps safely on small laptops (1366x728)
+	var min_scaled := UiTheme.compute_min_window_size(Vector2i(960, 640), 1.5, Rect2i(0, 0, 2560, 1400))
+	if not _assert_true(min_scaled == Vector2i(1440, 960), "scaled min size mismatch: %s" % str(min_scaled)):
+		return false
+	var min_clamped := UiTheme.compute_min_window_size(Vector2i(960, 640), 1.5, Rect2i(0, 0, 1366, 728))
+	if not _assert_true(min_clamped.x <= 1366 - 24 and min_clamped.y <= 728 - 48, "small laptop min clamp failed: %s" % str(min_clamped)):
+		return false
+
 	return true

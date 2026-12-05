@@ -218,3 +218,40 @@ static func style_seat_button(btn: Button, state_kind: String) -> void:
 		btn.add_theme_stylebox_override("normal", sb)
 		btn.add_theme_stylebox_override("hover", hov)
 		btn.add_theme_color_override("font_color", COL_TEXT)
+
+
+static func compute_hidpi_scale(os_name: String, screen_scale: float, screen_dpi: int) -> float:
+	if os_name == "macOS":
+		var mac_s: float = screen_scale if screen_scale > 0.5 else 1.0
+		return clampf(mac_s, 1.0, 3.0)
+	var dpi_scale: float = float(screen_dpi) / 96.0 if screen_dpi >= 96 else 1.0
+	var s_scale: float = screen_scale if screen_scale > 0.5 else 1.0
+	var raw: float = maxf(s_scale, dpi_scale)
+	return clampf(snappedf(raw, 0.05), 1.0, 3.0)
+
+
+static func compute_initial_window_rect(logical_size: Vector2i, ui_scale: float, usable_rect: Rect2i) -> Rect2i:
+	var target := Vector2i(
+		roundi(float(logical_size.x) * ui_scale),
+		roundi(float(logical_size.y) * ui_scale)
+	)
+	if usable_rect.size.x > 0 and usable_rect.size.y > 0:
+		target.x = mini(target.x, maxi(640, usable_rect.size.x - 32))
+		target.y = mini(target.y, maxi(480, usable_rect.size.y - 64))
+		var pos := Vector2i(
+			usable_rect.position.x + maxi(0, (usable_rect.size.x - target.x) / 2),
+			usable_rect.position.y + maxi(0, (usable_rect.size.y - target.y) / 2)
+		)
+		return Rect2i(pos, target)
+	return Rect2i(Vector2i.ZERO, target)
+
+
+static func compute_min_window_size(logical_min: Vector2i, ui_scale: float, usable_rect: Rect2i) -> Vector2i:
+	var target := Vector2i(
+		roundi(float(logical_min.x) * ui_scale),
+		roundi(float(logical_min.y) * ui_scale)
+	)
+	if usable_rect.size.x > 0 and usable_rect.size.y > 0:
+		target.x = mini(target.x, maxi(480, usable_rect.size.x - 24))
+		target.y = mini(target.y, maxi(360, usable_rect.size.y - 48))
+	return target

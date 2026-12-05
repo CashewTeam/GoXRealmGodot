@@ -10,15 +10,53 @@ const InWorldHudScript = preload("res://src/ui/hud/InWorldHud.gd")
 var _ui_root: Control = null
 var _lobby_view: Control = null
 var _in_world_hud: Control = null
+var _last_screen_id: int = -1
+var _last_ui_scale: float = 1.0
 
 
 func _ready() -> void:
+	_configure_desktop_window(true)
 	if DisplayServer.get_name() != "headless":
-		DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_RESIZE_DISABLED, false)
-		DisplayServer.window_set_min_size(Vector2i(960, 640))
+		var win := get_window()
+		if win != null and not win.size_changed.is_connected(_on_window_changed):
+			win.size_changed.connect(_on_window_changed)
 	_build_ui()
 	_bind_signals()
 	call_deferred("_boot_sidecar")
+
+
+func _configure_desktop_window(is_initial: bool) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var win := get_window()
+	if win == null:
+		return
+	var screen_id := DisplayServer.window_get_current_screen()
+	var os_name := OS.get_name()
+	var s_scale := DisplayServer.screen_get_scale(screen_id)
+	var s_dpi := DisplayServer.screen_get_dpi(screen_id)
+	var usable := DisplayServer.screen_get_usable_rect(screen_id)
+	var ui_scale := UiTheme.compute_hidpi_scale(os_name, s_scale, s_dpi)
+
+	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_RESIZE_DISABLED, false)
+	win.content_scale_factor = ui_scale
+	DisplayServer.window_set_min_size(UiTheme.compute_min_window_size(Vector2i(960, 640), ui_scale, usable))
+
+	if is_initial and ui_scale > 1.01 and DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_WINDOWED:
+		var target_rect := UiTheme.compute_initial_window_rect(Vector2i(1280, 800), ui_scale, usable)
+		DisplayServer.window_set_size(target_rect.size)
+		DisplayServer.window_set_position(target_rect.position)
+
+	_last_screen_id = screen_id
+	_last_ui_scale = ui_scale
+
+
+func _on_window_changed() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var screen_id := DisplayServer.window_get_current_screen()
+	if screen_id != _last_screen_id:
+		_configure_desktop_window(false)
 
 
 func _exit_tree() -> void:
@@ -32,6 +70,8 @@ func _notification(what: int) -> void:
 		var client := get_node_or_null("/root/BridgeClient")
 		if client != null and client.has_method("stop_sidecar"):
 			client.stop_sidecar()
+	elif what == Window.NOTIFICATION_WM_DPI_CHANGE or what == NOTIFICATION_WM_WINDOW_FOCUS_IN:
+		_configure_desktop_window(false)
 
 
 func _build_ui() -> void:
