@@ -50,6 +50,10 @@ func _build_ui() -> void:
 	_in_world_hud.visible = false
 	_in_world_hud.bind_world(world_ctrl)
 	_in_world_hud.input_blocking_changed.connect(_sync_input_suppression)
+	_in_world_hud.open_models_library_requested.connect(func() -> void:
+		if _lobby_view != null:
+			_lobby_view.open_models_modal()
+	)
 	_ui_root.add_child(_in_world_hud)
 
 
@@ -93,8 +97,13 @@ func _boot_sidecar() -> void:
 
 
 func _on_local_vrm_selected(bytes: PackedByteArray, file_name: String) -> void:
-	if world_ctrl != null and not bytes.is_empty():
-		world_ctrl.load_local_vrm_bytes(bytes, file_name)
+	if world_ctrl == null or bytes.is_empty():
+		return
+	world_ctrl.load_local_vrm_bytes(bytes, file_name)
+	var state := get_node_or_null("/root/AppState")
+	var client := get_node_or_null("/root/BridgeClient")
+	if state != null and bool(state.get("session_connected")) and client != null:
+		await client.upload_avatar(bytes, file_name)
 
 
 func _on_state_connected(_welcome: Dictionary) -> void:

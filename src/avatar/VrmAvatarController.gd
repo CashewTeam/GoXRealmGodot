@@ -13,6 +13,9 @@ var is_local_player: bool = false
 var head_height: float = 1.95
 var rest_eye_height: float = 1.52
 var auto_blink_enabled: bool = true
+var lip_sync_enabled: bool = true
+var lip_gain: float = 5.5
+var avatar_label: String = "默认占位体"
 
 var stickman: StickmanAvatar = null
 var loaded_vrm: VrmLoader.LoadedVrmAvatar = null
@@ -23,8 +26,14 @@ var manual_expressions: Dictionary = {} # expr_name -> float
 var _blink_timer: float = 2.6
 var _target_lip_level: float = 0.0
 var _current_lip_level: float = 0.0
+var _last_raw_rms: float = 0.0
 var _walk_phase: float = 0.0
 var _idle_time: float = 0.0
+
+var _ext_vmc_last_ms: int = 0
+var _ext_vmc_bones: Dictionary = {}
+var _ext_vmc_blends: Dictionary = {}
+var _ext_vmc_weight: float = 0.0
 
 var _current_norm_bones: Dictionary = {} # bone_name -> Quaternion
 var _rest_hips_pos: Vector3 = Vector3.ZERO
@@ -55,6 +64,7 @@ func set_vrm_bytes(bytes: PackedByteArray, source_name: String = "avatar.vrm") -
 
 	clear_vrm()
 	loaded_vrm = res["avatar"]
+	avatar_label = source_name
 	add_child(loaded_vrm.root)
 	stickman.visible = false
 
@@ -93,6 +103,7 @@ func clear_vrm() -> void:
 		stickman.visible = true
 		head_height = stickman.head_height
 		rest_eye_height = stickman.rest_eye_height
+	avatar_label = "默认占位体"
 	avatar_changed.emit()
 
 
@@ -119,8 +130,35 @@ func reset_spring_bones() -> void:
 
 
 func set_voice_rms(rms: float) -> void:
-	var normalized := clampf((rms - 0.015) * 8.5, 0.0, 1.0)
+	_last_raw_rms = rms
+	if not lip_sync_enabled:
+		return
+	var normalized := clampf(maxf(0.0, rms - 0.008) * lip_gain, 0.0, 1.0)
 	_target_lip_level = maxf(_target_lip_level, normalized)
+
+
+func get_lip_debug_state() -> Dictionary:
+	return {
+		"raw_rms": _last_raw_rms,
+		"target_lip": _target_lip_level,
+		"current_lip": _current_lip_level,
+	}
+
+
+func apply_external_vmc_packet(osc_bytes: PackedByteArray) -> void:
+	var frame := OscVmcCodec.decode_vmc_packet(osc_bytes)
+	var bones: Array = frame.get("bones", [])
+	for b in bones:
+		var bone_name := str(b.get("bone", ""))
+		if bone_name.is_empty():
+			continue
+		var q_vmc: Quaternion = b.get("rot", Quaternion.IDENTITY)
+		_ext_vmc_bones[bone_name] = OscVmcCodec.vmc_to_vrm1_rotation(q_vmc).normalized()
+	var blends: Dictionary = frame.get("blends", {})
+	for k in blends.keys():
+		_ext_vmc_blends[str(k)] = float(blends[k])
+	if not bones.is_empty() or not blends.is_empty():
+		_ext_vmc_last_ms = Time.get_ticks_msec()
 
 
 func update_local(dt: float, locomotion: Dictionary) -> void:
@@ -134,10 +172,44 @@ func update_local(dt: float, locomotion: Dictionary) -> void:
 	else:
 		character_animator.update(loaded_vrm, _rest_hips_pos, dt, locomotion)
 
+	_apply_external_vmc_overlay(dt)
 	_apply_auto_blink(dt)
 	_apply_lip_sync(dt)
 	for expr_name in manual_expressions.keys():
 		loaded_vrm.set_expression(str(expr_name), float(manual_expressions[expr_name]))
+
+
+func _apply_external_vmc_overlay(dt: float) -> void:
+	if loaded_vrm == null or loaded_vrm.skeleton == null:
+		return
+	var now := Time.get_ticks_msec()
+	var active := _ext_vmc_last_ms > 0 and (now - _ext_vmc_last_ms) <= 400
+	if active:
+		_ext_vmc_weight = minf(1.0, _ext_vmc_weight + dt * 8.0)
+	else:
+		_ext_vmc_weight = maxf(0.0, _ext_vmc_weight - dt / 0.25)
+		if _ext_vmc_weight <= 0.001:
+			_ext_vmc_bones.clear()
+			_ext_vmc_blends.clear()
+			return
+
+	var w := _ext_vmc_weight * _ext_vmc_weight * (3.0 - 2.0 * _ext_vmc_weight)
+	var skel := loaded_vrm.skeleton
+	for bone_name in _ext_vmc_bones.keys():
+		if not loaded_vrm.bone_indices.has(bone_name):
+			continue
+		var idx: int = int(loaded_vrm.bone_indices[bone_name])
+		var p_idx := skel.get_bone_parent(idx)
+		var g_parent_rest: Quaternion = loaded_vrm.rest_global_rots[p_idx] if p_idx >= 0 else Quaternion.IDENTITY
+		var l_rest: Quaternion = loaded_vrm.rest_local_rots[idx]
+		var target_pose := OscVmcCodec.normalized_rot_to_bone_pose(g_parent_rest, l_rest, _ext_vmc_bones[bone_name])
+		var base_pose := skel.get_bone_pose_rotation(idx)
+		skel.set_bone_pose_rotation(idx, base_pose.slerp(target_pose, w))
+
+	for k in _ext_vmc_blends.keys():
+		var ename := str(k)
+		if not manual_expressions.has(ename) and ename != "aa" and ename != "blink":
+			loaded_vrm.set_expression(ename, float(_ext_vmc_blends[k]) * w)
 
 
 func set_manual_expression(expr_name: String, weight: float) -> void:
@@ -196,8 +268,11 @@ func _apply_lip_sync(dt: float) -> void:
 	if loaded_vrm == null:
 		return
 	var smooth := 1.0 - exp(-22.0 * dt)
+	if not lip_sync_enabled:
+		_target_lip_level = 0.0
 	_current_lip_level += (_target_lip_level - _current_lip_level) * smooth
 	_target_lip_level = maxf(0.0, _target_lip_level - dt * 4.5)
+	_last_raw_rms = maxf(0.0, _last_raw_rms - dt * 1.5)
 	if manual_expressions.has("aa"):
 		return
 	if _current_lip_level > 0.01:

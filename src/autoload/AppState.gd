@@ -1,5 +1,9 @@
 extends Node
 
+const WORLD_TYPE_DEFAULT: int = 0
+const WORLD_TYPE_XR: int = 1
+const WORLD_TYPE_USD: int = 2
+
 signal connected(welcome: Dictionary)
 signal disconnected(reason: String)
 signal profiles_updated(store: Dictionary)
@@ -16,6 +20,8 @@ signal room_world_updated(ev: Dictionary)
 signal xr_world_sync_received(ev: Dictionary)
 signal player_role_updated(ev: Dictionary)
 signal chat_received(msg: Dictionary)
+signal player_photo_received(photo: Dictionary)
+signal player_status_received(ev: Dictionary)
 signal server_error(ev: Dictionary)
 signal pong_received(rtt_ms: int)
 signal status_message(text: String)
@@ -29,14 +35,17 @@ var local_uuid: String = ""
 var local_name: String = "DesktopUser"
 var local_is_admin: bool = false
 var local_seat_index: int = 0
+var local_spawn_transform: Dictionary = {}
 
 var room_id: int = 0
 var room_name: String = ""
 var room_layout_type: int = 0
 var room_round_radius: float = 1.125
-var room_world_type: String = "default"
+var room_world_type: int = WORLD_TYPE_DEFAULT
 var room_world_asset_hash: String = ""
 var room_world_owner_player_id: int = 0
+var room_world_owner_name: String = ""
+var room_max_players: int = 7
 
 var players: Dictionary = {} # int player_id -> Dictionary PlayerState
 var rooms: Array = []
@@ -47,17 +56,54 @@ var camera_mode: String = "third"
 var avatar_bytes_cache: Dictionary = {} # String cache_key -> PackedByteArray
 
 
+static func normalize_world_type(val: Variant) -> int:
+	if typeof(val) == TYPE_STRING:
+		var s := str(val).strip_edges().to_lower()
+		if s == "xr" or s == "1":
+			return WORLD_TYPE_XR
+		if s == "usd" or s == "2":
+			return WORLD_TYPE_USD
+		return WORLD_TYPE_DEFAULT
+	var iv := int(val)
+	if iv == WORLD_TYPE_XR:
+		return WORLD_TYPE_XR
+	if iv == WORLD_TYPE_USD:
+		return WORLD_TYPE_USD
+	return WORLD_TYPE_DEFAULT
+
+
+static func parse_protocol_transform(tf_val: Variant) -> Dictionary:
+	if typeof(tf_val) != TYPE_DICTIONARY:
+		return {}
+	var tf: Dictionary = tf_val
+	var pos_arr: Variant = tf.get("pos", null)
+	var rot_arr: Variant = tf.get("rot", null)
+	if typeof(pos_arr) != TYPE_ARRAY or (pos_arr as Array).size() < 3:
+		return {}
+	var rot := Quaternion.IDENTITY
+	if typeof(rot_arr) == TYPE_ARRAY and (rot_arr as Array).size() >= 4:
+		rot = Quaternion(float(rot_arr[0]), float(rot_arr[1]), float(rot_arr[2]), float(rot_arr[3])).normalized()
+	return {
+		"pos": Vector3(float(pos_arr[0]), float(pos_arr[1]), float(pos_arr[2])),
+		"rot": rot,
+	}
+
+
 func apply_profile_store(store: Variant) -> void:
 	if typeof(store) != TYPE_DICTIONARY:
 		return
 	profile_store = store
-	var prefs: Variant = profile_store.get("preferences", {})
-	if typeof(prefs) == TYPE_DICTIONARY:
-		var mode := str(prefs.get("cameraMode", "third"))
-		if mode == "first" or mode == "third":
-			if camera_mode != mode:
-				camera_mode = mode
-				camera_mode_changed.emit(camera_mode)
+	var mode := ""
+	if profile_store.has("cameraMode"):
+		mode = str(profile_store.get("cameraMode", ""))
+	else:
+		var prefs: Variant = profile_store.get("preferences", {})
+		if typeof(prefs) == TYPE_DICTIONARY:
+			mode = str((prefs as Dictionary).get("cameraMode", ""))
+	if mode == "first" or mode == "third":
+		if camera_mode != mode:
+			camera_mode = mode
+			camera_mode_changed.emit(camera_mode)
 	profiles_updated.emit(profile_store)
 
 
@@ -68,20 +114,33 @@ func apply_embedded_status(status: Variant) -> void:
 	embedded_status_updated.emit(embedded_status)
 
 
+func _apply_room_info(room_dict: Dictionary, fallback_src: Dictionary = {}) -> void:
+	room_id = int(room_dict.get("roomId", fallback_src.get("roomId", room_id)))
+	room_name = str(room_dict.get("name", fallback_src.get("roomName", room_name)))
+	room_layout_type = int(room_dict.get("layoutType", fallback_src.get("roomLayoutType", room_layout_type)))
+	room_round_radius = float(room_dict.get("roundRadius", fallback_src.get("roomRoundRadius", room_round_radius)))
+	if room_round_radius <= 0.0:
+		room_round_radius = 1.125
+	room_world_type = normalize_world_type(room_dict.get("worldType", fallback_src.get("roomWorldType", WORLD_TYPE_DEFAULT)))
+	room_world_asset_hash = str(room_dict.get("worldAssetHash", fallback_src.get("roomWorldAssetHash", "")))
+	room_world_owner_player_id = int(room_dict.get("worldOwnerPlayerId", fallback_src.get("roomWorldOwnerPlayerId", 0)))
+	room_world_owner_name = str(room_dict.get("worldOwnerName", fallback_src.get("roomWorldOwnerName", "")))
+	room_max_players = maxi(1, int(room_dict.get("maxPlayers", 7)))
+
+
 func apply_welcome(welcome: Dictionary, addr: String = "") -> void:
 	session_connected = true
 	if not addr.is_empty():
 		server_addr = addr
 	local_player_id = int(welcome.get("playerId", 0))
-	room_id = int(welcome.get("roomId", 0))
-	room_name = str(welcome.get("roomName", ""))
-	room_layout_type = int(welcome.get("roomLayoutType", 0))
-	room_round_radius = float(welcome.get("roomRoundRadius", 1.125))
-	room_world_type = str(welcome.get("roomWorldType", "default"))
-	room_world_asset_hash = str(welcome.get("roomWorldAssetHash", ""))
-	room_world_owner_player_id = int(welcome.get("roomWorldOwnerPlayerId", 0))
+	local_uuid = str(welcome.get("uuid", local_uuid))
 	local_is_admin = bool(welcome.get("isAdmin", false))
 	local_seat_index = int(welcome.get("seatIndex", 0))
+	local_spawn_transform = parse_protocol_transform(welcome.get("spawnTransform", null))
+
+	var room_val: Variant = welcome.get("room", null)
+	var room_dict: Dictionary = room_val if typeof(room_val) == TYPE_DICTIONARY else {}
+	_apply_room_info(room_dict, welcome)
 
 	players.clear()
 	var plist: Variant = welcome.get("players", [])
@@ -112,13 +171,16 @@ func clear_session(reason: String = "disconnected") -> void:
 	local_player_id = 0
 	local_is_admin = false
 	local_seat_index = 0
+	local_spawn_transform = {}
 	room_id = 0
 	room_name = ""
 	room_layout_type = 0
 	room_round_radius = 1.125
-	room_world_type = "default"
+	room_world_type = WORLD_TYPE_DEFAULT
 	room_world_asset_hash = ""
 	room_world_owner_player_id = 0
+	room_world_owner_name = ""
+	room_max_players = 7
 	rtt_ms = -1
 	players.clear()
 	players_changed.emit()
@@ -138,8 +200,18 @@ func get_active_profile() -> Dictionary:
 	return {}
 
 
+func get_selected_model_id() -> String:
+	var active := get_active_profile()
+	var mid := str(active.get("avatarModelId", ""))
+	if not mid.is_empty():
+		return mid
+	return str(profile_store.get("selectedModelId", ""))
+
+
 func get_selected_model() -> Dictionary:
-	var selected_id := str(profile_store.get("selectedModelId", ""))
+	var selected_id := get_selected_model_id()
+	if selected_id.is_empty():
+		return {}
 	var mlist: Variant = profile_store.get("models", [])
 	if typeof(mlist) == TYPE_ARRAY:
 		for m in mlist:
@@ -182,13 +254,13 @@ func on_ws_avatar_updated(ev: Dictionary) -> void:
 
 
 func on_ws_room_switched(ev: Dictionary) -> void:
-	room_id = int(ev.get("roomId", room_id))
-	room_name = str(ev.get("roomName", room_name))
-	room_layout_type = int(ev.get("roomLayoutType", room_layout_type))
-	room_round_radius = float(ev.get("roomRoundRadius", room_round_radius))
-	room_world_type = str(ev.get("roomWorldType", "default"))
-	room_world_asset_hash = str(ev.get("roomWorldAssetHash", ""))
-	room_world_owner_player_id = int(ev.get("roomWorldOwnerPlayerId", 0))
+	var room_val: Variant = ev.get("room", null)
+	var room_dict: Dictionary = room_val if typeof(room_val) == TYPE_DICTIONARY else {}
+	_apply_room_info(room_dict, ev)
+	if ev.has("seatIndex"):
+		local_seat_index = int(ev.get("seatIndex", local_seat_index))
+	local_spawn_transform = parse_protocol_transform(ev.get("spawnTransform", null))
+
 	players.clear()
 	var plist: Variant = ev.get("players", [])
 	if typeof(plist) == TYPE_ARRAY:
@@ -198,10 +270,34 @@ func on_ws_room_switched(ev: Dictionary) -> void:
 				if pid > 0:
 					players[pid] = p.duplicate(true)
 					if pid == local_player_id:
-						local_seat_index = int(p.get("seatIndex", 0))
+						local_seat_index = int(p.get("seatIndex", local_seat_index))
 						local_is_admin = bool(p.get("isAdmin", local_is_admin))
 	room_switched.emit(ev)
 	players_changed.emit()
+
+
+func _apply_seat_assignments(seats_val: Variant) -> void:
+	if typeof(seats_val) != TYPE_ARRAY:
+		return
+	for s_var in (seats_val as Array):
+		if typeof(s_var) != TYPE_DICTIONARY:
+			continue
+		var s: Dictionary = s_var
+		var pid := int(s.get("playerId", 0))
+		var seat_idx := int(s.get("seatIndex", 0))
+		if pid <= 0:
+			continue
+		if players.has(pid):
+			var p: Dictionary = players[pid]
+			p["seatIndex"] = seat_idx
+			if s.has("transform"):
+				p["transform"] = s["transform"]
+			players[pid] = p
+		if pid == local_player_id:
+			local_seat_index = seat_idx
+			var parsed_tf := parse_protocol_transform(s.get("transform", null))
+			if not parsed_tf.is_empty():
+				local_spawn_transform = parsed_tf
 
 
 func on_ws_seat_updated(ev: Dictionary) -> void:
@@ -210,9 +306,14 @@ func on_ws_seat_updated(ev: Dictionary) -> void:
 	if pid > 0 and players.has(pid):
 		var p: Dictionary = players[pid]
 		p["seatIndex"] = seat_idx
+		if ev.has("transform"):
+			p["transform"] = ev["transform"]
 		players[pid] = p
 	if pid == local_player_id:
 		local_seat_index = seat_idx
+		var parsed_tf := parse_protocol_transform(ev.get("transform", null))
+		if not parsed_tf.is_empty():
+			local_spawn_transform = parsed_tf
 	seat_updated.emit(ev)
 	players_changed.emit()
 
@@ -223,16 +324,21 @@ func on_ws_room_layout_updated(ev: Dictionary) -> void:
 		room_layout_type = int(ev.get("layoutType", ev.get("roomLayoutType", room_layout_type)))
 		if ev.has("roundRadius") or ev.has("roomRoundRadius"):
 			room_round_radius = float(ev.get("roundRadius", ev.get("roomRoundRadius", room_round_radius)))
+		_apply_seat_assignments(ev.get("seats", null))
 	room_layout_updated.emit(ev)
+	players_changed.emit()
 
 
 func on_ws_room_world_updated(ev: Dictionary) -> void:
 	var rid := int(ev.get("roomId", -1))
 	if rid == -1 or rid == room_id:
-		room_world_type = str(ev.get("worldType", room_world_type))
+		room_world_type = normalize_world_type(ev.get("worldType", room_world_type))
 		room_world_asset_hash = str(ev.get("worldAssetHash", room_world_asset_hash))
-		room_world_owner_player_id = int(ev.get("ownerPlayerId", 0))
+		room_world_owner_player_id = int(ev.get("worldOwnerPlayerId", ev.get("ownerPlayerId", 0)))
+		room_world_owner_name = str(ev.get("worldOwnerName", ev.get("ownerName", "")))
+		_apply_seat_assignments(ev.get("seats", null))
 	room_world_updated.emit(ev)
+	players_changed.emit()
 
 
 func on_ws_player_role_updated(ev: Dictionary) -> void:

@@ -106,7 +106,21 @@ func _run_test() -> void:
 	var player_id := int(welcome.get("playerId", 0))
 	if not _assert_true(player_id > 0, "invalid playerId in welcome"):
 		return
-	print("Connected OK: playerId=%d room=%s" % [player_id, str(welcome.get("roomName", ""))])
+	var room_dict: Variant = welcome.get("room", {})
+	if not _assert_true(typeof(room_dict) == TYPE_DICTIONARY and not str((room_dict as Dictionary).get("name", "")).is_empty(), "missing nested welcome.room.name"):
+		return
+	print("Connected OK: playerId=%d room=%s layout=%d worldType=%d" % [
+		player_id, str(room_dict.get("name", "")), int(room_dict.get("layoutType", 0)), int(room_dict.get("worldType", 0))
+	])
+
+	# Verify rooms/layout and rooms/world (integer worldType) endpoints
+	var lay_resp: Dictionary = await _transport.request_json(HTTPClient.METHOD_POST, "/bridge/rooms/layout", {"layoutType": 0, "roundRadius": 1.6})
+	if not _assert_true(bool(lay_resp.get("ok", false)), "rooms/layout failed: " + str(lay_resp)):
+		return
+	var wrld_resp: Dictionary = await _transport.request_json(HTTPClient.METHOD_POST, "/bridge/rooms/world", {"action": "set_type", "worldType": 1, "worldAssetHash": ""})
+	if not _assert_true(bool(wrld_resp.get("ok", false)), "rooms/world int worldType=1 failed: " + str(wrld_resp)):
+		return
+	await _transport.request_json(HTTPClient.METHOD_POST, "/bridge/rooms/world", {"action": "set_type", "worldType": 0, "worldAssetHash": ""})
 
 	# Send chat and wait for broadcast back over WS
 	var chat_resp: Dictionary = await _transport.request_json(HTTPClient.METHOD_POST, "/bridge/chat", {"text": "hello godot sidecar"})

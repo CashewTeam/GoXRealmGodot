@@ -37,6 +37,8 @@ var sun_light: DirectionalLight3D = null
 var _idle_orbit_t: float = 0.0
 var _remotes: Dictionary = {} # int player_id -> RemotePlayerEntry
 var _default_colliders: Array[CollisionShape3D] = []
+var _assigned_seat_index: int = 1
+var _assigned_spawn_tf: Dictionary = {}
 
 
 func _ready() -> void:
@@ -176,21 +178,72 @@ func _create_grid_mesh(size: int, step: float, axis_color: Color, line_color: Co
 	return inst
 
 
-func _build_seating_guides(layout_type: int, round_radius: float) -> void:
+func _build_seating_guides(
+	layout_type: int,
+	round_radius: float,
+	max_seats: int = 7,
+	local_seat: int = 0,
+	occupied_by_others: Dictionary = {}
+) -> void:
 	if seating_guides_group != null and is_instance_valid(seating_guides_group):
 		seating_guides_group.queue_free()
 	seating_guides_group = Node3D.new()
 	seating_guides_group.name = "SeatingGuides"
 	add_child(seating_guides_group)
 
-	var disc_mat := StandardMaterial3D.new()
-	disc_mat.albedo_color = Color(0.22, 0.45, 0.85, 0.35)
-	disc_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	disc_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var norm_layout := SeatingMath.normalize_room_layout(layout_type)
+	var radius := SeatingMath.normalize_round_radius(round_radius)
+	var total_seats := clampi(max_seats, 1, 28)
 
-	for seat_idx in range(1, 8):
-		var tf := SeatingMath.compute_seat_transform(layout_type, seat_idx, round_radius)
+	var ring_mat := StandardMaterial3D.new()
+	ring_mat.albedo_color = Color(0.29, 0.56, 0.96, 0.32)
+	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	if norm_layout == SeatingMath.ROOM_LAYOUT_ROUND:
+		# Subtle floor ring cue at round radius
+		var im := ImmediateMesh.new()
+		im.surface_begin(Mesh.PRIMITIVE_LINE_STRIP, ring_mat)
+		for seg in range(49):
+			var ang := float(seg) / 48.0 * TAU
+			im.surface_add_vertex(Vector3(cos(ang) * radius, 0.006, sin(ang) * radius))
+		im.surface_end()
+		var ring_inst := MeshInstance3D.new()
+		ring_inst.mesh = im
+		seating_guides_group.add_child(ring_inst)
+	else:
+		var screen_bar := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = Vector3(4.2, 0.12, 0.08)
+		screen_bar.mesh = box
+		screen_bar.material_override = ring_mat
+		screen_bar.position = Vector3(0.0, 0.08, -0.45)
+		seating_guides_group.add_child(screen_bar)
+
+		var scr_lbl := Label3D.new()
+		scr_lbl.text = "SCREEN"
+		scr_lbl.font_size = 28
+		scr_lbl.pixel_size = 0.004
+		scr_lbl.modulate = Color(0.58, 0.78, 1.0, 0.8)
+		scr_lbl.position = Vector3(0.0, 0.24, -0.45)
+		seating_guides_group.add_child(scr_lbl)
+
+	for seat_idx in range(1, total_seats + 1):
+		var tf := SeatingMath.compute_seat_transform(norm_layout, seat_idx, radius)
 		var pos: Vector3 = tf["pos"]
+		var is_local := (seat_idx == local_seat)
+		var occ_name := str(occupied_by_others.get(seat_idx, ""))
+		var disc_col := Color(0.18, 0.40, 0.78, 0.32)
+		if is_local:
+			disc_col = Color(0.13, 0.77, 0.45, 0.55)
+		elif not occ_name.is_empty():
+			disc_col = Color(0.25, 0.52, 0.96, 0.50)
+
+		var disc_mat := StandardMaterial3D.new()
+		disc_mat.albedo_color = disc_col
+		disc_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		disc_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
 		var marker := MeshInstance3D.new()
 		var cyl := CylinderMesh.new()
 		cyl.top_radius = 0.28
@@ -202,14 +255,37 @@ func _build_seating_guides(layout_type: int, round_radius: float) -> void:
 		marker.position = Vector3(pos.x, 0.008, pos.z)
 		seating_guides_group.add_child(marker)
 
-	if SeatingMath.normalize_room_layout(layout_type) == SeatingMath.ROOM_LAYOUT_SIDE_BY_SIDE:
-		var screen_bar := MeshInstance3D.new()
-		var box := BoxMesh.new()
-		box.size = Vector3(4.2, 0.12, 0.08)
-		screen_bar.mesh = box
-		screen_bar.material_override = disc_mat
-		screen_bar.position = Vector3(0.0, 0.08, 0.0)
-		seating_guides_group.add_child(screen_bar)
+		var num_lbl := Label3D.new()
+		num_lbl.text = "#%d" % seat_idx
+		num_lbl.font_size = 32
+		num_lbl.pixel_size = 0.004
+		num_lbl.modulate = Color(0.95, 0.98, 1.0, 0.9) if is_local else Color(0.75, 0.85, 0.98, 0.78)
+		num_lbl.rotation = Vector3(-PI * 0.5, 0.0, 0.0)
+		num_lbl.position = Vector3(pos.x, 0.02, pos.z)
+		seating_guides_group.add_child(num_lbl)
+
+
+func _refresh_seating_guides_from_state() -> void:
+	var state := get_node_or_null("/root/AppState")
+	if state == null:
+		return
+	var occ: Dictionary = {}
+	var local_pid := int(state.local_player_id)
+	for pid_var in state.players.keys():
+		var pid := int(pid_var)
+		if pid == local_pid:
+			continue
+		var p: Dictionary = state.players[pid_var]
+		var s_idx := int(p.get("seatIndex", 0))
+		if s_idx > 0:
+			occ[s_idx] = str(p.get("name", "#%d" % pid))
+	_build_seating_guides(
+		int(state.room_layout_type),
+		float(state.room_round_radius),
+		int(state.room_max_players),
+		int(state.local_seat_index),
+		occ
+	)
 
 
 func _build_idle_camera() -> void:
@@ -240,10 +316,14 @@ func _build_local_player() -> void:
 	local_player.vmc_sample.connect(_on_local_vmc_sample)
 	local_player.coords_updated.connect(func(pos: Vector3) -> void: local_coords_updated.emit(pos))
 	local_player.camera_mode_toggled.connect(_on_local_camera_mode_toggled)
+	local_player.reset_seat_requested.connect(reset_local_to_assigned_seat)
 	local_player.ptt_changed.connect(func(pressed: bool) -> void:
 		if voice_engine != null:
 			voice_engine.set_ptt_pressed(pressed)
 	)
+	if local_player.hud_3d != null:
+		local_player.hud_3d.visible = true
+		local_player.hud_3d.set_nametag_visible(false)
 
 
 func _connect_bridge_signals() -> void:
@@ -261,6 +341,8 @@ func _connect_bridge_signals() -> void:
 		state.room_world_updated.connect(_on_room_world_updated)
 		state.xr_world_sync_received.connect(_on_xr_world_sync_received)
 		state.chat_received.connect(_on_chat_received)
+		state.player_photo_received.connect(_on_player_photo_received)
+		state.player_status_received.connect(_on_player_status_received)
 		state.camera_mode_changed.connect(_on_state_camera_mode_changed)
 	if client != null:
 		client.transform_received.connect(_on_remote_transform)
@@ -319,24 +401,30 @@ func _on_session_connected(welcome: Dictionary) -> void:
 	_clear_remotes()
 
 	var state := get_node_or_null("/root/AppState")
-	var layout_type: int = int(welcome.get("roomLayoutType", 0))
-	var round_radius: float = float(welcome.get("roomRoundRadius", SeatingMath.DEFAULT_ROUND_RADIUS))
-	_build_seating_guides(layout_type, round_radius)
-	set_world_type(str(welcome.get("roomWorldType", "default")))
+	var layout_type: int = int(state.room_layout_type) if state != null else 0
+	var round_radius: float = float(state.room_round_radius) if state != null else SeatingMath.DEFAULT_ROUND_RADIUS
+	var world_type_val: Variant = state.room_world_type if state != null else 0
+	var local_pid: int = int(state.local_player_id) if state != null else int(welcome.get("playerId", 0))
+	var local_seat: int = int(state.local_seat_index) if state != null else int(welcome.get("seatIndex", 1))
+	set_world_type(world_type_val)
 
-	var local_pid := int(welcome.get("playerId", 0))
-	var local_seat := int(welcome.get("seatIndex", 1))
 	if state != null:
 		local_player.set_camera_mode(state.camera_mode)
 
 	local_player.set_active(true)
-	_move_local_to_seat(layout_type, local_seat, round_radius)
+	_assigned_seat_index = local_seat
+	_assigned_spawn_tf = state.local_spawn_transform if state != null else {}
+	if not _assigned_spawn_tf.is_empty():
+		_move_local_to_transform(_assigned_spawn_tf)
+	else:
+		_move_local_to_seat(layout_type, local_seat, round_radius)
 
 	var plist: Variant = welcome.get("players", [])
 	if typeof(plist) == TYPE_ARRAY:
 		for p in plist:
 			if typeof(p) == TYPE_DICTIONARY and int(p.get("playerId", 0)) != local_pid:
 				_spawn_or_update_remote(p)
+	_refresh_seating_guides_from_state()
 
 
 func _on_session_disconnected(_reason: String) -> void:
@@ -344,7 +432,7 @@ func _on_session_disconnected(_reason: String) -> void:
 	_clear_remotes()
 	if voice_engine != null:
 		voice_engine.stop_mic()
-	set_world_type("default")
+	set_world_type(0)
 	if local_player != null:
 		local_player.set_active(false)
 	if idle_camera != null:
@@ -357,10 +445,12 @@ func _on_player_joined(player: Dictionary) -> void:
 	if int(player.get("playerId", 0)) == local_pid:
 		return
 	_spawn_or_update_remote(player)
+	_refresh_seating_guides_from_state()
 
 
 func _on_player_left(pid: int, _reason: String) -> void:
 	_remove_remote(pid)
+	_refresh_seating_guides_from_state()
 
 
 func _on_avatar_updated(ev: Dictionary) -> void:
@@ -382,11 +472,17 @@ func _on_avatar_updated(ev: Dictionary) -> void:
 func _on_room_switched(ev: Dictionary) -> void:
 	_clear_remotes()
 	var state := get_node_or_null("/root/AppState")
-	var local_pid: int = state.local_player_id if state != null else 0
-	var layout_type: int = int(ev.get("roomLayoutType", 0))
-	var round_radius: float = float(ev.get("roomRoundRadius", SeatingMath.DEFAULT_ROUND_RADIUS))
-	_build_seating_guides(layout_type, round_radius)
-	set_world_type(str(ev.get("roomWorldType", "default")))
+	var local_pid: int = int(state.local_player_id) if state != null else 0
+	var layout_type: int = int(state.room_layout_type) if state != null else 0
+	var round_radius: float = float(state.room_round_radius) if state != null else SeatingMath.DEFAULT_ROUND_RADIUS
+	set_world_type(state.room_world_type if state != null else 0)
+
+	_assigned_seat_index = int(state.local_seat_index) if state != null else 1
+	_assigned_spawn_tf = state.local_spawn_transform if state != null else {}
+	if not _assigned_spawn_tf.is_empty():
+		_move_local_to_transform(_assigned_spawn_tf)
+	else:
+		_move_local_to_seat(layout_type, _assigned_seat_index, round_radius)
 
 	var plist: Variant = ev.get("players", [])
 	if typeof(plist) == TYPE_ARRAY:
@@ -394,36 +490,86 @@ func _on_room_switched(ev: Dictionary) -> void:
 			if typeof(p) != TYPE_DICTIONARY:
 				continue
 			var pid := int(p.get("playerId", 0))
-			if pid == local_pid:
-				_move_local_to_seat(layout_type, int(p.get("seatIndex", 1)), round_radius)
-			elif pid > 0:
+			if pid > 0 and pid != local_pid:
 				_spawn_or_update_remote(p)
+	_refresh_seating_guides_from_state()
 
 
 func _on_seat_updated(ev: Dictionary) -> void:
 	var pid := int(ev.get("playerId", 0))
 	var seat_idx := int(ev.get("seatIndex", 1))
 	var state := get_node_or_null("/root/AppState")
-	var layout_type: int = state.room_layout_type if state != null else SeatingMath.ROOM_LAYOUT_ROUND
-	var round_radius: float = state.room_round_radius if state != null else SeatingMath.DEFAULT_ROUND_RADIUS
-	if state != null and pid == state.local_player_id:
-		_move_local_to_seat(layout_type, seat_idx, round_radius)
+	var layout_type: int = int(state.room_layout_type) if state != null else SeatingMath.ROOM_LAYOUT_ROUND
+	var round_radius: float = float(state.room_round_radius) if state != null else SeatingMath.DEFAULT_ROUND_RADIUS
+	if state != null and pid == int(state.local_player_id):
+		_assigned_seat_index = seat_idx
+		var parsed_tf: Dictionary = state.local_spawn_transform
+		if not parsed_tf.is_empty():
+			_assigned_spawn_tf = parsed_tf
+			_move_local_to_transform(parsed_tf)
+		else:
+			_move_local_to_seat(layout_type, seat_idx, round_radius)
 	elif _remotes.has(pid):
 		var tf := SeatingMath.compute_seat_transform(layout_type, seat_idx, round_radius)
 		var r: RemotePlayerEntry = _remotes[pid]
 		r.seat_index = seat_idx
 		r.target_pos = tf["pos"]
 		r.target_quat = tf["rot"]
+		r.root.position = r.target_pos
+		r.root.quaternion = r.target_quat
+		if r.avatar_ctrl != null:
+			r.avatar_ctrl.reset_spring_bones()
+	_refresh_seating_guides_from_state()
 
 
 func _on_room_layout_updated(ev: Dictionary) -> void:
-	var layout_type := int(ev.get("layoutType", ev.get("roomLayoutType", 0)))
-	var round_radius := float(ev.get("roundRadius", ev.get("roomRoundRadius", SeatingMath.DEFAULT_ROUND_RADIUS)))
-	_build_seating_guides(layout_type, round_radius)
+	var seats_val: Variant = ev.get("seats", null)
+	_apply_seat_batch_to_world(seats_val)
+	_refresh_seating_guides_from_state()
 
 
 func _on_room_world_updated(ev: Dictionary) -> void:
-	set_world_type(str(ev.get("worldType", "default")))
+	set_world_type(ev.get("worldType", 0))
+	_apply_seat_batch_to_world(ev.get("seats", null))
+	_refresh_seating_guides_from_state()
+
+
+func _apply_seat_batch_to_world(seats_val: Variant) -> void:
+	if typeof(seats_val) != TYPE_ARRAY:
+		return
+	var state := get_node_or_null("/root/AppState")
+	var local_pid := int(state.local_player_id) if state != null else 0
+	for s_var in (seats_val as Array):
+		if typeof(s_var) != TYPE_DICTIONARY:
+			continue
+		var s: Dictionary = s_var
+		var pid := int(s.get("playerId", 0))
+		var seat_idx := int(s.get("seatIndex", 0))
+		var tf_val: Variant = s.get("transform", null)
+		if typeof(tf_val) != TYPE_DICTIONARY:
+			continue
+		var pos_arr: Variant = (tf_val as Dictionary).get("pos", null)
+		var rot_arr: Variant = (tf_val as Dictionary).get("rot", null)
+		if typeof(pos_arr) != TYPE_ARRAY or (pos_arr as Array).size() < 3:
+			continue
+		var pos := Vector3(float(pos_arr[0]), float(pos_arr[1]), float(pos_arr[2]))
+		var rot := Quaternion.IDENTITY
+		if typeof(rot_arr) == TYPE_ARRAY and (rot_arr as Array).size() >= 4:
+			rot = Quaternion(float(rot_arr[0]), float(rot_arr[1]), float(rot_arr[2]), float(rot_arr[3])).normalized()
+		var tf := {"pos": pos, "rot": rot}
+		if pid == local_pid:
+			_assigned_seat_index = seat_idx
+			_assigned_spawn_tf = tf
+			_move_local_to_transform(tf)
+		elif _remotes.has(pid):
+			var r: RemotePlayerEntry = _remotes[pid]
+			r.seat_index = seat_idx
+			r.target_pos = pos
+			r.target_quat = rot
+			r.root.position = pos
+			r.root.quaternion = rot
+			if r.avatar_ctrl != null:
+				r.avatar_ctrl.reset_spring_bones()
 
 
 func _on_xr_world_sync_received(ev: Dictionary) -> void:
@@ -431,8 +577,13 @@ func _on_xr_world_sync_received(ev: Dictionary) -> void:
 		xr_mesh_world.apply_sync(ev)
 
 
-func set_world_type(world_type: String) -> void:
-	var is_xr := (world_type.strip_edges().to_lower() == "xr")
+func set_world_type(world_type: Variant) -> void:
+	var is_xr := false
+	if typeof(world_type) == TYPE_STRING:
+		var s := str(world_type).strip_edges().to_lower()
+		is_xr = (s == "xr" or s == "1")
+	else:
+		is_xr = (int(world_type) == 1)
 	if default_world_group != null:
 		default_world_group.visible = not is_xr
 	for c in _default_colliders:
@@ -478,10 +629,46 @@ func _on_chat_received(msg: Dictionary) -> void:
 	var text := str(msg.get("text", ""))
 	if text.is_empty():
 		return
-	if _remotes.has(pid):
+	var state := get_node_or_null("/root/AppState")
+	if state != null and pid == int(state.local_player_id):
+		if local_player != null and local_player.hud_3d != null:
+			local_player.hud_3d.show_chat_bubble(text)
+	elif _remotes.has(pid):
 		var r: RemotePlayerEntry = _remotes[pid]
 		if r.hud_3d != null:
 			r.hud_3d.show_chat_bubble(text)
+
+
+func _on_player_photo_received(photo: Dictionary) -> void:
+	var image_b64 := str(photo.get("imageB64", ""))
+	if image_b64.is_empty():
+		return
+	var pid := int(photo.get("playerId", 0))
+	var mime := str(photo.get("mimeType", "image/jpeg"))
+	var sender := str(photo.get("name", "Player #%d" % pid))
+	var state := get_node_or_null("/root/AppState")
+	if state != null and pid == int(state.local_player_id):
+		if local_player != null and local_player.hud_3d != null:
+			local_player.hud_3d.show_photo_bubble(image_b64, mime, sender)
+	elif _remotes.has(pid):
+		var r: RemotePlayerEntry = _remotes[pid]
+		if r.hud_3d != null:
+			r.hud_3d.show_photo_bubble(image_b64, mime, sender)
+
+
+func _on_player_status_received(ev: Dictionary) -> void:
+	var pid := int(ev.get("playerId", 0))
+	var active := (str(ev.get("status", "")) == "thinking")
+	var text := str(ev.get("text", "思考中"))
+	var ttl := int(ev.get("ttlMs", 30000))
+	var state := get_node_or_null("/root/AppState")
+	if state != null and pid == int(state.local_player_id):
+		if local_player != null and local_player.hud_3d != null:
+			local_player.hud_3d.set_thinking(active, text, ttl)
+	elif _remotes.has(pid):
+		var r: RemotePlayerEntry = _remotes[pid]
+		if r.hud_3d != null:
+			r.hud_3d.set_thinking(active, text, ttl)
 
 
 func _on_remote_transform(pid: int, pos: Vector3, rot: Quaternion) -> void:
@@ -497,7 +684,7 @@ func _on_remote_transform(pid: int, pos: Vector3, rot: Quaternion) -> void:
 func _on_remote_vmc(pid: int, osc_bytes: PackedByteArray, is_external_local: bool) -> void:
 	if is_external_local:
 		if local_player != null and local_player.avatar_ctrl != null:
-			local_player.avatar_ctrl.apply_vmc_packet(osc_bytes)
+			local_player.avatar_ctrl.apply_external_vmc_packet(osc_bytes)
 		return
 	var state := get_node_or_null("/root/AppState")
 	if state != null and pid == state.local_player_id:
@@ -508,6 +695,26 @@ func _on_remote_vmc(pid: int, osc_bytes: PackedByteArray, is_external_local: boo
 			r.avatar_ctrl.apply_vmc_packet(osc_bytes)
 
 
+func reset_local_to_assigned_seat() -> void:
+	var state := get_node_or_null("/root/AppState")
+	if state != null and not _assigned_spawn_tf.is_empty():
+		_move_local_to_transform(_assigned_spawn_tf)
+		return
+	var layout_type: int = int(state.room_layout_type) if state != null else SeatingMath.ROOM_LAYOUT_ROUND
+	var round_radius: float = float(state.room_round_radius) if state != null else SeatingMath.DEFAULT_ROUND_RADIUS
+	_move_local_to_seat(layout_type, _assigned_seat_index, round_radius)
+
+
+func _move_local_to_transform(tf: Dictionary) -> void:
+	if local_player == null:
+		return
+	var pos: Vector3 = tf.get("pos", Vector3.ZERO)
+	var rot: Quaternion = tf.get("rot", Quaternion.IDENTITY)
+	var yaw := SeatingMath.extract_yaw_from_quat(rot)
+	var cam_yaw := SeatingMath.compute_camera_yaw_for_seat(tf)
+	local_player.teleport_to(pos, yaw, cam_yaw)
+
+
 func _move_local_to_seat(layout_type: int, seat_idx: int, round_radius: float) -> void:
 	if local_player == null:
 		return
@@ -515,11 +722,8 @@ func _move_local_to_seat(layout_type: int, seat_idx: int, round_radius: float) -
 		local_player.teleport_to(Vector3.ZERO, 0.0, PI)
 		return
 	var tf := SeatingMath.compute_seat_transform(layout_type, seat_idx, round_radius)
-	var pos: Vector3 = tf["pos"]
-	var rot: Quaternion = tf["rot"]
-	var yaw := SeatingMath.extract_yaw_from_quat(rot)
-	var cam_yaw := SeatingMath.compute_camera_yaw_for_seat(tf)
-	local_player.teleport_to(pos, yaw, cam_yaw)
+	_assigned_spawn_tf = tf
+	_move_local_to_transform(tf)
 
 
 func _spawn_or_update_remote(player: Dictionary) -> void:

@@ -10,6 +10,7 @@ signal coords_updated(pos: Vector3)
 signal camera_mode_toggled(mode: String)
 signal mouse_capture_changed(captured: bool)
 signal ptt_changed(pressed: bool)
+signal reset_seat_requested()
 
 const WALK_SPEED := 3.6
 const SPRINT_SPEED := 6.6
@@ -196,7 +197,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_apply_camera_layers()
 		elif k.keycode == KEY_R:
 			posture = "stand"
-			teleport_to(Vector3.ZERO, 0.0, PI)
+			_apply_camera_layers()
+			reset_seat_requested.emit()
 
 
 func _physics_process(delta: float) -> void:

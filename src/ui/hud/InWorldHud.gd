@@ -2,70 +2,110 @@ extends Control
 
 const WorldController = preload("res://src/world/WorldController.gd")
 const SeatingMath = preload("res://src/world/SeatingMath.gd")
+const UiTheme = preload("res://src/ui/UiTheme.gd")
 
 signal input_blocking_changed(blocked: bool)
-
-const EXPRESSION_SLIDER_NAMES: Array[String] = [
-	"happy", "angry", "sad", "relaxed", "surprised",
-	"aa", "ih", "ou", "ee", "oh", "blink",
-]
+signal open_models_library_requested()
 
 var world_ctrl: WorldController = null
 
-var _top_label: Label = null
-var _menu_btn: Button = null
+# Permanent HUD
+var _coords_lbl: Label = null
+var _online_lbl: Label = null
+var _rtt_lbl: Label = null
+var _hint_panel: PanelContainer = null
+var _crosshair: ColorRect = null
 var _chat_log: RichTextLabel = null
 var _chat_input: LineEdit = null
-var _crosshair: ColorRect = null
+var _chat_send_btn: Button = null
 
+# Tab Overlay
 var _tab_panel: PanelContainer = null
+var _tab_title_lbl: Label = null
+var _tab_sub_lbl: Label = null
 var _tab_players_list: ItemList = null
 
-var _esc_panel: PanelContainer = null
-var _tabs: TabContainer = null
+# ESC Overlay Groups (non-occluding peripheral panels)
+var _esc_active: bool = false
+var _esc_top_center: PanelContainer = null
+var _esc_room_lbl: Label = null
+var _esc_right_scroll: ScrollContainer = null
+var _esc_bottom_right: PanelContainer = null
+var _cam_mode_lbl: Label = null
 
-# Rooms & Seats tab
-var _rooms_list: ItemList = null
-var _new_room_edit: LineEdit = null
-var _new_room_layout_opt: OptionButton = null
-var _new_room_radius_spin: SpinBox = null
-var _layout_opt: OptionButton = null
+# Room Create Modal
+var _room_create_dlg: AcceptDialog = null
+var _room_create_name: LineEdit = null
+var _room_create_layout: OptionButton = null
+var _room_create_radius: SpinBox = null
+
+# Rooms & Seating Controls
+var _room_select: OptionButton = null
+var _rooms_cache: Array = []
+var _layout_round_btn: Button = null
+var _layout_side_btn: Button = null
 var _radius_slider: HSlider = null
-var _radius_lbl: Label = null
+var _radius_val_lbl: Label = null
+var _radius_reset_btn: Button = null
+var _seat_buttons: Array[Button] = []
 
-# World & Players tab
+# World Controls
+var _world_default_btn: Button = null
+var _world_xr_btn: Button = null
+var _world_usd_btn: Button = null
+var _world_status_lbl: Label = null
 var _sub_world_chk: CheckBox = null
-var _xr_wire_chk: CheckBox = null
 var _xr_labels_chk: CheckBox = null
+var _xr_wire_chk: CheckBox = null
+
+# Members Controls
+var _members_count_lbl: Label = null
 var _members_list: ItemList = null
 var _members_pids: Array[int] = []
+var _toggle_admin_btn: Button = null
 
-# Avatar & VRMA tab
-var _hud_models_list: ItemList = null
-var _hud_models_cache: Array = []
+# Avatar & VRMA Controls
 var _vrm_fd: FileDialog = null
 var _vrma_fd: FileDialog = null
-var _expr_sliders: Dictionary = {}
-var _vrma_status_lbl: Label = null
+var _avatar_status_lbl: Label = null
+var _vmc_status_lbl: Label = null
+var _vrma_controls_box: VBoxContainer = null
 var _vrma_play_btn: Button = null
 var _vrma_loop_chk: CheckBox = null
 var _vrma_speed_slider: HSlider = null
 var _vrma_scrub_slider: HSlider = null
+var _vrma_time_lbl: Label = null
 var _scrubbing_vrma: bool = false
 
-# Voice & Camera tab
+# Voice Controls
 var _mic_toggle_btn: Button = null
-var _out_mute_chk: CheckBox = null
+var _mic_mute_btn: Button = null
+var _mic_device_opt: OptionButton = null
 var _voice_mode_opt: OptionButton = null
-var _vad_slider: HSlider = null
-var _gain_slider: HSlider = null
 var _loopback_chk: CheckBox = null
-var _rms_bar: ProgressBar = null
-var _cam_toggle_btn: Button = null
+var _out_mute_chk: CheckBox = null
+var _mic_meter_bar: ProgressBar = null
+var _voice_status_lbl: Label = null
+
+# Expression & Lip-Sync Left Drawer
+var _expr_panel: PanelContainer = null
+var _dbg_mic_state_lbl: Label = null
+var _dbg_rms_lbl: Label = null
+var _dbg_hangover_lbl: Label = null
+var _dbg_lip_target_lbl: Label = null
+var _dbg_lip_curr_lbl: Label = null
+var _dbg_lip_bar: ProgressBar = null
+var _chk_lipsync: CheckBox = null
+var _chk_autoblink: CheckBox = null
+var _vad_slider: HSlider = null
+var _vad_val_lbl: Label = null
+var _lip_gain_slider: HSlider = null
+var _lip_gain_val_lbl: Label = null
+var _expr_sliders_box: VBoxContainer = null
+var _expr_sliders: Dictionary = {}
 
 var _local_coords: Vector3 = Vector3.ZERO
 var _mouse_captured: bool = false
-var _rooms_cache: Array = []
 
 
 func _ready() -> void:
@@ -77,29 +117,32 @@ func _ready() -> void:
 
 func bind_world(wc: WorldController) -> void:
 	world_ctrl = wc
-	if world_ctrl != null:
-		world_ctrl.local_coords_updated.connect(func(pos: Vector3) -> void:
-			_local_coords = pos
-			_refresh_top_label()
+	if world_ctrl == null:
+		return
+	world_ctrl.local_coords_updated.connect(func(pos: Vector3) -> void:
+		_local_coords = pos
+		_refresh_top_stats()
+	)
+	if world_ctrl.local_player != null:
+		world_ctrl.local_player.mouse_capture_changed.connect(func(captured: bool) -> void:
+			_mouse_captured = captured
+			_sync_crosshair()
 		)
-		if world_ctrl.local_player != null:
-			world_ctrl.local_player.mouse_capture_changed.connect(func(captured: bool) -> void:
-				_mouse_captured = captured
-				_sync_crosshair()
-			)
-		if world_ctrl.voice_engine != null:
-			world_ctrl.voice_engine.local_activity.connect(func(rms: float, _tx: bool) -> void:
-				if _rms_bar != null:
-					_rms_bar.value = clampf(rms * 4.0, 0.0, 1.0) * 100.0
-			)
+		if world_ctrl.local_player.avatar_ctrl != null:
+			world_ctrl.local_player.avatar_ctrl.avatar_changed.connect(_on_local_avatar_changed)
+	if world_ctrl.voice_engine != null:
+		world_ctrl.voice_engine.local_activity.connect(_on_local_voice_activity)
 
 
 func reset_for_session() -> void:
 	if _chat_log != null:
 		_chat_log.clear()
-	_esc_panel.visible = false
+	_set_esc_menu(false)
+	_expr_panel.visible = false
 	_tab_panel.visible = false
-	append_chat("[System] Connected to room.")
+	append_chat("[系统] 已连接到房间。")
+	_refresh_mic_devices()
+	_rebuild_expression_sliders()
 	_refresh_all()
 	_emit_blocking()
 
@@ -111,10 +154,10 @@ func append_chat(line: String) -> void:
 
 func is_input_blocking() -> bool:
 	var chat_focused := _chat_input != null and _chat_input.has_focus()
-	var menu_open := _esc_panel != null and _esc_panel.visible
+	var room_dlg_open := _room_create_dlg != null and _room_create_dlg.visible
 	var vrm_open := _vrm_fd != null and _vrm_fd.visible
 	var vrma_open := _vrma_fd != null and _vrma_fd.visible
-	return chat_focused or menu_open or vrm_open or vrma_open
+	return chat_focused or _esc_active or room_dlg_open or vrm_open or vrma_open
 
 
 func _emit_blocking() -> void:
@@ -128,71 +171,74 @@ func _sync_crosshair() -> void:
 
 
 func _build_ui() -> void:
-	# Top-left HUD Card
-	var top_bar := PanelContainer.new()
-	top_bar.anchor_left = 0.0
-	top_bar.anchor_top = 0.0
-	top_bar.offset_left = 14
-	top_bar.offset_top = 14
-	add_child(top_bar)
+	# 1. Top-Left Minimal Stats
+	var tl_row := HBoxContainer.new()
+	tl_row.anchor_left = 0.0
+	tl_row.anchor_top = 0.0
+	tl_row.offset_left = 14
+	tl_row.offset_top = 14
+	tl_row.add_theme_constant_override("separation", 8)
+	add_child(tl_row)
 
-	var top_hbox := HBoxContainer.new()
-	top_hbox.add_theme_constant_override("separation", 10)
-	top_bar.add_child(top_hbox)
+	var c1 := PanelContainer.new()
+	tl_row.add_child(c1)
+	_coords_lbl = Label.new()
+	_coords_lbl.text = "Pos: 0.00, 0.00, 0.00"
+	c1.add_child(_coords_lbl)
 
-	_top_label = Label.new()
-	_top_label.text = "Room | Online: 1 | Pos: (0.00, 0.00, 0.00)"
-	top_hbox.add_child(_top_label)
+	var c2 := PanelContainer.new()
+	tl_row.add_child(c2)
+	var c2h := HBoxContainer.new()
+	c2h.add_theme_constant_override("separation", 6)
+	c2.add_child(c2h)
+	_online_lbl = Label.new()
+	_online_lbl.text = "在线 1"
+	c2h.add_child(_online_lbl)
+	c2h.add_child(Label.new())
+	_rtt_lbl = Label.new()
+	_rtt_lbl.text = "| -- ms"
+	c2h.add_child(_rtt_lbl)
 
-	_menu_btn = Button.new()
-	_menu_btn.text = "Menu [ESC]"
-	_menu_btn.pressed.connect(func() -> void: _toggle_esc_menu(not _esc_panel.visible))
-	top_hbox.add_child(_menu_btn)
+	# 2. Top-Center Subtle Pointer Hint (visible while ESC closed)
+	_hint_panel = PanelContainer.new()
+	_hint_panel.anchor_left = 0.5
+	_hint_panel.anchor_right = 0.5
+	_hint_panel.anchor_top = 0.0
+	_hint_panel.offset_left = -260
+	_hint_panel.offset_right = 260
+	_hint_panel.offset_top = 12
+	_hint_panel.modulate = Color(1.0, 1.0, 1.0, 0.80)
+	_hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_hint_panel)
+	var h_lbl := Label.new()
+	h_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	h_lbl.text = "按 ESC 打开菜单 · 按 Tab 查看玩家列表 · 点击画面锁定视角 · 按 F5 切换视角"
+	_hint_panel.add_child(h_lbl)
 
-	# Bottom-left Chat
-	var chat_box := VBoxContainer.new()
-	chat_box.anchor_left = 0.0
-	chat_box.anchor_top = 1.0
-	chat_box.anchor_bottom = 1.0
-	chat_box.offset_left = 14
-	chat_box.offset_top = -230
-	chat_box.offset_bottom = -14
-	chat_box.offset_right = 410
-	chat_box.add_theme_constant_override("separation", 6)
-	add_child(chat_box)
+	# 3. ESC Top-Center Room Card + Return Home
+	_esc_top_center = PanelContainer.new()
+	_esc_top_center.anchor_left = 0.5
+	_esc_top_center.anchor_right = 0.5
+	_esc_top_center.anchor_top = 0.0
+	_esc_top_center.offset_left = -190
+	_esc_top_center.offset_right = 190
+	_esc_top_center.offset_top = 14
+	_esc_top_center.visible = false
+	add_child(_esc_top_center)
+	var tc_row := HBoxContainer.new()
+	tc_row.add_theme_constant_override("separation", 10)
+	_esc_top_center.add_child(tc_row)
+	_esc_room_lbl = Label.new()
+	_esc_room_lbl.text = "#0 Public Lobby"
+	_esc_room_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tc_row.add_child(_esc_room_lbl)
+	var disc_btn := Button.new()
+	disc_btn.text = "返回主页"
+	UiTheme.style_danger_button(disc_btn)
+	disc_btn.pressed.connect(_on_disconnect_pressed)
+	tc_row.add_child(disc_btn)
 
-	var chat_panel := PanelContainer.new()
-	chat_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	chat_panel.modulate = Color(1.0, 1.0, 1.0, 0.88)
-	chat_box.add_child(chat_panel)
-
-	_chat_log = RichTextLabel.new()
-	_chat_log.scroll_following = true
-	_chat_log.bbcode_enabled = false
-	chat_panel.add_child(_chat_log)
-
-	_chat_input = LineEdit.new()
-	_chat_input.placeholder_text = "Press [T] to chat, Enter to send..."
-	_chat_input.text_submitted.connect(_on_chat_submitted)
-	_chat_input.focus_entered.connect(_emit_blocking)
-	_chat_input.focus_exited.connect(_emit_blocking)
-	chat_box.add_child(_chat_input)
-
-	# Bottom-center Hotkey Hint
-	var hint := Label.new()
-	hint.anchor_left = 0.5
-	hint.anchor_right = 0.5
-	hint.anchor_top = 1.0
-	hint.anchor_bottom = 1.0
-	hint.offset_left = -310
-	hint.offset_right = 310
-	hint.offset_top = -32
-	hint.offset_bottom = -8
-	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hint.text = "Click 3D: Look | WASD+Shift/Space/C/Z/R | F5 1P/3P | T Chat | V PTT | Tab Players | Esc Menu"
-	add_child(hint)
-
-	# Center Crosshair
+	# 4. Crosshair
 	_crosshair = ColorRect.new()
 	_crosshair.anchor_left = 0.5
 	_crosshair.anchor_right = 0.5
@@ -202,77 +248,154 @@ func _build_ui() -> void:
 	_crosshair.offset_top = -2
 	_crosshair.offset_right = 2
 	_crosshair.offset_bottom = 2
-	_crosshair.color = Color(1.0, 1.0, 1.0, 0.72)
+	_crosshair.color = Color(1.0, 1.0, 1.0, 0.78)
 	_crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_crosshair.visible = false
 	add_child(_crosshair)
 
-	# Tab Online Players Overlay
+	# 5. Bottom-Left Chat Stream
+	var chat_box := VBoxContainer.new()
+	chat_box.anchor_left = 0.0
+	chat_box.anchor_top = 1.0
+	chat_box.anchor_bottom = 1.0
+	chat_box.offset_left = 14
+	chat_box.offset_top = -225
+	chat_box.offset_bottom = -14
+	chat_box.offset_right = 390
+	chat_box.add_theme_constant_override("separation", 6)
+	add_child(chat_box)
+
+	var chat_panel := PanelContainer.new()
+	chat_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	chat_panel.modulate = Color(1.0, 1.0, 1.0, 0.84)
+	chat_box.add_child(chat_panel)
+	_chat_log = RichTextLabel.new()
+	_chat_log.scroll_following = true
+	_chat_log.bbcode_enabled = false
+	chat_panel.add_child(_chat_log)
+
+	var chat_row := HBoxContainer.new()
+	chat_row.add_theme_constant_override("separation", 6)
+	chat_box.add_child(chat_row)
+	_chat_input = LineEdit.new()
+	_chat_input.placeholder_text = "按 [T] 输入聊天消息，Enter 发送，ESC 取消..."
+	_chat_input.max_length = 500
+	_chat_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chat_input.text_submitted.connect(_on_chat_submitted)
+	_chat_input.focus_entered.connect(_emit_blocking)
+	_chat_input.focus_exited.connect(_emit_blocking)
+	chat_row.add_child(_chat_input)
+	_chat_send_btn = Button.new()
+	_chat_send_btn.text = "发送"
+	_chat_send_btn.pressed.connect(func() -> void: await _on_chat_submitted(_chat_input.text))
+	chat_row.add_child(_chat_send_btn)
+
+	# 6. Tab Player List Overlay
 	_tab_panel = PanelContainer.new()
 	_tab_panel.anchor_left = 0.5
 	_tab_panel.anchor_right = 0.5
-	_tab_panel.anchor_top = 0.15
+	_tab_panel.anchor_top = 0.14
 	_tab_panel.offset_left = -260
 	_tab_panel.offset_right = 260
-	_tab_panel.offset_bottom = 360
+	_tab_panel.offset_bottom = 380
 	_tab_panel.visible = false
 	add_child(_tab_panel)
-
-	var tab_v := VBoxContainer.new()
-	_tab_panel.add_child(tab_v)
-	var tab_lbl := Label.new()
-	tab_lbl.text = "Room Players [Tab]"
-	tab_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	tab_v.add_child(tab_lbl)
+	var tv := VBoxContainer.new()
+	_tab_panel.add_child(tv)
+	var th := HBoxContainer.new()
+	tv.add_child(th)
+	_tab_title_lbl = Label.new()
+	_tab_title_lbl.text = "房间玩家列表"
+	_tab_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	th.add_child(_tab_title_lbl)
+	_tab_sub_lbl = Label.new()
+	_tab_sub_lbl.text = "1 / 7 人"
+	th.add_child(_tab_sub_lbl)
 	_tab_players_list = ItemList.new()
-	_tab_players_list.custom_minimum_size = Vector2(480, 220)
-	tab_v.add_child(_tab_players_list)
+	_tab_players_list.custom_minimum_size = Vector2(490, 230)
+	tv.add_child(_tab_players_list)
 
-	# ESC Management Drawer
-	_esc_panel = PanelContainer.new()
-	_esc_panel.anchor_left = 0.5
-	_esc_panel.anchor_right = 0.5
-	_esc_panel.anchor_top = 0.5
-	_esc_panel.anchor_bottom = 0.5
-	_esc_panel.offset_left = -380
-	_esc_panel.offset_right = 380
-	_esc_panel.offset_top = -280
-	_esc_panel.offset_bottom = 280
-	_esc_panel.visible = false
-	add_child(_esc_panel)
+	# 7. ESC Right Scrollable Sidebar (keeps center 3D view clear!)
+	_esc_right_scroll = ScrollContainer.new()
+	_esc_right_scroll.anchor_left = 1.0
+	_esc_right_scroll.anchor_right = 1.0
+	_esc_right_scroll.anchor_top = 0.0
+	_esc_right_scroll.anchor_bottom = 1.0
+	_esc_right_scroll.offset_left = -356
+	_esc_right_scroll.offset_right = -14
+	_esc_right_scroll.offset_top = 14
+	_esc_right_scroll.offset_bottom = -94
+	_esc_right_scroll.visible = false
+	add_child(_esc_right_scroll)
 
-	var esc_vbox := VBoxContainer.new()
-	esc_vbox.add_theme_constant_override("separation", 8)
-	_esc_panel.add_child(esc_vbox)
+	var r_vbox := VBoxContainer.new()
+	r_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	r_vbox.add_theme_constant_override("separation", 8)
+	_esc_right_scroll.add_child(r_vbox)
 
-	var esc_header := HBoxContainer.new()
-	esc_vbox.add_child(esc_header)
-	var esc_title := Label.new()
-	esc_title.text = "Room & Client Console"
-	esc_title.add_theme_font_size_override("font_size", 17)
-	esc_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	esc_header.add_child(esc_title)
+	_build_sidebar_rooms(r_vbox)
+	_build_sidebar_seating(r_vbox)
+	_build_sidebar_world(r_vbox)
+	_build_sidebar_members(r_vbox)
+	_build_sidebar_avatar_vrma(r_vbox)
+	_build_sidebar_voice(r_vbox)
 
-	var resume_btn := Button.new()
-	resume_btn.text = "Resume [ESC]"
-	resume_btn.pressed.connect(func() -> void: _toggle_esc_menu(false))
-	esc_header.add_child(resume_btn)
+	# 8. ESC Bottom-Right Controls Card
+	_esc_bottom_right = PanelContainer.new()
+	_esc_bottom_right.anchor_left = 1.0
+	_esc_bottom_right.anchor_right = 1.0
+	_esc_bottom_right.anchor_top = 1.0
+	_esc_bottom_right.anchor_bottom = 1.0
+	_esc_bottom_right.offset_left = -356
+	_esc_bottom_right.offset_right = -14
+	_esc_bottom_right.offset_top = -86
+	_esc_bottom_right.offset_bottom = -14
+	_esc_bottom_right.visible = false
+	add_child(_esc_bottom_right)
+	var brv := VBoxContainer.new()
+	_esc_bottom_right.add_child(brv)
+	var k1 := Label.new()
+	k1.text = "WASD 移动 · Shift 疾跑 · Space 跳 · C 蹲 · Z 趴 · V 说话"
+	k1.add_theme_font_size_override("font_size", 11)
+	brv.add_child(k1)
+	var k2 := Label.new()
+	k2.text = "T 聊天 · ESC 开关菜单 · Tab 玩家表 · F5 视角 · R 回座"
+	k2.add_theme_font_size_override("font_size", 11)
+	brv.add_child(k2)
+	_cam_mode_lbl = Label.new()
+	_cam_mode_lbl.text = "视角：第三人称 (按 F5 切换)"
+	_cam_mode_lbl.add_theme_font_size_override("font_size", 12)
+	brv.add_child(_cam_mode_lbl)
 
-	var disc_btn := Button.new()
-	disc_btn.text = "Disconnect to Lobby"
-	disc_btn.pressed.connect(_on_disconnect_pressed)
-	esc_header.add_child(disc_btn)
+	# 9. Left Floating Expression & Lip-Sync Debug Drawer
+	_build_expr_debug_panel()
 
-	_tabs = TabContainer.new()
-	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	esc_vbox.add_child(_tabs)
+	# 10. Dialogs (Room Create, VRM Pick, VRMA Pick)
+	_room_create_dlg = AcceptDialog.new()
+	_room_create_dlg.title = "创建新房间"
+	_room_create_dlg.ok_button_text = "创建并进入"
+	var rcv := VBoxContainer.new()
+	rcv.custom_minimum_size = Vector2(340, 160)
+	_room_create_dlg.add_child(rcv)
+	rcv.add_child(_mk_lbl("房间名称:"))
+	_room_create_name = LineEdit.new()
+	_room_create_name.placeholder_text = "例如：圆桌聊天室"
+	rcv.add_child(_room_create_name)
+	rcv.add_child(_mk_lbl("初始座位布局:"))
+	_room_create_layout = OptionButton.new()
+	_room_create_layout.add_item("0 · Round（圆环围坐）", 0)
+	_room_create_layout.add_item("1 · Side by side（平行并排）", 1)
+	rcv.add_child(_room_create_layout)
+	rcv.add_child(_mk_lbl("环形半径 (m, 0.6~5.0):"))
+	_room_create_radius = SpinBox.new()
+	_room_create_radius.min_value = 0.6
+	_room_create_radius.max_value = 5.0
+	_room_create_radius.step = 0.05
+	_room_create_radius.value = 1.125
+	rcv.add_child(_room_create_radius)
+	_room_create_dlg.confirmed.connect(_on_create_room_confirmed)
+	add_child(_room_create_dlg)
 
-	_build_tab_rooms_seats()
-	_build_tab_world_players()
-	_build_tab_avatar_vrma()
-	_build_tab_voice_camera()
-
-	# FileDialogs
 	_vrm_fd = FileDialog.new()
 	_vrm_fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	_vrm_fd.access = FileDialog.ACCESS_FILESYSTEM
@@ -290,221 +413,243 @@ func _build_ui() -> void:
 	add_child(_vrma_fd)
 
 
-func _build_tab_rooms_seats() -> void:
-	var root := VBoxContainer.new()
-	root.name = "Rooms & Seats"
-	root.add_theme_constant_override("separation", 8)
-	_tabs.add_child(root)
-
-	var rh := HBoxContainer.new()
-	root.add_child(rh)
+func _build_sidebar_rooms(parent: VBoxContainer) -> void:
+	var card := PanelContainer.new()
+	parent.add_child(card)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	card.add_child(v)
+	v.add_child(_mk_lbl("房间管理"))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	v.add_child(row)
+	_room_select = OptionButton.new()
+	_room_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_room_select.item_selected.connect(_on_room_selected)
+	row.add_child(_room_select)
 	var ref_btn := Button.new()
-	ref_btn.text = "Refresh Rooms"
+	ref_btn.text = "↻"
 	ref_btn.pressed.connect(_refresh_rooms)
-	rh.add_child(ref_btn)
-	var sw_btn := Button.new()
-	sw_btn.text = "Switch Selected Room"
-	sw_btn.pressed.connect(_on_switch_room_pressed)
-	rh.add_child(sw_btn)
-
-	_rooms_list = ItemList.new()
-	_rooms_list.custom_minimum_size = Vector2(0, 120)
-	_rooms_list.item_activated.connect(func(_idx: int) -> void: _on_switch_room_pressed())
-	root.add_child(_rooms_list)
-
-	var cr := HBoxContainer.new()
-	root.add_child(cr)
-	_new_room_edit = LineEdit.new()
-	_new_room_edit.placeholder_text = "New Room Name"
-	_new_room_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cr.add_child(_new_room_edit)
-	_new_room_layout_opt = OptionButton.new()
-	_new_room_layout_opt.add_item("Round", 0)
-	_new_room_layout_opt.add_item("Side by side", 1)
-	cr.add_child(_new_room_layout_opt)
-	_new_room_radius_spin = SpinBox.new()
-	_new_room_radius_spin.min_value = 0.6
-	_new_room_radius_spin.max_value = 5.0
-	_new_room_radius_spin.step = 0.05
-	_new_room_radius_spin.value = 1.125
-	cr.add_child(_new_room_radius_spin)
-	var cr_btn := Button.new()
-	cr_btn.text = "Create Room"
-	cr_btn.pressed.connect(_on_create_room_pressed)
-	cr.add_child(cr_btn)
-
-	root.add_child(HSeparator.new())
-
-	var sl := Label.new()
-	sl.text = "Seat Selection & Room Layout:"
-	root.add_child(sl)
-
-	var seat_row := HBoxContainer.new()
-	root.add_child(seat_row)
-	for s_idx in range(0, 8):
-		var b := Button.new()
-		b.text = "Free" if s_idx == 0 else "#%d" % s_idx
-		var captured := s_idx
-		b.pressed.connect(func() -> void: _on_select_seat(captured))
-		seat_row.add_child(b)
-	var reset_btn := Button.new()
-	reset_btn.text = "Reset [R]"
-	reset_btn.pressed.connect(func() -> void:
-		if world_ctrl != null and world_ctrl.local_player != null:
-			world_ctrl.local_player.teleport_to(Vector3.ZERO, 0.0, PI)
+	row.add_child(ref_btn)
+	var add_btn := Button.new()
+	add_btn.text = "+"
+	add_btn.pressed.connect(func() -> void:
+		_room_create_name.text = ""
+		_room_create_dlg.popup_centered(Vector2i(360, 210))
+		_emit_blocking()
 	)
-	seat_row.add_child(reset_btn)
+	row.add_child(add_btn)
 
-	var lay_row := HBoxContainer.new()
-	root.add_child(lay_row)
-	_layout_opt = OptionButton.new()
-	_layout_opt.add_item("Round", 0)
-	_layout_opt.add_item("Side by side", 1)
-	lay_row.add_child(_layout_opt)
 
+func _build_sidebar_seating(parent: VBoxContainer) -> void:
+	var card := PanelContainer.new()
+	parent.add_child(card)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	card.add_child(v)
+
+	var h := HBoxContainer.new()
+	v.add_child(h)
+	var lbl := _mk_lbl("座位与布局")
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(lbl)
+	_layout_round_btn = Button.new()
+	_layout_round_btn.text = "Round"
+	_layout_round_btn.toggle_mode = true
+	_layout_round_btn.pressed.connect(func() -> void: await _apply_layout(0))
+	h.add_child(_layout_round_btn)
+	_layout_side_btn = Button.new()
+	_layout_side_btn.text = "Side by side"
+	_layout_side_btn.toggle_mode = true
+	_layout_side_btn.pressed.connect(func() -> void: await _apply_layout(1))
+	h.add_child(_layout_side_btn)
+
+	var r_row := HBoxContainer.new()
+	v.add_child(r_row)
+	r_row.add_child(_mk_lbl("环形半径"))
 	_radius_slider = HSlider.new()
 	_radius_slider.min_value = 0.6
 	_radius_slider.max_value = 5.0
 	_radius_slider.step = 0.05
 	_radius_slider.value = 1.125
 	_radius_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_radius_slider.value_changed.connect(func(v: float) -> void: _radius_lbl.text = "Radius: %.2fm" % v)
-	lay_row.add_child(_radius_slider)
+	_radius_slider.value_changed.connect(func(val: float) -> void: _radius_val_lbl.text = "%.2fm" % val)
+	_radius_slider.drag_ended.connect(func(ch: bool) -> void:
+		if ch:
+			await _apply_radius(_radius_slider.value)
+	)
+	r_row.add_child(_radius_slider)
+	_radius_val_lbl = Label.new()
+	_radius_val_lbl.text = "1.13m"
+	r_row.add_child(_radius_val_lbl)
+	_radius_reset_btn = Button.new()
+	_radius_reset_btn.text = "默认"
+	_radius_reset_btn.pressed.connect(func() -> void:
+		_radius_slider.value = 1.125
+		await _apply_radius(1.125)
+	)
+	r_row.add_child(_radius_reset_btn)
 
-	_radius_lbl = Label.new()
-	_radius_lbl.text = "Radius: 1.13m"
-	lay_row.add_child(_radius_lbl)
-
-	var apply_lay := Button.new()
-	apply_lay.text = "Apply Layout"
-	apply_lay.pressed.connect(_on_apply_layout_pressed)
-	lay_row.add_child(apply_lay)
-
-
-func _build_tab_world_players() -> void:
-	var root := VBoxContainer.new()
-	root.name = "World & Players"
-	root.add_theme_constant_override("separation", 8)
-	_tabs.add_child(root)
-
-	var wt_row := HBoxContainer.new()
-	root.add_child(wt_row)
-	wt_row.add_child(_mk_lbl("World Type:"))
-	for wt in ["default", "xr", "usd"]:
+	var grid := GridContainer.new()
+	grid.columns = 4
+	v.add_child(grid)
+	_seat_buttons.clear()
+	for s_idx in range(0, 8):
 		var b := Button.new()
-		b.text = wt.to_upper()
-		var w_type: String = wt
-		b.pressed.connect(func() -> void: _on_world_action("set_type", w_type))
-		wt_row.add_child(b)
+		b.text = "自由" if s_idx == 0 else "#%d" % s_idx
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var captured := s_idx
+		b.pressed.connect(func() -> void: await _on_select_seat(captured))
+		grid.add_child(b)
+		_seat_buttons.append(b)
 
-	var xr_take := Button.new()
-	xr_take.text = "Takeover XR"
-	xr_take.pressed.connect(func() -> void: _on_world_action("takeover", "xr"))
-	wt_row.add_child(xr_take)
+	var rst := Button.new()
+	rst.text = "重置位置与视角 (R)"
+	rst.pressed.connect(func() -> void:
+		if world_ctrl != null:
+			world_ctrl.reset_local_to_assigned_seat()
+	)
+	v.add_child(rst)
 
-	var xr_rel := Button.new()
-	xr_rel.text = "Release XR"
-	xr_rel.pressed.connect(func() -> void: _on_world_action("release", "default"))
-	wt_row.add_child(xr_rel)
 
-	var xr_orig := Button.new()
-	xr_orig.text = "Reset Origin"
-	xr_orig.pressed.connect(func() -> void: _on_world_action("reset_origin", "xr"))
-	wt_row.add_child(xr_orig)
+func _build_sidebar_world(parent: VBoxContainer) -> void:
+	var card := PanelContainer.new()
+	parent.add_child(card)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	card.add_child(v)
 
-	var opt_row := HBoxContainer.new()
-	root.add_child(opt_row)
+	var h := HBoxContainer.new()
+	v.add_child(h)
+	var lbl := _mk_lbl("世界与场景")
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(lbl)
+
+	_world_default_btn = Button.new()
+	_world_default_btn.text = "默认"
+	_world_default_btn.toggle_mode = true
+	_world_default_btn.pressed.connect(func() -> void: await _send_world("set_type", 0))
+	h.add_child(_world_default_btn)
+	_world_xr_btn = Button.new()
+	_world_xr_btn.text = "XR 扫描"
+	_world_xr_btn.toggle_mode = true
+	_world_xr_btn.pressed.connect(func() -> void: await _send_world("set_type", 1))
+	h.add_child(_world_xr_btn)
+	_world_usd_btn = Button.new()
+	_world_usd_btn.text = "USD 预留"
+	_world_usd_btn.toggle_mode = true
+	_world_usd_btn.pressed.connect(func() -> void: await _send_world("set_type", 2))
+	h.add_child(_world_usd_btn)
+
+	_world_status_lbl = Label.new()
+	_world_status_lbl.text = "默认虚拟场景"
+	v.add_child(_world_status_lbl)
+
+	var tr := HBoxContainer.new()
+	v.add_child(tr)
 	_sub_world_chk = CheckBox.new()
-	_sub_world_chk.text = "Subscribe World Mesh"
+	_sub_world_chk.text = "订阅更新"
 	_sub_world_chk.button_pressed = true
 	_sub_world_chk.toggled.connect(func(on: bool) -> void:
 		var c := get_node_or_null("/root/BridgeClient")
 		if c != null:
 			await c.set_world_subscribed(on)
 	)
-	opt_row.add_child(_sub_world_chk)
-
-	_xr_wire_chk = CheckBox.new()
-	_xr_wire_chk.text = "XR Wireframe"
-	_xr_wire_chk.toggled.connect(func(on: bool) -> void:
-		if world_ctrl != null and world_ctrl.xr_mesh_world != null:
-			world_ctrl.xr_mesh_world.set_wireframe_enabled(on)
-	)
-	opt_row.add_child(_xr_wire_chk)
+	tr.add_child(_sub_world_chk)
 
 	_xr_labels_chk = CheckBox.new()
-	_xr_labels_chk.text = "XR Semantic Labels"
+	_xr_labels_chk.text = "语义标签"
 	_xr_labels_chk.button_pressed = true
 	_xr_labels_chk.toggled.connect(func(on: bool) -> void:
 		if world_ctrl != null and world_ctrl.xr_mesh_world != null:
 			world_ctrl.xr_mesh_world.set_labels_visible(on)
 	)
-	opt_row.add_child(_xr_labels_chk)
+	tr.add_child(_xr_labels_chk)
 
-	root.add_child(_mk_lbl("Room Members (Admin Role Control):"))
+	_xr_wire_chk = CheckBox.new()
+	_xr_wire_chk.text = "网格线框"
+	_xr_wire_chk.toggled.connect(func(on: bool) -> void:
+		if world_ctrl != null and world_ctrl.xr_mesh_world != null:
+			world_ctrl.xr_mesh_world.set_wireframe_enabled(on)
+	)
+	tr.add_child(_xr_wire_chk)
+
+
+func _build_sidebar_members(parent: VBoxContainer) -> void:
+	var card := PanelContainer.new()
+	parent.add_child(card)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	card.add_child(v)
+
+	var h := HBoxContainer.new()
+	v.add_child(h)
+	var lbl := _mk_lbl("房间成员与管理员")
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(lbl)
+	_members_count_lbl = Label.new()
+	_members_count_lbl.text = "1 人"
+	h.add_child(_members_count_lbl)
+
 	_members_list = ItemList.new()
-	_members_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root.add_child(_members_list)
+	_members_list.custom_minimum_size = Vector2(0, 84)
+	v.add_child(_members_list)
 
-	var role_btn := Button.new()
-	role_btn.text = "Toggle Admin Role for Selected Member"
-	role_btn.pressed.connect(_on_toggle_selected_member_admin)
-	root.add_child(role_btn)
+	_toggle_admin_btn = Button.new()
+	_toggle_admin_btn.text = "授予 / 撤销选中成员管理员"
+	_toggle_admin_btn.pressed.connect(_on_toggle_selected_member_admin)
+	v.add_child(_toggle_admin_btn)
 
 
-func _build_tab_avatar_vrma() -> void:
-	var scroll := ScrollContainer.new()
-	scroll.name = "Avatar & VRMA"
-	_tabs.add_child(scroll)
+func _build_sidebar_avatar_vrma(parent: VBoxContainer) -> void:
+	var card := PanelContainer.new()
+	parent.add_child(card)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	card.add_child(v)
 
-	var root := VBoxContainer.new()
-	root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	root.add_theme_constant_override("separation", 8)
-	scroll.add_child(root)
-
-	var row1 := HBoxContainer.new()
-	root.add_child(row1)
-	var wear_btn := Button.new()
-	wear_btn.text = "Wear Selected Model"
-	wear_btn.pressed.connect(_on_wear_selected_library_model)
-	row1.add_child(wear_btn)
-	var pick_btn := Button.new()
-	pick_btn.text = "Load & Upload Local .vrm..."
-	pick_btn.pressed.connect(func() -> void:
+	var r1 := HBoxContainer.new()
+	v.add_child(r1)
+	var imp_vrm := Button.new()
+	imp_vrm.text = "导入 VRM"
+	imp_vrm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	imp_vrm.pressed.connect(func() -> void:
 		_vrm_fd.popup_centered_ratio(0.65)
 		_emit_blocking()
 	)
-	row1.add_child(pick_btn)
+	r1.add_child(imp_vrm)
 
-	_hud_models_list = ItemList.new()
-	_hud_models_list.custom_minimum_size = Vector2(0, 95)
-	_hud_models_list.item_activated.connect(func(_idx: int) -> void: _on_wear_selected_library_model())
-	root.add_child(_hud_models_list)
+	var lib_btn := Button.new()
+	lib_btn.text = "模型库/换装"
+	lib_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lib_btn.pressed.connect(func() -> void: open_models_library_requested.emit())
+	r1.add_child(lib_btn)
 
-	# VRMA Section
-	root.add_child(HSeparator.new())
-	var vh := HBoxContainer.new()
-	root.add_child(vh)
-	var load_vrma_btn := Button.new()
-	load_vrma_btn.text = "Load .vrma..."
-	load_vrma_btn.pressed.connect(func() -> void:
+	var imp_vrma := Button.new()
+	imp_vrma.text = "导入 VRMA"
+	imp_vrma.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	imp_vrma.pressed.connect(func() -> void:
 		_vrma_fd.popup_centered_ratio(0.65)
 		_emit_blocking()
 	)
-	vh.add_child(load_vrma_btn)
+	r1.add_child(imp_vrma)
 
+	_vrma_controls_box = VBoxContainer.new()
+	_vrma_controls_box.visible = false
+	v.add_child(_vrma_controls_box)
+
+	var vh := HBoxContainer.new()
+	_vrma_controls_box.add_child(vh)
 	_vrma_play_btn = Button.new()
-	_vrma_play_btn.text = "Play"
+	_vrma_play_btn.text = "暂停动画"
 	_vrma_play_btn.pressed.connect(_on_vrma_play_pause)
 	vh.add_child(_vrma_play_btn)
-
-	var stop_vrma_btn := Button.new()
-	stop_vrma_btn.text = "Stop"
-	stop_vrma_btn.pressed.connect(_on_vrma_stop)
-	vh.add_child(stop_vrma_btn)
-
+	var stop_btn := Button.new()
+	stop_btn.text = "停止动画"
+	stop_btn.pressed.connect(_on_vrma_stop)
+	vh.add_child(stop_btn)
 	_vrma_loop_chk = CheckBox.new()
-	_vrma_loop_chk.text = "Loop"
+	_vrma_loop_chk.text = "循环"
 	_vrma_loop_chk.button_pressed = true
 	_vrma_loop_chk.toggled.connect(func(on: bool) -> void:
 		if world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
@@ -512,153 +657,253 @@ func _build_tab_avatar_vrma() -> void:
 	)
 	vh.add_child(_vrma_loop_chk)
 
-	_vrma_status_lbl = Label.new()
-	_vrma_status_lbl.text = "VRMA: None"
-	_vrma_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vh.add_child(_vrma_status_lbl)
-
 	var vr2 := HBoxContainer.new()
-	root.add_child(vr2)
-	vr2.add_child(_mk_lbl("Speed:"))
+	_vrma_controls_box.add_child(vr2)
+	vr2.add_child(_mk_lbl("倍速"))
 	_vrma_speed_slider = HSlider.new()
 	_vrma_speed_slider.min_value = 0.25
 	_vrma_speed_slider.max_value = 2.0
 	_vrma_speed_slider.step = 0.05
 	_vrma_speed_slider.value = 1.0
-	_vrma_speed_slider.custom_minimum_size = Vector2(140, 0)
-	_vrma_speed_slider.value_changed.connect(func(v: float) -> void:
+	_vrma_speed_slider.custom_minimum_size = Vector2(80, 0)
+	_vrma_speed_slider.value_changed.connect(func(val: float) -> void:
 		if world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
-			world_ctrl.local_player.avatar_ctrl.get_vrma_player().set_speed(v)
+			world_ctrl.local_player.avatar_ctrl.get_vrma_player().set_speed(val)
 	)
 	vr2.add_child(_vrma_speed_slider)
-
-	vr2.add_child(_mk_lbl("Timeline:"))
 	_vrma_scrub_slider = HSlider.new()
-	_vrma_scrub_slider.min_value = 0.0
-	_vrma_scrub_slider.max_value = 1.0
-	_vrma_scrub_slider.step = 0.01
 	_vrma_scrub_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_vrma_scrub_slider.step = 0.01
 	_vrma_scrub_slider.drag_started.connect(func() -> void: _scrubbing_vrma = true)
-	_vrma_scrub_slider.drag_ended.connect(func(_ch: bool) -> void: _scrubbing_vrma = false)
-	_vrma_scrub_slider.value_changed.connect(func(v: float) -> void:
+	_vrma_scrub_slider.drag_ended.connect(func(_c: bool) -> void: _scrubbing_vrma = false)
+	_vrma_scrub_slider.value_changed.connect(func(val: float) -> void:
 		if _scrubbing_vrma and world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
-			world_ctrl.local_player.avatar_ctrl.get_vrma_player().seek(v)
+			world_ctrl.local_player.avatar_ctrl.get_vrma_player().seek(val)
 	)
 	vr2.add_child(_vrma_scrub_slider)
+	_vrma_time_lbl = Label.new()
+	_vrma_time_lbl.text = "0.0/0.0s"
+	vr2.add_child(_vrma_time_lbl)
 
-	# Expression Debug Sliders
-	root.add_child(HSeparator.new())
-	var eh := HBoxContainer.new()
-	root.add_child(eh)
-	eh.add_child(_mk_lbl("Expression Overrides:"))
-	var rst_expr := Button.new()
-	rst_expr.text = "Reset All"
-	rst_expr.pressed.connect(_on_reset_expressions)
-	eh.add_child(rst_expr)
+	var dbg_btn := Button.new()
+	dbg_btn.text = "表情组 / 口型调试"
+	dbg_btn.pressed.connect(func() -> void: _expr_panel.visible = not _expr_panel.visible)
+	v.add_child(dbg_btn)
 
-	var grid := GridContainer.new()
-	grid.columns = 4
-	root.add_child(grid)
-	for ename in EXPRESSION_SLIDER_NAMES:
-		grid.add_child(_mk_lbl(ename))
-		var sl := HSlider.new()
-		sl.min_value = 0.0
-		sl.max_value = 1.0
-		sl.step = 0.02
-		sl.custom_minimum_size = Vector2(130, 0)
-		var captured_name: String = ename
-		sl.value_changed.connect(func(v: float) -> void:
-			if world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
-				world_ctrl.local_player.avatar_ctrl.set_manual_expression(captured_name, v)
-		)
-		grid.add_child(sl)
-		_expr_sliders[ename] = sl
+	_avatar_status_lbl = Label.new()
+	_avatar_status_lbl.text = "当前模型：默认占位体"
+	v.add_child(_avatar_status_lbl)
+	_vmc_status_lbl = Label.new()
+	_vmc_status_lbl.text = "VMC：等待导入 VRM"
+	v.add_child(_vmc_status_lbl)
 
 
-func _build_tab_voice_camera() -> void:
-	var root := VBoxContainer.new()
-	root.name = "Voice & Camera"
-	root.add_theme_constant_override("separation", 10)
-	_tabs.add_child(root)
+func _build_sidebar_voice(parent: VBoxContainer) -> void:
+	var card := PanelContainer.new()
+	parent.add_child(card)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	card.add_child(v)
 
 	var r1 := HBoxContainer.new()
-	root.add_child(r1)
+	v.add_child(r1)
 	_mic_toggle_btn = Button.new()
-	_mic_toggle_btn.text = "Enable Mic"
-	_mic_toggle_btn.pressed.connect(_on_toggle_mic)
+	_mic_toggle_btn.text = "开启麦克风"
+	_mic_toggle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_mic_toggle_btn.pressed.connect(_on_toggle_mic_active)
 	r1.add_child(_mic_toggle_btn)
 
-	_out_mute_chk = CheckBox.new()
-	_out_mute_chk.text = "Mute Output Audio"
-	_out_mute_chk.toggled.connect(func(on: bool) -> void:
-		if world_ctrl != null and world_ctrl.voice_engine != null:
-			world_ctrl.voice_engine.set_output_muted(on)
-	)
-	r1.add_child(_out_mute_chk)
+	_mic_mute_btn = Button.new()
+	_mic_mute_btn.text = "静音"
+	_mic_mute_btn.disabled = true
+	_mic_mute_btn.pressed.connect(_on_toggle_mic_mute)
+	r1.add_child(_mic_mute_btn)
 
+	var r_dev := HBoxContainer.new()
+	v.add_child(r_dev)
+	_mic_device_opt = OptionButton.new()
+	_mic_device_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_mic_device_opt.item_selected.connect(func(idx: int) -> void:
+		if world_ctrl != null and world_ctrl.voice_engine != null:
+			world_ctrl.voice_engine.set_input_device(_mic_device_opt.get_item_text(idx))
+	)
+	r_dev.add_child(_mic_device_opt)
+	var dev_ref := Button.new()
+	dev_ref.text = "↻"
+	dev_ref.pressed.connect(_refresh_mic_devices)
+	r_dev.add_child(dev_ref)
+
+	var r2 := HBoxContainer.new()
+	v.add_child(r2)
+	r2.add_child(_mk_lbl("模式"))
 	_voice_mode_opt = OptionButton.new()
-	_voice_mode_opt.add_item("VAD (Auto)", 0)
-	_voice_mode_opt.add_item("PTT (Hold V)", 1)
+	_voice_mode_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_voice_mode_opt.add_item("自由麦 (VAD)", 0)
+	_voice_mode_opt.add_item("按键说话 (按住 V)", 1)
 	_voice_mode_opt.item_selected.connect(func(idx: int) -> void:
 		if world_ctrl != null and world_ctrl.voice_engine != null:
 			world_ctrl.voice_engine.set_mode("ptt" if idx == 1 else "vad")
-			_refresh_top_label()
 	)
-	r1.add_child(_voice_mode_opt)
+	r2.add_child(_voice_mode_opt)
 
 	_loopback_chk = CheckBox.new()
-	_loopback_chk.text = "Loopback Self-Test"
+	_loopback_chk.text = "耳返"
 	_loopback_chk.toggled.connect(func(on: bool) -> void:
 		if world_ctrl != null and world_ctrl.voice_engine != null:
 			world_ctrl.voice_engine.set_loopback_test(on)
 	)
-	r1.add_child(_loopback_chk)
+	r2.add_child(_loopback_chk)
 
-	var r2 := HBoxContainer.new()
-	root.add_child(r2)
-	r2.add_child(_mk_lbl("VAD Threshold:"))
+	_out_mute_chk = CheckBox.new()
+	_out_mute_chk.text = "静音输出"
+	_out_mute_chk.toggled.connect(func(on: bool) -> void:
+		if world_ctrl != null and world_ctrl.voice_engine != null:
+			world_ctrl.voice_engine.set_output_muted(on)
+	)
+	r2.add_child(_out_mute_chk)
+
+	_mic_meter_bar = ProgressBar.new()
+	_mic_meter_bar.min_value = 0.0
+	_mic_meter_bar.max_value = 100.0
+	_mic_meter_bar.show_percentage = false
+	_mic_meter_bar.custom_minimum_size = Vector2(0, 8)
+	v.add_child(_mic_meter_bar)
+
+	_voice_status_lbl = Label.new()
+	_voice_status_lbl.text = "语音：未开启（3D 空间接收已就绪）"
+	v.add_child(_voice_status_lbl)
+
+
+func _build_expr_debug_panel() -> void:
+	_expr_panel = PanelContainer.new()
+	_expr_panel.anchor_left = 0.0
+	_expr_panel.anchor_top = 0.0
+	_expr_panel.offset_left = 14
+	_expr_panel.offset_top = 64
+	_expr_panel.offset_right = 340
+	_expr_panel.offset_bottom = 520
+	_expr_panel.visible = false
+	add_child(_expr_panel)
+
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	_expr_panel.add_child(v)
+
+	var h := HBoxContainer.new()
+	v.add_child(h)
+	var title := _mk_lbl("表情组 & 口型调试")
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(title)
+	var rst_btn := Button.new()
+	rst_btn.text = "全部重置"
+	rst_btn.pressed.connect(_on_reset_expressions)
+	h.add_child(rst_btn)
+	var cls_btn := Button.new()
+	cls_btn.text = "×"
+	cls_btn.pressed.connect(func() -> void: _expr_panel.visible = false)
+	h.add_child(cls_btn)
+
+	var stat_grid := GridContainer.new()
+	stat_grid.columns = 2
+	v.add_child(stat_grid)
+	stat_grid.add_child(_mk_lbl("采集状态:"))
+	_dbg_mic_state_lbl = Label.new()
+	_dbg_mic_state_lbl.text = "未开麦"
+	stat_grid.add_child(_dbg_mic_state_lbl)
+
+	stat_grid.add_child(_mk_lbl("原始 RMS:"))
+	_dbg_rms_lbl = Label.new()
+	_dbg_rms_lbl.text = "0.0000"
+	stat_grid.add_child(_dbg_rms_lbl)
+
+	stat_grid.add_child(_mk_lbl("VAD 尾音帧:"))
+	_dbg_hangover_lbl = Label.new()
+	_dbg_hangover_lbl.text = "0"
+	stat_grid.add_child(_dbg_hangover_lbl)
+
+	stat_grid.add_child(_mk_lbl("目标 / 当前 aa:"))
+	var aa_row := HBoxContainer.new()
+	stat_grid.add_child(aa_row)
+	_dbg_lip_target_lbl = Label.new()
+	_dbg_lip_target_lbl.text = "0.00 / "
+	aa_row.add_child(_dbg_lip_target_lbl)
+	_dbg_lip_curr_lbl = Label.new()
+	_dbg_lip_curr_lbl.text = "0.00"
+	aa_row.add_child(_dbg_lip_curr_lbl)
+
+	_dbg_lip_bar = ProgressBar.new()
+	_dbg_lip_bar.min_value = 0.0
+	_dbg_lip_bar.max_value = 100.0
+	_dbg_lip_bar.show_percentage = false
+	_dbg_lip_bar.custom_minimum_size = Vector2(0, 8)
+	v.add_child(_dbg_lip_bar)
+
+	var t_row := HBoxContainer.new()
+	v.add_child(t_row)
+	_chk_lipsync = CheckBox.new()
+	_chk_lipsync.text = "音频驱动口型"
+	_chk_lipsync.button_pressed = true
+	_chk_lipsync.toggled.connect(func(on: bool) -> void:
+		if world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
+			world_ctrl.local_player.avatar_ctrl.lip_sync_enabled = on
+	)
+	t_row.add_child(_chk_lipsync)
+
+	_chk_autoblink = CheckBox.new()
+	_chk_autoblink.text = "自动眨眼"
+	_chk_autoblink.button_pressed = true
+	_chk_autoblink.toggled.connect(func(on: bool) -> void:
+		if world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
+			world_ctrl.local_player.avatar_ctrl.auto_blink_enabled = on
+	)
+	t_row.add_child(_chk_autoblink)
+
+	var vad_r := HBoxContainer.new()
+	v.add_child(vad_r)
+	vad_r.add_child(_mk_lbl("VAD 阈值"))
 	_vad_slider = HSlider.new()
 	_vad_slider.min_value = 0.002
-	_vad_slider.max_value = 0.2
+	_vad_slider.max_value = 0.100
 	_vad_slider.step = 0.002
 	_vad_slider.value = 0.018
 	_vad_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_vad_slider.value_changed.connect(func(v: float) -> void:
+	_vad_slider.value_changed.connect(func(val: float) -> void:
+		_vad_val_lbl.text = "%.3f" % val
 		if world_ctrl != null and world_ctrl.voice_engine != null:
-			world_ctrl.voice_engine.set_vad_threshold(v)
+			world_ctrl.voice_engine.set_vad_threshold(val)
 	)
-	r2.add_child(_vad_slider)
+	vad_r.add_child(_vad_slider)
+	_vad_val_lbl = Label.new()
+	_vad_val_lbl.text = "0.018"
+	vad_r.add_child(_vad_val_lbl)
 
-	r2.add_child(_mk_lbl("Mic Gain:"))
-	_gain_slider = HSlider.new()
-	_gain_slider.min_value = 0.2
-	_gain_slider.max_value = 3.0
-	_gain_slider.step = 0.05
-	_gain_slider.value = 1.0
-	_gain_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_gain_slider.value_changed.connect(func(v: float) -> void:
-		if world_ctrl != null and world_ctrl.voice_engine != null:
-			world_ctrl.voice_engine.set_mic_gain(v)
+	var gain_r := HBoxContainer.new()
+	v.add_child(gain_r)
+	gain_r.add_child(_mk_lbl("口型增益"))
+	_lip_gain_slider = HSlider.new()
+	_lip_gain_slider.min_value = 1.0
+	_lip_gain_slider.max_value = 15.0
+	_lip_gain_slider.step = 0.5
+	_lip_gain_slider.value = 5.5
+	_lip_gain_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_lip_gain_slider.value_changed.connect(func(val: float) -> void:
+		_lip_gain_val_lbl.text = "%.1fx" % val
+		if world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
+			world_ctrl.local_player.avatar_ctrl.lip_gain = val
 	)
-	r2.add_child(_gain_slider)
+	gain_r.add_child(_lip_gain_slider)
+	_lip_gain_val_lbl = Label.new()
+	_lip_gain_val_lbl.text = "5.5x"
+	gain_r.add_child(_lip_gain_val_lbl)
 
-	var r3 := HBoxContainer.new()
-	root.add_child(r3)
-	r3.add_child(_mk_lbl("Mic Level:"))
-	_rms_bar = ProgressBar.new()
-	_rms_bar.min_value = 0.0
-	_rms_bar.max_value = 100.0
-	_rms_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	r3.add_child(_rms_bar)
-
-	root.add_child(HSeparator.new())
-
-	var r4 := HBoxContainer.new()
-	root.add_child(r4)
-	_cam_toggle_btn = Button.new()
-	_cam_toggle_btn.text = "Camera: Third Person [F5]"
-	_cam_toggle_btn.pressed.connect(_on_toggle_camera)
-	r4.add_child(_cam_toggle_btn)
+	v.add_child(HSeparator.new())
+	v.add_child(_mk_lbl("当前角色表情组（拖动实时同步 VMC）:"))
+	var expr_scroll := ScrollContainer.new()
+	expr_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	v.add_child(expr_scroll)
+	_expr_sliders_box = VBoxContainer.new()
+	_expr_sliders_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	expr_scroll.add_child(_expr_sliders_box)
 
 
 static func _mk_lbl(t: String) -> Label:
@@ -669,33 +914,116 @@ static func _mk_lbl(t: String) -> Label:
 
 func _bind_signals() -> void:
 	var state := get_node_or_null("/root/AppState")
-	if state != null:
-		state.players_changed.connect(_refresh_players_and_members)
-		state.rooms_updated.connect(_on_rooms_updated)
-		state.profiles_updated.connect(_on_profiles_updated)
-		state.pong_received.connect(func(_r: int) -> void: _refresh_top_label())
-		state.chat_received.connect(func(msg: Dictionary) -> void:
-			append_chat("%s: %s" % [str(msg.get("playerName", msg.get("name", "Player"))), str(msg.get("text", ""))])
+	if state == null:
+		return
+	state.players_changed.connect(_refresh_players_and_seats)
+	state.rooms_updated.connect(_on_rooms_updated)
+	state.room_switched.connect(func(_e: Dictionary) -> void: _refresh_all())
+	state.room_layout_updated.connect(func(_e: Dictionary) -> void: _refresh_seating_ui())
+	state.room_world_updated.connect(func(_e: Dictionary) -> void: _refresh_world_ui())
+	state.pong_received.connect(func(_r: int) -> void: _refresh_top_stats())
+	state.chat_received.connect(func(msg: Dictionary) -> void:
+		append_chat("%s: %s" % [str(msg.get("name", msg.get("playerName", "Player"))), str(msg.get("text", ""))])
+	)
+	state.player_photo_received.connect(func(photo: Dictionary) -> void:
+		var who := str(photo.get("name", "Player #%d" % int(photo.get("playerId", 0))))
+		append_chat("📷 %s 分享了一张现场照片" % who)
+	)
+	state.server_error.connect(func(ev: Dictionary) -> void:
+		append_chat("[服务端错误] %s" % str(ev.get("message", ev)))
+	)
+	state.camera_mode_changed.connect(func(mode: String) -> void:
+		if _cam_mode_lbl != null:
+			_cam_mode_lbl.text = "视角：%s (按 F5 切换)" % ("第一人称" if mode == "first" else "第三人称")
+	)
+
+
+func _on_local_avatar_changed() -> void:
+	if not is_inside_tree() or world_ctrl == null or world_ctrl.local_player == null or world_ctrl.local_player.avatar_ctrl == null:
+		return
+	var ctrl := world_ctrl.local_player.avatar_ctrl
+	_avatar_status_lbl.text = "当前模型：" + ctrl.avatar_label
+	_vmc_status_lbl.text = "VMC：25Hz 实时推送中" if ctrl.has_vrm() else "VMC：等待导入 VRM"
+	_rebuild_expression_sliders()
+
+
+func _rebuild_expression_sliders() -> void:
+	if _expr_sliders_box == null:
+		return
+	for ch in _expr_sliders_box.get_children():
+		ch.queue_free()
+	_expr_sliders.clear()
+
+	if world_ctrl == null or world_ctrl.local_player == null or world_ctrl.local_player.avatar_ctrl == null or not world_ctrl.local_player.avatar_ctrl.has_vrm():
+		_expr_sliders_box.add_child(_mk_lbl("请先导入 VRM 模型以显示表情组"))
+		return
+
+	var ctrl := world_ctrl.local_player.avatar_ctrl
+	var exprs := ctrl.get_available_expressions()
+	if exprs.is_empty():
+		_expr_sliders_box.add_child(_mk_lbl("该 VRM 模型未定义可用表情组"))
+		return
+	for ename in exprs:
+		var row := HBoxContainer.new()
+		_expr_sliders_box.add_child(row)
+		var nl := Label.new()
+		nl.text = ename
+		nl.custom_minimum_size = Vector2(90, 0)
+		row.add_child(nl)
+		var sl := HSlider.new()
+		sl.min_value = 0.0
+		sl.max_value = 1.0
+		sl.step = 0.02
+		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var vl := Label.new()
+		vl.text = "0.00"
+		vl.custom_minimum_size = Vector2(36, 0)
+		var cap_name: String = ename
+		sl.value_changed.connect(func(val: float) -> void:
+			vl.text = "%.2f" % val
+			if world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
+				world_ctrl.local_player.avatar_ctrl.set_manual_expression(cap_name, val)
 		)
-		state.server_error.connect(func(ev: Dictionary) -> void:
-			append_chat("[Server Error] %s" % str(ev.get("message", ev)))
-		)
-		state.camera_mode_changed.connect(func(mode: String) -> void:
-			if _cam_toggle_btn != null:
-				_cam_toggle_btn.text = "Camera: First Person [F5]" if mode == "first" else "Camera: Third Person [F5]"
-			_refresh_top_label()
-		)
+		row.add_child(sl)
+		row.add_child(vl)
+		_expr_sliders[ename] = sl
+
+
+func _on_local_voice_activity(rms: float, transmitting: bool) -> void:
+	if not is_inside_tree():
+		return
+	var pct := clampf(rms * 5.0, 0.0, 1.0) * 100.0
+	if _mic_meter_bar != null:
+		_mic_meter_bar.value = pct
+	if _expr_panel != null and _expr_panel.visible and world_ctrl != null and world_ctrl.voice_engine != null:
+		var ve := world_ctrl.voice_engine
+		_dbg_mic_state_lbl.text = "推送中" if transmitting else ("静音" if ve.muted else ("监听中" if ve.mic_active else "未开麦"))
+		_dbg_rms_lbl.text = "%.4f" % ve.last_raw_rms
+		_dbg_hangover_lbl.text = str(ve.get_vad_hangover_remaining())
 
 
 func _process(_delta: float) -> void:
-	if visible and _esc_panel.visible and world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
-		var vp := world_ctrl.local_player.avatar_ctrl.get_vrma_player()
+	if not visible or not is_inside_tree() or world_ctrl == null or world_ctrl.local_player == null:
+		return
+	var ctrl := world_ctrl.local_player.avatar_ctrl
+	if ctrl == null:
+		return
+
+	if _esc_active:
+		var vp := ctrl.get_vrma_player()
+		_vrma_controls_box.visible = vp.has_clip()
 		if vp.has_clip():
-			_vrma_play_btn.text = "Pause" if vp.is_playing() else "Play"
+			_vrma_play_btn.text = "暂停动画" if vp.is_playing() else "继续动画"
 			if not _scrubbing_vrma:
 				_vrma_scrub_slider.max_value = vp.get_duration()
 				_vrma_scrub_slider.value = vp.get_time()
-			_vrma_status_lbl.text = "%s (%.1f / %.1fs)" % [vp.clip_name, vp.get_time(), vp.get_duration()]
+			_vrma_time_lbl.text = "%.1f/%.1fs" % [vp.get_time(), vp.get_duration()]
+
+	if _expr_panel.visible:
+		var lip := ctrl.get_lip_debug_state()
+		_dbg_lip_target_lbl.text = "%.2f / " % float(lip["target_lip"])
+		_dbg_lip_curr_lbl.text = "%.2f" % float(lip["current_lip"])
+		_dbg_lip_bar.value = clampf(float(lip["current_lip"]), 0.0, 1.0) * 100.0
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -706,7 +1034,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if k.keycode == KEY_TAB and not _chat_input.has_focus():
 			if k.pressed and not k.echo:
 				_tab_panel.visible = true
-				_refresh_players_and_members()
+				_refresh_players_and_seats()
 				get_viewport().set_input_as_handled()
 			elif not k.pressed:
 				_tab_panel.visible = false
@@ -721,9 +1049,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				_emit_blocking()
 				get_viewport().set_input_as_handled()
 			else:
-				_toggle_esc_menu(not _esc_panel.visible)
+				_set_esc_menu(not _esc_active)
 				get_viewport().set_input_as_handled()
-		elif k.keycode == KEY_T and not _chat_input.has_focus() and not _esc_panel.visible:
+		elif k.keycode == KEY_T and not _chat_input.has_focus() and not _esc_active:
 			if world_ctrl != null and world_ctrl.local_player != null:
 				world_ctrl.local_player.release_mouse()
 			_chat_input.grab_focus()
@@ -731,8 +1059,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 
 
-func _toggle_esc_menu(open_menu: bool) -> void:
-	_esc_panel.visible = open_menu
+func _set_esc_menu(open_menu: bool) -> void:
+	_esc_active = open_menu
+	_esc_top_center.visible = open_menu
+	_esc_right_scroll.visible = open_menu
+	_esc_bottom_right.visible = open_menu
+	_hint_panel.visible = not open_menu
 	if open_menu:
 		if world_ctrl != null and world_ctrl.local_player != null:
 			world_ctrl.local_player.release_mouse()
@@ -741,38 +1073,31 @@ func _toggle_esc_menu(open_menu: bool) -> void:
 
 
 func _refresh_all() -> void:
-	_refresh_top_label()
-	_refresh_players_and_members()
+	if not is_inside_tree():
+		return
+	_refresh_top_stats()
+	_refresh_players_and_seats()
+	_refresh_seating_ui()
+	_refresh_world_ui()
 	var state := get_node_or_null("/root/AppState")
 	if state != null:
 		_on_rooms_updated(state.rooms)
-		_on_profiles_updated(state.profile_store)
-		_layout_opt.select(1 if int(state.room_layout_type) == 1 else 0)
-		_radius_slider.value = float(state.room_round_radius)
-		_radius_lbl.text = "Radius: %.2fm" % float(state.room_round_radius)
+		_esc_room_lbl.text = "#%d %s" % [int(state.room_id), str(state.room_name)]
 	await _refresh_rooms()
 
 
-func _refresh_top_label() -> void:
-	if _top_label == null or not is_inside_tree():
+func _refresh_top_stats() -> void:
+	if not is_inside_tree() or _coords_lbl == null:
 		return
 	var state := get_node_or_null("/root/AppState")
 	if state == null:
 		return
-	var rn := str(state.room_name)
-	var room_label: String = rn if not rn.is_empty() else "Room #%d" % int(state.room_id)
-	var rtt_str: String = "%dms" % int(state.rtt_ms) if int(state.rtt_ms) >= 0 else "--"
-	var cam_str: String = "1P" if str(state.camera_mode) == "first" else "3P"
-	var mic_str: String = "Mic:Off"
-	if world_ctrl != null and world_ctrl.voice_engine != null and world_ctrl.voice_engine.mic_active:
-		mic_str = "Mic:Muted" if world_ctrl.voice_engine.muted else ("PTT" if world_ctrl.voice_engine.mode == "ptt" else "VAD")
-	_top_label.text = "%s | %d Online | RTT:%s | %s | %s | (%.1f, %.1f, %.1f)" % [
-		room_label, maxi(1, state.players.size()), rtt_str, cam_str, mic_str,
-		_local_coords.x, _local_coords.y, _local_coords.z
-	]
+	_coords_lbl.text = "Pos: %.2f, %.2f, %.2f" % [_local_coords.x, _local_coords.y, _local_coords.z]
+	_online_lbl.text = "在线 %d" % maxi(1, state.players.size())
+	_rtt_lbl.text = "| %d ms" % int(state.rtt_ms) if int(state.rtt_ms) >= 0 else "| -- ms"
 
 
-func _refresh_players_and_members() -> void:
+func _refresh_players_and_seats() -> void:
 	if not is_inside_tree():
 		return
 	var state := get_node_or_null("/root/AppState")
@@ -781,46 +1106,127 @@ func _refresh_players_and_members() -> void:
 	_tab_players_list.clear()
 	_members_list.clear()
 	_members_pids.clear()
+
+	var p_count: int = int(state.players.size())
+	_tab_sub_lbl.text = "%d / %d 人" % [p_count, int(state.room_max_players)]
+	_members_count_lbl.text = "%d 人" % p_count
+
 	for pid_var in state.players.keys():
 		var pid := int(pid_var)
 		var p: Dictionary = state.players[pid_var]
-		var role := "Admin" if bool(p.get("isAdmin", false)) else "Member"
+		var role := "管理员" if bool(p.get("isAdmin", false)) else "成员"
 		var ctype := int(p.get("clientType", 2))
 		var t_lbl := "XR" if ctype == 1 else ("Bot" if ctype == 3 else "Desktop")
 		var seat := int(p.get("seatIndex", 0))
-		var me := " (You)" if pid == int(state.local_player_id) else ""
-		var line := "%s%s | #%d | Seat:%d | %s | %s" % [str(p.get("name", "Player")), me, pid, seat, t_lbl, role]
+		var me := " (我)" if pid == int(state.local_player_id) else ""
+		var line := "%s%s | #%d | 座位:%d | %s | %s" % [str(p.get("name", "Player")), me, pid, seat, t_lbl, role]
 		_tab_players_list.add_item(line)
 		_members_list.add_item(line)
 		_members_pids.append(pid)
-	_refresh_top_label()
+
+	_toggle_admin_btn.disabled = not bool(state.local_is_admin)
+	_refresh_top_stats()
+	_refresh_seating_ui()
+
+
+func _refresh_seating_ui() -> void:
+	if not is_inside_tree():
+		return
+	var state := get_node_or_null("/root/AppState")
+	if state == null:
+		return
+	var layout_t := int(state.room_layout_type)
+	var is_admin := bool(state.local_is_admin)
+	_layout_round_btn.button_pressed = (layout_t == 0)
+	_layout_side_btn.button_pressed = (layout_t == 1)
+	_layout_round_btn.disabled = not is_admin
+	_layout_side_btn.disabled = not is_admin
+	_radius_slider.editable = is_admin
+	_radius_reset_btn.disabled = not is_admin
+	_radius_slider.set_value_no_signal(float(state.room_round_radius))
+	_radius_val_lbl.text = "%.2fm" % float(state.room_round_radius)
+
+	var occ: Dictionary = {}
+	var local_seat := int(state.local_seat_index)
+	for pid_var in state.players.keys():
+		var pid := int(pid_var)
+		if pid == int(state.local_player_id):
+			continue
+		var s := int((state.players[pid_var] as Dictionary).get("seatIndex", 0))
+		if s > 0:
+			occ[s] = str((state.players[pid_var] as Dictionary).get("name", "#%d" % pid))
+
+	for i in range(_seat_buttons.size()):
+		var b := _seat_buttons[i]
+		b.remove_theme_stylebox_override("normal")
+		if i == 0:
+			b.text = "自由 (0)"
+			if local_seat == 0:
+				UiTheme.style_primary_button(b)
+		elif i == local_seat:
+			b.text = "#%d (我)" % i
+			UiTheme.style_primary_button(b)
+		elif occ.has(i):
+			b.text = "#%d 占用" % i
+			b.disabled = true
+		else:
+			b.text = "#%d" % i
+			b.disabled = false
+
+
+func _refresh_world_ui() -> void:
+	if not is_inside_tree():
+		return
+	var state := get_node_or_null("/root/AppState")
+	if state == null:
+		return
+	var wt := int(state.room_world_type)
+	var is_admin := bool(state.local_is_admin)
+	_world_default_btn.button_pressed = (wt == 0)
+	_world_xr_btn.button_pressed = (wt == 1)
+	_world_usd_btn.button_pressed = (wt == 2)
+	_world_default_btn.disabled = not is_admin
+	_world_xr_btn.disabled = not is_admin
+	_world_usd_btn.disabled = not is_admin
+	if wt == 1:
+		var owner := str(state.room_world_owner_name)
+		_world_status_lbl.text = "XR 实景扫描" + ("（接管者: %s）" % owner if not owner.is_empty() else "")
+	elif wt == 2:
+		_world_status_lbl.text = "USD 场景（预留）"
+	else:
+		_world_status_lbl.text = "默认虚拟场景"
 
 
 func _on_rooms_updated(rooms_arr: Array) -> void:
+	if not is_inside_tree():
+		return
 	_rooms_cache = rooms_arr.duplicate(true)
-	_rooms_list.clear()
-	for r_var in _rooms_cache:
-		if typeof(r_var) != TYPE_DICTIONARY:
+	_room_select.clear()
+	var state := get_node_or_null("/root/AppState")
+	var cur_rid := int(state.room_id) if state != null else 0
+	var sel_idx := 0
+	for i in range(_rooms_cache.size()):
+		if typeof(_rooms_cache[i]) != TYPE_DICTIONARY:
 			continue
-		var r: Dictionary = r_var
-		var lay := SeatingMath.get_room_layout_label(int(r.get("layoutType", 0)))
-		var wtype := str(r.get("worldType", "default")).to_upper()
-		_rooms_list.add_item("#%d %s — %d online | %s | %s" % [
-			int(r.get("roomId", 0)), str(r.get("name", "")), int(r.get("playerCount", 0)), lay, wtype
-		])
+		var r: Dictionary = _rooms_cache[i]
+		var rid := int(r.get("roomId", 0))
+		_room_select.add_item("#%d %s (%d人)" % [rid, str(r.get("name", "")), int(r.get("playerCount", 0))], rid)
+		if rid == cur_rid:
+			sel_idx = _room_select.item_count - 1
+	if _room_select.item_count > 0:
+		_room_select.select(sel_idx)
 
 
-func _on_profiles_updated(store: Dictionary) -> void:
-	var m_val: Variant = store.get("models", [])
-	_hud_models_cache = m_val if typeof(m_val) == TYPE_ARRAY else []
-	_hud_models_list.clear()
-	var sel_id := str(store.get("selectedModelId", ""))
-	for m_var in _hud_models_cache:
-		if typeof(m_var) != TYPE_DICTIONARY:
-			continue
-		var m: Dictionary = m_var
-		var mark := "★ " if str(m.get("id", "")) == sel_id else ""
-		_hud_models_list.add_item("%s%s (%s)" % [mark, str(m.get("alias", m.get("fileName", ""))), str(m.get("fileName", ""))])
+func _refresh_mic_devices() -> void:
+	if _mic_device_opt == null or world_ctrl == null or world_ctrl.voice_engine == null:
+		return
+	_mic_device_opt.clear()
+	var devs := world_ctrl.voice_engine.get_input_devices()
+	if devs.is_empty():
+		_mic_device_opt.add_item("系统默认麦克风")
+		return
+	for d in devs:
+		_mic_device_opt.add_item(str(d))
 
 
 # --- Actions ---
@@ -835,8 +1241,7 @@ func _on_chat_submitted(text: String) -> void:
 
 
 func _on_disconnect_pressed() -> void:
-	_esc_panel.visible = false
-	_emit_blocking()
+	_set_esc_menu(false)
 	var client := get_node_or_null("/root/BridgeClient")
 	if client != null:
 		await client.disconnect_from_server()
@@ -848,23 +1253,23 @@ func _refresh_rooms() -> void:
 		await client.fetch_rooms()
 
 
-func _on_switch_room_pressed() -> void:
-	var sel := _rooms_list.get_selected_items()
+func _on_room_selected(idx: int) -> void:
 	var client := get_node_or_null("/root/BridgeClient")
-	if client == null or sel.is_empty():
+	var state := get_node_or_null("/root/AppState")
+	if client == null or idx < 0:
 		return
-	var rid := int(_rooms_cache[sel[0]].get("roomId", 0))
-	await client.switch_room(rid)
+	var rid := _room_select.get_item_id(idx)
+	if state != null and rid != int(state.room_id):
+		await client.switch_room(rid)
 
 
-func _on_create_room_pressed() -> void:
+func _on_create_room_confirmed() -> void:
 	var client := get_node_or_null("/root/BridgeClient")
-	var rname := _new_room_edit.text.strip_edges()
-	if client == null or rname.is_empty():
-		return
-	_new_room_edit.text = ""
-	await client.create_room(rname, _new_room_layout_opt.get_selected_id(), float(_new_room_radius_spin.value))
-	await _refresh_rooms()
+	var rname := _room_create_name.text.strip_edges()
+	if client != null and not rname.is_empty():
+		await client.create_room(rname, _room_create_layout.get_selected_id(), float(_room_create_radius.value))
+		await _refresh_rooms()
+	_emit_blocking()
 
 
 func _on_select_seat(seat_idx: int) -> void:
@@ -873,16 +1278,23 @@ func _on_select_seat(seat_idx: int) -> void:
 		await client.select_seat(seat_idx)
 
 
-func _on_apply_layout_pressed() -> void:
+func _apply_layout(layout_t: int) -> void:
 	var client := get_node_or_null("/root/BridgeClient")
 	if client != null:
-		await client.update_room_layout(_layout_opt.get_selected_id(), float(_radius_slider.value))
+		await client.update_room_layout(layout_t, _radius_slider.value)
 
 
-func _on_world_action(action: String, world_type: String) -> void:
+func _apply_radius(rad: float) -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	var state := get_node_or_null("/root/AppState")
+	if client != null and state != null:
+		await client.update_room_layout(int(state.room_layout_type), rad)
+
+
+func _send_world(action: String, wt: int) -> void:
 	var client := get_node_or_null("/root/BridgeClient")
 	if client != null:
-		await client.update_room_world(action, world_type, "")
+		await client.update_room_world(action, wt, "")
 
 
 func _on_toggle_selected_member_admin() -> void:
@@ -896,21 +1308,6 @@ func _on_toggle_selected_member_admin() -> void:
 		return
 	var p: Dictionary = state.players[pid]
 	await client.update_player_role(pid, str(p.get("uuid", "")), not bool(p.get("isAdmin", false)))
-
-
-func _on_wear_selected_library_model() -> void:
-	var sel := _hud_models_list.get_selected_items()
-	var client := get_node_or_null("/root/BridgeClient")
-	if sel.is_empty() or client == null:
-		return
-	var m: Dictionary = _hud_models_cache[sel[0]]
-	var res: Dictionary = await client.select_model(str(m.get("id", "")), true)
-	if bool(res.get("ok", false)) and world_ctrl != null:
-		var plain_hash := str(m.get("plainHash", ""))
-		if not plain_hash.is_empty():
-			var fetched: Dictionary = await client.fetch_local_plain_avatar(plain_hash)
-			if bool(fetched.get("ok", false)):
-				world_ctrl.load_local_vrm_bytes(fetched["body"], str(m.get("fileName", "avatar.vrm")))
 
 
 func _on_local_vrm_file_selected(file_path: String) -> void:
@@ -932,9 +1329,6 @@ func _on_vrma_file_selected(file_path: String) -> void:
 			var vp := world_ctrl.local_player.avatar_ctrl.get_vrma_player()
 			vp.set_loop(_vrma_loop_chk.button_pressed)
 			vp.set_speed(float(_vrma_speed_slider.value))
-			_vrma_status_lbl.text = "%s (%.1fs)" % [vp.clip_name, vp.get_duration()]
-		else:
-			_vrma_status_lbl.text = "VRMA err: " + str(res.get("error", ""))
 	_emit_blocking()
 
 
@@ -953,7 +1347,6 @@ func _on_vrma_play_pause() -> void:
 func _on_vrma_stop() -> void:
 	if world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
 		world_ctrl.local_player.avatar_ctrl.stop_vrma()
-		_vrma_status_lbl.text = "VRMA: Stopped"
 
 
 func _on_reset_expressions() -> void:
@@ -963,28 +1356,29 @@ func _on_reset_expressions() -> void:
 		world_ctrl.local_player.avatar_ctrl.clear_manual_expressions()
 
 
-func _on_toggle_mic() -> void:
+func _on_toggle_mic_active() -> void:
 	if world_ctrl == null or world_ctrl.voice_engine == null:
 		return
 	var ve := world_ctrl.voice_engine
-	if not ve.mic_active:
+	if ve.mic_active:
+		ve.stop_mic()
+		_mic_toggle_btn.text = "开启麦克风"
+		_mic_mute_btn.disabled = true
+		_mic_mute_btn.text = "静音"
+		_voice_status_lbl.text = "语音：未开启（3D 空间接收已就绪）"
+	else:
 		ve.start_mic()
 		ve.set_muted(false)
-		_mic_toggle_btn.text = "Mute Mic"
-	else:
-		ve.set_muted(not ve.muted)
-		_mic_toggle_btn.text = "Unmute Mic" if ve.muted else "Mute Mic"
-	_refresh_top_label()
+		_mic_toggle_btn.text = "关闭麦克风"
+		_mic_mute_btn.disabled = false
+		_mic_mute_btn.text = "静音"
+		_voice_status_lbl.text = "语音：已开启"
 
 
-func _on_toggle_camera() -> void:
-	if world_ctrl == null or world_ctrl.local_player == null:
+func _on_toggle_mic_mute() -> void:
+	if world_ctrl == null or world_ctrl.voice_engine == null or not world_ctrl.voice_engine.mic_active:
 		return
-	var next := "first" if world_ctrl.local_player.camera_mode == "third" else "third"
-	world_ctrl.local_player.set_camera_mode(next)
-	var state := get_node_or_null("/root/AppState")
-	var client := get_node_or_null("/root/BridgeClient")
-	if state != null:
-		state.set_camera_mode_local(next)
-	if client != null:
-		await client.save_camera_mode(next)
+	var ve := world_ctrl.voice_engine
+	ve.set_muted(not ve.muted)
+	_mic_mute_btn.text = "取消静音" if ve.muted else "静音"
+	_voice_status_lbl.text = "语音：已静音" if ve.muted else "语音：已开启"

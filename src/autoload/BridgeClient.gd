@@ -164,8 +164,12 @@ func _on_ws_text_received(text: String) -> void:
 				state.chat_received.emit(data)
 			chat_received.emit(data)
 		"player_photo":
+			if state != null:
+				state.player_photo_received.emit(data)
 			player_photo.emit(data)
 		"player_status":
+			if state != null:
+				state.player_status_received.emit(data)
 			player_status.emit(data)
 		"pong":
 			var rtt := -1
@@ -471,10 +475,14 @@ func update_room_layout(layout_type: int, round_radius: float = 0.0) -> Dictiona
 	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/rooms/layout", payload)
 
 
-func update_room_world(action: String, world_type: String, world_asset_hash: String = "") -> Dictionary:
+func update_room_world(action: String, world_type: Variant, world_asset_hash: String = "") -> Dictionary:
+	var wt: int = world_type if typeof(world_type) == TYPE_INT else 0
+	if typeof(world_type) == TYPE_STRING:
+		var s := str(world_type).strip_edges().to_lower()
+		wt = 1 if (s == "xr" or s == "1") else (2 if (s == "usd" or s == "2") else 0)
 	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/rooms/world", {
 		"action": action,
-		"worldType": world_type,
+		"worldType": wt,
 		"worldAssetHash": world_asset_hash,
 	})
 

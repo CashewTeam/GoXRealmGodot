@@ -24,6 +24,8 @@ var ptt_pressed: bool = false
 var vad_threshold: float = DEFAULT_VAD_THRESHOLD
 var mic_gain: float = 1.0
 var loopback_test: bool = false
+var last_raw_rms: float = 0.0
+var selected_input_device: String = "Default"
 
 var _vad_hangover_remaining: int = 0
 var _capture_buf: PackedFloat32Array = PackedFloat32Array()
@@ -132,6 +134,22 @@ func set_mic_gain(gain: float) -> void:
 	mic_gain = clampf(gain, 0.1, 4.0)
 
 
+func get_vad_hangover_remaining() -> int:
+	return _vad_hangover_remaining
+
+
+func get_input_devices() -> PackedStringArray:
+	if OS.has_feature("headless") or AudioServer.get_driver_name() == "Dummy":
+		return PackedStringArray(["Default"])
+	return AudioServer.get_input_device_list()
+
+
+func set_input_device(device_name: String) -> void:
+	selected_input_device = "Default" if device_name.strip_edges().is_empty() else device_name
+	if not OS.has_feature("headless") and AudioServer.get_driver_name() != "Dummy":
+		AudioServer.input_device = selected_input_device
+
+
 func set_loopback_test(enabled: bool) -> void:
 	loopback_test = enabled
 	_loopback_queue.clear()
@@ -185,6 +203,7 @@ func start_mic() -> bool:
 
 func stop_mic() -> void:
 	mic_active = false
+	last_raw_rms = 0.0
 	_vad_hangover_remaining = 0
 	_capture_buf.clear()
 	_resample_read_pos = 0.0
@@ -218,6 +237,7 @@ func push_capture_frames(frames: PackedVector2Array, input_rate: float = 48000.0
 			var frame_samples := _capture_buf.slice(0, VOICE_FRAME_SAMPLES)
 			_capture_buf = _capture_buf.slice(VOICE_FRAME_SAMPLES)
 			var rms := compute_rms(frame_samples)
+			last_raw_rms = rms
 			var should_send := false
 			if not muted:
 				if mode == "ptt":
