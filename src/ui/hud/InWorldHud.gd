@@ -46,9 +46,11 @@ var _room_select: OptionButton = null
 var _rooms_cache: Array = []
 var _layout_round_btn: Button = null
 var _layout_side_btn: Button = null
+var _seat_radius_row: HBoxContainer = null
 var _radius_slider: HSlider = null
 var _radius_val_lbl: Label = null
 var _radius_reset_btn: Button = null
+var _seat_grid: GridContainer = null
 var _seat_buttons: Array[Button] = []
 
 # World Controls
@@ -543,12 +545,12 @@ func _build_sidebar_seating(parent: VBoxContainer) -> void:
 	_layout_side_btn.pressed.connect(func() -> void: await _apply_layout(1))
 	h.add_child(_layout_side_btn)
 
-	var r_row := HBoxContainer.new()
-	r_row.add_theme_constant_override("separation", 4)
-	v.add_child(r_row)
+	_seat_radius_row = HBoxContainer.new()
+	_seat_radius_row.add_theme_constant_override("separation", 4)
+	v.add_child(_seat_radius_row)
 	var r_lbl := _mk_lbl("环形半径")
 	r_lbl.add_theme_font_size_override("font_size", 11)
-	r_row.add_child(r_lbl)
+	_seat_radius_row.add_child(r_lbl)
 	_radius_slider = HSlider.new()
 	_radius_slider.min_value = 0.6
 	_radius_slider.max_value = 5.0
@@ -561,11 +563,11 @@ func _build_sidebar_seating(parent: VBoxContainer) -> void:
 		if ch:
 			await _apply_radius(_radius_slider.value)
 	)
-	r_row.add_child(_radius_slider)
+	_seat_radius_row.add_child(_radius_slider)
 	_radius_val_lbl = Label.new()
 	_radius_val_lbl.text = "1.13m"
 	_radius_val_lbl.add_theme_font_size_override("font_size", 11)
-	r_row.add_child(_radius_val_lbl)
+	_seat_radius_row.add_child(_radius_val_lbl)
 	_radius_reset_btn = Button.new()
 	_radius_reset_btn.text = "默认"
 	_radius_reset_btn.add_theme_font_size_override("font_size", 11)
@@ -573,22 +575,12 @@ func _build_sidebar_seating(parent: VBoxContainer) -> void:
 		_radius_slider.value = 1.125
 		await _apply_radius(1.125)
 	)
-	r_row.add_child(_radius_reset_btn)
+	_seat_radius_row.add_child(_radius_reset_btn)
 
-	var grid := GridContainer.new()
-	grid.columns = 4
-	v.add_child(grid)
-	_seat_buttons.clear()
-	for s_idx in range(0, 8):
-		var b := Button.new()
-		b.text = "自由" if s_idx == 0 else "#%d" % s_idx
-		b.clip_text = true
-		b.add_theme_font_size_override("font_size", 11)
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var captured := s_idx
-		b.pressed.connect(func() -> void: await _on_select_seat(captured))
-		grid.add_child(b)
-		_seat_buttons.append(b)
+	_seat_grid = GridContainer.new()
+	_seat_grid.columns = 4
+	v.add_child(_seat_grid)
+	_rebuild_seat_buttons(7)
 
 	var rst := Button.new()
 	rst.text = "重置位置与视角 (R)"
@@ -700,6 +692,7 @@ func _build_sidebar_members(parent: VBoxContainer) -> void:
 
 	_members_list = ItemList.new()
 	_members_list.custom_minimum_size = Vector2(0, 84)
+	_members_list.add_theme_font_size_override("font_size", 11)
 	v.add_child(_members_list)
 
 	_toggle_admin_btn = Button.new()
@@ -1261,6 +1254,25 @@ func _refresh_top_stats() -> void:
 	_rtt_lbl.text = "%d ms" % int(state.rtt_ms) if int(state.rtt_ms) >= 0 else "-- ms"
 
 
+func _rebuild_seat_buttons(total_seats: int) -> void:
+	if _seat_grid == null:
+		return
+	for ch in _seat_grid.get_children():
+		_seat_grid.remove_child(ch)
+		ch.queue_free()
+	_seat_buttons.clear()
+	for seat in range(1, total_seats + 1):
+		var b := Button.new()
+		b.text = "#%d" % seat
+		b.clip_text = true
+		b.add_theme_font_size_override("font_size", 11)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var captured := seat
+		b.pressed.connect(func() -> void: await _on_select_seat(captured))
+		_seat_grid.add_child(b)
+		_seat_buttons.append(b)
+
+
 func _refresh_players_and_seats() -> void:
 	if not is_inside_tree():
 		return
@@ -1271,21 +1283,49 @@ func _refresh_players_and_seats() -> void:
 	_members_list.clear()
 	_members_pids.clear()
 
-	var p_count: int = int(state.players.size())
+	var local_pid := int(state.local_player_id)
+	var list: Array[Dictionary] = []
+	var has_local := false
+	for pid_var in state.players.keys():
+		var pid := int(pid_var)
+		var p: Dictionary = (state.players[pid_var] as Dictionary).duplicate(true)
+		p["playerId"] = pid
+		if pid == local_pid:
+			has_local = true
+		list.append(p)
+	if local_pid > 0 and not has_local:
+		list.append({
+			"playerId": local_pid,
+			"name": str(state.local_name),
+			"seatIndex": int(state.local_seat_index),
+			"isAdmin": bool(state.local_is_admin),
+			"clientType": int(state.local_client_type),
+		})
+
+	list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var sa := int(a.get("seatIndex", 0))
+		var sb := int(b.get("seatIndex", 0))
+		if sa != sb:
+			return sa < sb
+		return int(a.get("playerId", 0)) < int(b.get("playerId", 0))
+	)
+
+	var p_count: int = list.size()
 	_tab_sub_lbl.text = "%d / %d 人" % [p_count, int(state.room_max_players)]
 	_members_count_lbl.text = "%d 人" % p_count
 
-	for pid_var in state.players.keys():
-		var pid := int(pid_var)
-		var p: Dictionary = state.players[pid_var]
-		var role := "管理员" if bool(p.get("isAdmin", false)) else "成员"
+	for p in list:
+		var pid := int(p.get("playerId", 0))
+		var is_adm := bool(p.get("isAdmin", false))
+		var role := "管理员" if is_adm else "成员"
 		var ctype := int(p.get("clientType", 2))
-		var t_lbl := "XR" if ctype == 1 else ("Bot" if ctype == 3 else "Desktop")
+		var t_lbl := "XR" if ctype == 1 else ("Bot" if ctype == 3 else ("AI" if ctype == 0 else "Desktop"))
 		var seat := int(p.get("seatIndex", 0))
-		var me := " (我)" if pid == int(state.local_player_id) else ""
-		var line := "%s%s | #%d | 座位:%d | %s | %s" % [str(p.get("name", "Player")), me, pid, seat, t_lbl, role]
-		_tab_players_list.add_item(line)
-		_members_list.add_item(line)
+		var pname := str(p.get("name", "Player"))
+		var me := " (我)" if pid == local_pid else ""
+		var seat_txt := "#%d" % seat if seat > 0 else "-"
+		_tab_players_list.add_item("%s  %s%s  |  ID:%d  |  %s  |  %s" % [seat_txt, pname, me, pid, t_lbl, role])
+		_members_list.add_item("%s%s · %s · %s · %s" % [pname, me, seat_txt, t_lbl, "管理" if is_adm else "成员"])
 		_members_pids.append(pid)
 
 	_toggle_admin_btn.disabled = not bool(state.local_is_admin)
@@ -1307,6 +1347,8 @@ func _refresh_seating_ui() -> void:
 	UiTheme.style_seg_button(_layout_side_btn, layout_t == 1)
 	_layout_round_btn.disabled = not is_admin
 	_layout_side_btn.disabled = not is_admin
+	if _seat_radius_row != null:
+		_seat_radius_row.visible = (layout_t == 0)
 	_radius_slider.editable = is_admin
 	_radius_reset_btn.disabled = not is_admin
 	_radius_slider.set_value_no_signal(float(state.room_round_radius))
@@ -1322,23 +1364,27 @@ func _refresh_seating_ui() -> void:
 		if s > 0:
 			occ[s] = str((state.players[pid_var] as Dictionary).get("name", "#%d" % pid))
 
+	var total_shown := clampi(maxi(int(state.room_max_players), local_seat), 1, 28)
+	if _seat_buttons.size() != total_shown:
+		_rebuild_seat_buttons(total_shown)
+
 	for i in range(_seat_buttons.size()):
+		var seat := i + 1
 		var b := _seat_buttons[i]
-		if i == 0:
-			b.text = "自由"
+		if seat == local_seat:
+			b.text = "#%d(我)" % seat
 			b.disabled = false
-			UiTheme.style_seat_button(b, "mine" if local_seat == 0 else "empty")
-		elif i == local_seat:
-			b.text = "#%d(我)" % i
-			b.disabled = false
+			b.tooltip_text = "当前座位 #%d" % seat
 			UiTheme.style_seat_button(b, "mine")
-		elif occ.has(i):
-			b.text = "#%d占" % i
+		elif occ.has(seat):
+			b.text = "#%d占" % seat
 			b.disabled = true
+			b.tooltip_text = "座位 #%d 已被「%s」占用" % [seat, str(occ[seat])]
 			UiTheme.style_seat_button(b, "occupied")
 		else:
-			b.text = "#%d" % i
+			b.text = "#%d" % seat
 			b.disabled = false
+			b.tooltip_text = "点击移动到空座 #%d" % seat
 			UiTheme.style_seat_button(b, "empty")
 
 
@@ -1475,7 +1521,7 @@ func _on_toggle_selected_member_admin() -> void:
 	if sel.is_empty() or state == null or client == null:
 		return
 	var pid := _members_pids[sel[0]]
-	if not state.players.has(pid):
+	if pid == int(state.local_player_id) or not state.players.has(pid):
 		return
 	var p: Dictionary = state.players[pid]
 	await client.update_player_role(pid, str(p.get("uuid", "")), not bool(p.get("isAdmin", false)))

@@ -33,6 +33,7 @@ var server_addr: String = ""
 var local_player_id: int = 0
 var local_uuid: String = ""
 var local_name: String = "DesktopUser"
+var local_client_type: int = 2
 var local_is_admin: bool = false
 var local_seat_index: int = 0
 var local_spawn_transform: Dictionary = {}
@@ -161,8 +162,28 @@ func apply_welcome(welcome: Dictionary, addr: String = "") -> void:
 		rooms = rlist.duplicate(true)
 		rooms_updated.emit(rooms)
 
+	_ensure_local_player_in_map()
 	connected.emit(welcome)
 	players_changed.emit()
+
+
+func _ensure_local_player_in_map() -> void:
+	if local_player_id <= 0:
+		return
+	var entry: Dictionary = players[local_player_id].duplicate(true) if players.has(local_player_id) and typeof(players[local_player_id]) == TYPE_DICTIONARY else {}
+	entry["playerId"] = local_player_id
+	var cur_name := str(entry.get("name", ""))
+	if not local_name.is_empty():
+		entry["name"] = local_name
+	elif cur_name.is_empty():
+		entry["name"] = "Player #%d" % local_player_id
+	if not local_uuid.is_empty() or not entry.has("uuid"):
+		entry["uuid"] = local_uuid
+	entry["isAdmin"] = local_is_admin
+	entry["seatIndex"] = local_seat_index
+	if not entry.has("clientType"):
+		entry["clientType"] = local_client_type
+	players[local_player_id] = entry
 
 
 func clear_session(reason: String = "disconnected") -> void:
@@ -272,6 +293,7 @@ func on_ws_room_switched(ev: Dictionary) -> void:
 					if pid == local_player_id:
 						local_seat_index = int(p.get("seatIndex", local_seat_index))
 						local_is_admin = bool(p.get("isAdmin", local_is_admin))
+	_ensure_local_player_in_map()
 	room_switched.emit(ev)
 	players_changed.emit()
 
@@ -298,6 +320,7 @@ func _apply_seat_assignments(seats_val: Variant) -> void:
 			var parsed_tf := parse_protocol_transform(s.get("transform", null))
 			if not parsed_tf.is_empty():
 				local_spawn_transform = parsed_tf
+	_ensure_local_player_in_map()
 
 
 func on_ws_seat_updated(ev: Dictionary) -> void:
@@ -314,6 +337,7 @@ func on_ws_seat_updated(ev: Dictionary) -> void:
 		var parsed_tf := parse_protocol_transform(ev.get("transform", null))
 		if not parsed_tf.is_empty():
 			local_spawn_transform = parsed_tf
+	_ensure_local_player_in_map()
 	seat_updated.emit(ev)
 	players_changed.emit()
 
@@ -350,6 +374,7 @@ func on_ws_player_role_updated(ev: Dictionary) -> void:
 		players[pid] = p
 	if pid == local_player_id:
 		local_is_admin = admin
+	_ensure_local_player_in_map()
 	player_role_updated.emit(ev)
 	players_changed.emit()
 

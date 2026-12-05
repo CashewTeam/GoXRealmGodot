@@ -132,6 +132,21 @@ func _test_app_state_protocol_schemas() -> bool:
 		st.free()
 		return false
 
+	# 5. Solo WelcomeData where players[] is empty (real Go server omits self)
+	st.local_name = "SoloHost"
+	st.local_client_type = 2
+	st.apply_welcome({
+		"playerId": 1,
+		"uuid": "u-solo",
+		"isAdmin": true,
+		"seatIndex": 1,
+		"room": {"roomId": 0, "name": "Public Lobby", "layoutType": 0, "roundRadius": 1.125, "worldType": 0, "maxPlayers": 7},
+		"players": [],
+	}, "127.0.0.1:25545")
+	if not _assert_true(st.players.size() == 1 and st.players.has(1), "solo welcome must keep local player in AppState.players"):
+		st.free()
+		return false
+
 	st.free()
 	return true
 
@@ -254,10 +269,56 @@ func _test_ui_layout_1280x800() -> bool:
 		host.queue_free()
 		return false
 
+	# Check solo welcome (empty server players[]) populates member list, Tab list, and 1-based seats without "自由"
+	var st: Node = root.get_node_or_null("AppState")
+	var created_st := false
+	if st == null:
+		st = AppStateScript.new()
+		st.name = "AppState"
+		root.add_child(st)
+		created_st = true
+	st.local_name = "SoloUser"
+	st.apply_welcome({
+		"playerId": 1,
+		"uuid": "u-solo",
+		"isAdmin": true,
+		"seatIndex": 1,
+		"room": {
+			"roomId": 0,
+			"name": "Public Lobby",
+			"layoutType": 0,
+			"roundRadius": 1.125,
+			"worldType": 0,
+			"maxPlayers": 7,
+		},
+		"players": [],
+	}, "127.0.0.1:25545")
+	hud._refresh_players_and_seats()
+	if not _assert_true(hud._members_list.item_count == 1 and hud._tab_players_list.item_count == 1, "solo member/tab list should show 1 player (local)"):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+	if not _assert_true(hud._seat_buttons.size() == 7, "seat grid count=%d expected 7" % hud._seat_buttons.size()):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+	for b in hud._seat_buttons:
+		if not _assert_true("自由" not in b.text, "seat button should not contain '自由', got: " + b.text):
+			if created_st: st.queue_free()
+			host.queue_free()
+			return false
+	if not _assert_true(hud._seat_radius_row.visible, "radius row should be visible for layoutType=0"):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+	st.on_ws_room_layout_updated({"roomId": 0, "layoutType": 1, "roundRadius": 1.125})
+	hud._refresh_seating_ui()
+	if not _assert_true(not hud._seat_radius_row.visible, "radius row should be hidden for layoutType=1"):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+
 	# Check ESC open + expr debug open with populated room & seats
-	var st := AppStateScript.new()
-	st.name = "AppState"
-	root.add_child(st)
 	st.apply_welcome({
 		"playerId": 1,
 		"uuid": "u1",
@@ -272,7 +333,6 @@ func _test_ui_layout_1280x800() -> bool:
 			"maxPlayers": 7,
 		},
 		"players": [
-			{"playerId": 1, "name": "LocalPlayer", "isAdmin": true, "seatIndex": 1, "clientType": 2},
 			{"playerId": 2, "name": "RemotePlayer", "isAdmin": false, "seatIndex": 2, "clientType": 1},
 		],
 	}, "127.0.0.1:25545")
@@ -294,31 +354,34 @@ func _test_ui_layout_1280x800() -> bool:
 		[r_rs, "esc_right_scroll"], [r_br, "esc_bottom_right"], [r_ex, "expr_panel"]
 	]:
 		if not _assert_inside_viewport(pair[0], vp_rect, pair[1]):
-			st.queue_free()
+			if created_st: st.queue_free()
 			host.queue_free()
 			return false
 	if not _assert_true(r_rs.end.x <= 1280.0 and r_rs.position.x > 900.0 and r_rs.size.y > 500.0, "right sidebar geometry unexpected: %s" % str(r_rs)):
-		st.queue_free()
+		if created_st: st.queue_free()
 		host.queue_free()
 		return false
 	var r_vbox: Control = hud._esc_right_scroll.get_child(0) as Control
 	var rv_min_x: float = r_vbox.get_combined_minimum_size().x
 	if not _assert_true(rv_min_x <= 300.0, "right sidebar internal r_vbox min_x=%f exceeds 300px" % rv_min_x):
-		st.queue_free()
+		if created_st: st.queue_free()
 		host.queue_free()
 		return false
 	if not _assert_true(absf(r_br.get_center().x - 640.0) <= 20.0 and r_br.position.y > 700.0 and r_br.end.y <= 800.0, "controls card not bottom-centered: %s" % str(r_br)):
-		st.queue_free()
+		if created_st: st.queue_free()
 		host.queue_free()
 		return false
 	if not _assert_no_overlap(
 		[r_tl, r_chat, r_tc, r_rs, r_br, r_ex],
 		["tl_box", "chat_box", "esc_top_center", "esc_right_scroll", "esc_bottom_right", "expr_panel"]
 	):
-		st.queue_free()
+		if created_st: st.queue_free()
 		host.queue_free()
 		return false
 
-	st.queue_free()
+	if created_st:
+		st.queue_free()
+	else:
+		st.clear_session("")
 	host.queue_free()
 	return true

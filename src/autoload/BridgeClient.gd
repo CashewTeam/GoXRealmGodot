@@ -418,6 +418,9 @@ func connect_to_server(
 		if typeof(welcome) == TYPE_DICTIONARY:
 			player_id = int(welcome.get("playerId", 0))
 			if _app_state() != null:
+				_app_state().local_name = player_name
+				_app_state().local_uuid = uuid
+				_app_state().local_client_type = client_type
 				_app_state().apply_welcome(welcome, server_addr)
 	return resp
 
