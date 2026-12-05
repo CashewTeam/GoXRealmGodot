@@ -514,9 +514,9 @@ func _import_post(gstate, root):
 		mesh.set_blend_shape_mode(Mesh.BLEND_SHAPE_MODE_NORMALIZED)
 		for surf_idx in range(mesh.get_surface_count()):
 			var surfmat = mesh.get_surface_material(surf_idx)
-			if spatial_to_shader_mat.has(surfmat):
+			if surfmat != null and spatial_to_shader_mat.has(surfmat):
 				mesh.set_surface_material(surf_idx, spatial_to_shader_mat[surfmat])
-			else:
+			elif surfmat != null:
 				push_error("Mesh " + str(i) + " material " + str(surf_idx) + " name " + str(surfmat.resource_name) + " has no replacement material.")
 
 	# FIXME: due to head duplication, do we now have some meshes which are not in gltf state?

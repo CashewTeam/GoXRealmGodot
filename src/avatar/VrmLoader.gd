@@ -76,11 +76,11 @@ class LoadedVrmAvatar:
 static func _make_vrm_extensions() -> Array[GLTFDocumentExtension]:
 	return [
 		VrmExtensionScript.new(),
+		VrmcHdrEmissiveScript.new(),
+		VrmcMtoonScript.new(),
 		VrmcVrmScript.new(),
 		VrmcNodeConstraintScript.new(),
 		VrmcSpringBoneScript.new(),
-		VrmcHdrEmissiveScript.new(),
-		VrmcMtoonScript.new(),
 	]
 
 
@@ -94,9 +94,10 @@ static func load_vrm_from_bytes(
 
 	var gltf := GLTFDocument.new()
 	var exts := _make_vrm_extensions()
-	GLTFDocument.register_gltf_document_extension(exts[0], true)
-	for i in range(1, exts.size()):
-		GLTFDocument.register_gltf_document_extension(exts[i], false)
+	# register_gltf_document_extension(..., true) prepends to index 0, so register in reverse order
+	# to ensure VRM extensions execute in exts[0..5] order before ConvertImporterMesh.
+	for i in range(exts.size() - 1, -1, -1):
+		GLTFDocument.register_gltf_document_extension(exts[i], true)
 
 	var state := GLTFState.new()
 	if is_local_player:

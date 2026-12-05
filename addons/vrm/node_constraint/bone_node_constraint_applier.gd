@@ -21,8 +21,10 @@ var skel: Skeleton3D
 var internal_modifier_node: Node3D
 
 func _ready() -> void:
+	if constraints.is_empty():
+		return
 	if skeleton != NodePath():
-		skel = get_node(skeleton)
+		skel = get_node_or_null(skeleton) as Skeleton3D
 
 	for constraint in constraints:
 		constraint.set_node_references_from_paths(self)
@@ -31,7 +33,7 @@ func _ready() -> void:
 		if skel == null:
 			skel = constraint.source_node as Skeleton3D
 
-	if skel == null:
+	if not is_instance_valid(skel):
 		return  # Not supported.
 
 	if skeleton == NodePath():
@@ -48,7 +50,7 @@ func _ready() -> void:
 		internal_modifier_node.connect(&"modification_processed", self.do_process)
 
 func _process(_delta: float):
-	#if not ClassDB.class_exists(&"SkeletonModifier3D"):
+	if not ClassDB.class_exists(&"SkeletonModifier3D"):
 		do_process()
 
 func do_process() -> void:

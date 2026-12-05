@@ -36,13 +36,16 @@ func _import_post(gltf_state: GLTFState, root: Node) -> Error:
 	var nodes: Array = gltf_state.nodes
 	var json_nodes: Array = gltf_state.json["nodes"]
 	for i in range(len(nodes)):
-		var err: Error = my_import_node(gltf_state, nodes[i], json_nodes[i], gltf_state.get_scene_node(i))
+		if not nodes[i].get_additional_data(&"BoneNodeConstraint"):
+			continue
+		var scene_node: Node = gltf_state.get_scene_node(i)
+		var err: Error = my_import_node(gltf_state, nodes[i], json_nodes[i], scene_node if is_instance_valid(scene_node) else null)
 		if err != OK:
 			return err
 	return OK
 
 
-func my_import_node(gltf_state: GLTFState, gltf_node: GLTFNode, json: Dictionary, node: Node) -> Error:
+func my_import_node(gltf_state: GLTFState, gltf_node: GLTFNode, _json: Dictionary, node: Node) -> Error:
 	var constraint: bone_node_constraint = gltf_node.get_additional_data(&"BoneNodeConstraint")
 	if not constraint:
 		return OK
@@ -50,8 +53,10 @@ func my_import_node(gltf_state: GLTFState, gltf_node: GLTFNode, json: Dictionary
 	var gltf_skeletons: Array[GLTFSkeleton] = gltf_state.skeletons
 	constraint.resource_name = str(gltf_node.resource_name) + " from " + str(gltf_nodes[constraint.source_node_index].resource_name)
 	# Set up the source node.
-	constraint.source_node = gltf_state.get_scene_node(constraint.source_node_index)
-	constraint.source_rest_transform = constraint.source_node.transform
+	var raw_source_node: Node = gltf_state.get_scene_node(constraint.source_node_index)
+	if is_instance_valid(raw_source_node) and raw_source_node is Node3D:
+		constraint.source_node = raw_source_node as Node3D
+		constraint.source_rest_transform = (raw_source_node as Node3D).transform
 	if gltf_nodes[constraint.source_node_index].skeleton != -1:
 		var godot_skel: Skeleton3D = gltf_skeletons[gltf_nodes[constraint.source_node_index].skeleton].get_godot_skeleton()
 		var source_bone_name: String = gltf_nodes[constraint.source_node_index].resource_name
@@ -59,22 +64,34 @@ func my_import_node(gltf_state: GLTFState, gltf_node: GLTFNode, json: Dictionary
 		constraint.source_node = godot_skel
 		# Edge case: Even though we have been given the Skeleton by Godot, and
 		# this is almost certainly a bone, it could be the Skeleton node itself.
-		var source_bone_index = godot_skel.find_bone(constraint.target_bone_name)
+		var source_bone_index: int = godot_skel.find_bone(constraint.source_bone_name)
 		if source_bone_index != -1:
 			constraint.source_rest_transform = godot_skel.get_bone_rest(source_bone_index)
+			if godot_skel.has_meta("vrm_pose_diffs"):
+				var pose_diffs: Array = godot_skel.get_meta("vrm_pose_diffs")
+				if source_bone_index < pose_diffs.size():
+					constraint.source_pose_diff = pose_diffs[source_bone_index]
 	# Set up the target node. NOTE: It seems similar to the source node code,
 	# however there are a ton of subtle differences, so it should be duplicated.
-	constraint.target_node = node
-	constraint.target_rest_transform = node.transform
+	if is_instance_valid(node) and node is Node3D:
+		constraint.target_node = node as Node3D
+		constraint.target_rest_transform = (node as Node3D).transform
 	if gltf_node.skeleton != -1:
 		var godot_skel: Skeleton3D = gltf_skeletons[gltf_node.skeleton].get_godot_skeleton()
 		constraint.target_bone_name = gltf_node.resource_name
 		constraint.target_node = godot_skel
 		# Edge case: Even though we have been given the Skeleton by Godot, and
 		# this is almost certainly a bone, it could be the Skeleton node itself.
-		var target_bone_index = godot_skel.find_bone(constraint.target_bone_name)
+		var target_bone_index: int = godot_skel.find_bone(constraint.target_bone_name)
 		if target_bone_index != -1:
 			constraint.target_rest_transform = godot_skel.get_bone_rest(target_bone_index)
+			if godot_skel.has_meta("vrm_pose_diffs"):
+				var pose_diffs: Array = godot_skel.get_meta("vrm_pose_diffs")
+				if target_bone_index < pose_diffs.size():
+					constraint.target_pose_diff = pose_diffs[target_bone_index]
+	if not is_instance_valid(constraint.source_node) or not is_instance_valid(constraint.target_node):
+		return OK
+	constraint.same_skeleton = constraint.target_bone != -1 and constraint.source_bone != -1 and constraint.target_node == constraint.source_node
 	# Set node paths relative to the applier and save to the applier.
 	var applier: bone_node_constraint_applier = gltf_state.get_additional_data(&"BoneNodeConstraintApplier")
 	applier.constraints.append(constraint)

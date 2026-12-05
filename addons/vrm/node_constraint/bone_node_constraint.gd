@@ -36,6 +36,7 @@ enum AimRollAxis {
 			source_bone = source_skel.find_bone(source_bone_name)
 
 @export var source_rest_transform: Transform3D
+@export var source_pose_diff: Basis = Basis.IDENTITY
 
 @export_group("Target")
 @export var target_node_path: NodePath
@@ -48,6 +49,7 @@ enum AimRollAxis {
 
 @export var target_rest_rotation: Quaternion
 @export var target_rest_origin: Vector3
+@export var target_pose_diff: Basis = Basis.IDENTITY
 
 # Compatibility options (for loading old scenes)
 var source_bone_index: int = -1
@@ -79,6 +81,10 @@ func set_node_references_from_paths(applier: Node) -> void:
 			source_bone_name = source_skel.get_bone_name(source_bone_index)
 		if source_bone_name != &"":
 			source_bone = source_skel.find_bone(source_bone_name)
+		if source_bone != -1 and source_pose_diff.is_equal_approx(Basis.IDENTITY) and source_skel.has_meta("vrm_pose_diffs"):
+			var pose_diffs: Array = source_skel.get_meta("vrm_pose_diffs")
+			if source_bone < pose_diffs.size():
+				source_pose_diff = pose_diffs[source_bone]
 	var target_skel := target_node as Skeleton3D
 	target_bone = -1
 	if target_skel != null:
@@ -86,6 +92,10 @@ func set_node_references_from_paths(applier: Node) -> void:
 			target_bone_name = target_skel.get_bone_name(target_bone_index)
 		if target_bone_name != &"":
 			target_bone = target_skel.find_bone(target_bone_name)
+		if target_bone != -1 and target_pose_diff.is_equal_approx(Basis.IDENTITY) and target_skel.has_meta("vrm_pose_diffs"):
+			var pose_diffs: Array = target_skel.get_meta("vrm_pose_diffs")
+			if target_bone < pose_diffs.size():
+				target_pose_diff = pose_diffs[target_bone]
 
 	same_skeleton = target_bone != -1 and source_bone != -1 and target_node == source_node
 
@@ -104,26 +114,80 @@ func evaluate() -> void:
 		evaluate_rotation()
 
 
+func _get_aim_roll_axis_vector() -> Vector3:
+	match aim_or_roll_axis:
+		AimRollAxis.POSITIVE_X:
+			return Vector3.RIGHT
+		AimRollAxis.POSITIVE_Y:
+			return Vector3.UP
+		AimRollAxis.POSITIVE_Z:
+			return Vector3.BACK
+		AimRollAxis.NEGATIVE_X:
+			return Vector3.LEFT
+		AimRollAxis.NEGATIVE_Y:
+			return Vector3.DOWN
+		AimRollAxis.NEGATIVE_Z:
+			return Vector3.FORWARD
+	return Vector3.ZERO
+
+
+static func _shortest_arc(from_dir: Vector3, to_dir: Vector3) -> Quaternion:
+	var f := from_dir.normalized()
+	var t := to_dir.normalized()
+	var dot := clampf(f.dot(t), -1.0, 1.0)
+	if dot < -0.9999:
+		var ortho := Vector3.RIGHT if absf(f.x) < 0.9 else Vector3.UP
+		var perp := f.cross(ortho).normalized()
+		return Quaternion(perp, PI)
+	if dot > 0.999999:
+		return Quaternion.IDENTITY
+	return Quaternion(f, t).normalized()
+
+
 func evaluate_aim() -> void:
 	if source_node == null or target_node == null:
 		return
-	var source_global_transform: Transform3D = _get_source_global_transform() # * source_node.get_bone_pose(source_bone).affine_inverse() * Transform3D(source_node.get_bone_rest(source_bone).basis, Vector3())
-	var target_global_transform: Transform3D = _get_target_global_transform() * target_node.get_bone_pose(target_bone).affine_inverse() # * Transform3D(target_node.get_bone_rest(target_bone).basis, Vector3())
-	var target_rest_transform: Transform3D = target_node.get_bone_rest(target_bone) # .basis.get_rotation_quaternion()
-	# var relative_source_transform: Transform3D = target_rest_transform.affine_inverse() * target_global_transform.affine_inverse() * source_global_transform * source_rest_transform
-	var relative_source_transform: Transform3D = target_global_transform.affine_inverse() * source_global_transform * source_rest_transform
-	var rest_dir: Vector3 = _aim_get_rest_direction(target_rest_transform.basis) # Basis(target_rest_rotation))
-	#if source_bone_name == 'LeftHand':
-	#	print(relative_source_transform.origin.normalized()) # print(source_node.get_bone_pose(source_bone).origin)
-	#  - target_rest_rotation * target_rest_transform.origin
-	var aim_dir: Vector3 = (relative_source_transform.origin - target_rest_origin).normalized() # target_global_transform.origin.direction_to(source_global_transform.origin)
-	#if rest_dir.is_zero_approx() or aim_dir.is_zero_approx():
-	#	return
-	var arc := Quaternion(rest_dir, aim_dir).normalized()
-	#if source_bone_name == 'LeftHand':
-	#	print(str(rest_dir)+","+str(aim_dir))#print(arc.get_euler())
-	#_set_weighted_global_target_rotation(arc)
-	target_node.set_bone_pose_rotation(target_bone, target_rest_transform.basis.get_rotation_quaternion() * arc) # * arc) #  * arc)
+	var axis_orig := _get_aim_roll_axis_vector()
+	if axis_orig.is_zero_approx():
+		push_error("BoneNodeConstraint: Aim axis not set! Must be a valid value.")
+		return
+	var aim_axis_local := (target_pose_diff * axis_orig).normalized()
+	if aim_axis_local.length_squared() < 1e-8:
+		return
+
+	var w := clampf(weight, 0.0, 1.0)
+	if target_bone != -1:
+		var skel := target_node as Skeleton3D
+		if skel == null or target_bone < 0 or target_bone >= skel.get_bone_count():
+			return
+		var target_rest := skel.get_bone_rest(target_bone)
+		var parent_idx := skel.get_bone_parent(target_bone)
+		var parent_global := skel.get_bone_global_pose(parent_idx) if parent_idx >= 0 else Transform3D.IDENTITY
+		if not same_skeleton and skel.is_inside_tree():
+			parent_global = skel.global_transform * parent_global
+		var src_in_parent := (parent_global.affine_inverse() * _get_source_global_transform()).origin
+		var dst_in_parent := skel.get_bone_pose_position(target_bone)
+		var rest_dir := target_rest.basis.orthonormalized() * aim_axis_local
+		var aim_vec := src_in_parent - dst_in_parent
+		if aim_vec.length_squared() < 1e-10 or rest_dir.length_squared() < 1e-10:
+			return
+		var arc := _shortest_arc(rest_dir, aim_vec)
+		var weighted_arc := Quaternion.IDENTITY.slerp(arc, w).normalized()
+		skel.set_bone_pose_rotation(target_bone, (weighted_arc * target_rest.basis.get_rotation_quaternion()).normalized())
+		return
+
+	var parent_node := target_node.get_parent() as Node3D
+	var parent_global := parent_node.global_transform if parent_node != null else Transform3D.IDENTITY
+	var src_in_parent := (parent_global.affine_inverse() * _get_source_global_transform()).origin
+	var dst_in_parent := target_node.position
+	var rest_rot := target_rest_rotation.normalized()
+	var rest_dir := Basis(rest_rot) * aim_axis_local
+	var aim_vec := src_in_parent - dst_in_parent
+	if aim_vec.length_squared() < 1e-10 or rest_dir.length_squared() < 1e-10:
+		return
+	var arc := _shortest_arc(rest_dir, aim_vec)
+	var weighted_arc := Quaternion.IDENTITY.slerp(arc, w).normalized()
+	target_node.quaternion = (weighted_arc * rest_rot).normalized()
 
 
 func evaluate_roll() -> void:
@@ -132,28 +196,43 @@ func evaluate_roll() -> void:
 	if aim_or_roll_axis < AimRollAxis.POSITIVE_X or aim_or_roll_axis > AimRollAxis.POSITIVE_Z:
 		push_error("BoneNodeConstraint: Roll axis not set! Must be positive X, Y, or Z.")
 		return
-	# Gather axis-angle information from the source rotation.
-	var source_transform: Transform3D = _get_posed_source_transform()
-	var source_quat: Quaternion = source_transform.basis.get_rotation_quaternion()
-	var source_axis: Vector3 = source_quat.get_axis()
-	var source_angle: float = source_quat.get_angle()
-	# Calculate what we need to apply to the target.
-	var axis_index: int = aim_or_roll_axis - 1  # Vector3.Axis
-	var axis_value: float = source_axis[axis_index]
-	var rotation_quat := Quaternion.IDENTITY
-	if not is_zero_approx(axis_value):
-		var target_axis := Vector3.ZERO
-		target_axis[axis_index] = 1.0
-		rotation_quat = Quaternion(target_axis, source_angle * axis_value)
-	_set_weighted_posed_target_rotation(rotation_quat)
+	var axis_orig := _get_aim_roll_axis_vector()
+	var q_src_godot := _get_posed_source_transform().basis.get_rotation_quaternion().normalized()
+	var src_diff_q := source_pose_diff.orthonormalized().get_rotation_quaternion().normalized()
+	var q_src_orig := (src_diff_q.inverse() * q_src_godot * src_diff_q).normalized()
+	var proj := Vector3(q_src_orig.x, q_src_orig.y, q_src_orig.z).project(axis_orig)
+	var twist := Quaternion(proj.x, proj.y, proj.z, q_src_orig.w)
+	twist = twist.normalized() if twist.length_squared() > 1e-10 else Quaternion.IDENTITY
+	if twist.w < 0.0:
+		twist = -twist
+	var q_w := Quaternion.IDENTITY.slerp(twist, clampf(weight, 0.0, 1.0)).normalized()
+	var dst_diff_q := target_pose_diff.orthonormalized().get_rotation_quaternion().normalized()
+	var q_dst_godot := (dst_diff_q * q_w * dst_diff_q.inverse()).normalized()
+	if target_bone == -1:
+		target_node.quaternion = (target_rest_rotation * q_dst_godot).normalized()
+		return
+	var skel := target_node as Skeleton3D
+	if skel != null and target_bone >= 0 and target_bone < skel.get_bone_count():
+		skel.set_bone_pose_rotation(target_bone, (target_rest_rotation * q_dst_godot).normalized())
 
 
 func evaluate_rotation() -> void:
 	if source_node == null or target_node == null:
 		return
-	var source_transform: Transform3D = _get_posed_source_transform()
-	var source_quat: Quaternion = source_transform.basis.get_rotation_quaternion()
-	_set_weighted_posed_target_rotation(source_quat)
+	var q_src_godot := _get_posed_source_transform().basis.get_rotation_quaternion().normalized()
+	var src_diff_q := source_pose_diff.orthonormalized().get_rotation_quaternion().normalized()
+	var q_src_orig := (src_diff_q.inverse() * q_src_godot * src_diff_q).normalized()
+	if q_src_orig.w < 0.0:
+		q_src_orig = -q_src_orig
+	var q_w := Quaternion.IDENTITY.slerp(q_src_orig, clampf(weight, 0.0, 1.0)).normalized()
+	var dst_diff_q := target_pose_diff.orthonormalized().get_rotation_quaternion().normalized()
+	var q_dst_godot := (dst_diff_q * q_w * dst_diff_q.inverse()).normalized()
+	if target_bone == -1:
+		target_node.quaternion = (target_rest_rotation * q_dst_godot).normalized()
+		return
+	var skel := target_node as Skeleton3D
+	if skel != null and target_bone >= 0 and target_bone < skel.get_bone_count():
+		skel.set_bone_pose_rotation(target_bone, (target_rest_rotation * q_dst_godot).normalized())
 
 
 static func from_dictionary(dict: Dictionary):  # -> BoneNodeConstraint:
@@ -175,7 +254,7 @@ static func from_dictionary(dict: Dictionary):  # -> BoneNodeConstraint:
 		push_error("BoneNodeConstraint: Unknown constraint type: " + constraint_type_string)
 	# Set up weight and source node index.
 	var constraint_parameters: Dictionary = constraint_dict[constraint_type_string]
-	ret.weight = constraint_dict.get("weight", 1.0)
+	ret.weight = float(constraint_parameters.get("weight", constraint_dict.get("weight", 1.0)))
 	ret.source_node_index = constraint_parameters["source"]
 	assert(ret.source_node_index >= 0)
 	# Set up the aim or roll axis.
@@ -221,7 +300,7 @@ func _get_source_global_transform() -> Transform3D:
 		return source_node.global_transform
 	var skeleton: Skeleton3D = source_node as Skeleton3D
 	var ret := skeleton.get_bone_global_pose(source_bone)
-	if not same_skeleton:
+	if not same_skeleton and skeleton.is_inside_tree():
 		return skeleton.global_transform * ret
 	return ret
 
@@ -231,7 +310,7 @@ func _get_target_global_transform() -> Transform3D:
 		return target_node.global_transform
 	var skeleton: Skeleton3D = target_node as Skeleton3D
 	var ret := skeleton.get_bone_global_pose(target_bone)
-	if not same_skeleton:
+	if not same_skeleton and skeleton.is_inside_tree():
 		return skeleton.global_transform * ret
 	return ret
 

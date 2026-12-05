@@ -426,7 +426,9 @@ func _create_animation_player(animplayer: AnimationPlayer, vrm_extension: Dictio
 	for i in range(meshes.size()):
 		var gltfmesh: GLTFMesh = meshes[i]
 		for j in range(gltfmesh.mesh.get_surface_count()):
-			material_idx_to_mesh_and_surface_idx[material_to_idx[gltfmesh.mesh.get_surface_material(j)]] = [i, j]
+			var smat: Material = gltfmesh.mesh.get_surface_material(j)
+			if smat != null and material_to_idx.has(smat):
+				material_idx_to_mesh_and_surface_idx[material_to_idx[smat]] = [i, j]
 
 	var scene_mesh_nodes: Array[Node] = []
 	if animplayer.get_parent() != null:

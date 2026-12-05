@@ -173,12 +173,43 @@ static func skeleton_rename(gstate: GLTFState, p_base_scene: Node, p_skeleton: S
 
 	var gnodes = gstate.nodes
 	var root_bone_name = "Root"
+	var added_root_at_zero := false
 	if p_skeleton.find_bone(root_bone_name) == -1:
+		var bone_storage: Array = []
+		for i in range(skellen):
+			bone_storage.append([
+				p_skeleton.get_bone_name(i),
+				p_skeleton.get_bone_parent(i),
+				p_skeleton.get_bone_rest(i),
+				p_skeleton.get_bone_pose_position(i),
+				p_skeleton.get_bone_pose_rotation(i),
+				p_skeleton.get_bone_pose_scale(i),
+			])
+		p_skeleton.clear_bones()
 		p_skeleton.add_bone(root_bone_name)
-		var new_root_bone_id = p_skeleton.find_bone(root_bone_name)
-		for root_bone_id in p_skeleton.get_parentless_bones():
-			if root_bone_id != new_root_bone_id:
-				p_skeleton.set_bone_parent(root_bone_id, new_root_bone_id)
+		p_skeleton.set_bone_parent(0, -1)
+		p_skeleton.set_bone_rest(0, Transform3D.IDENTITY)
+		p_skeleton.set_bone_pose_position(0, Vector3.ZERO)
+		p_skeleton.set_bone_pose_rotation(0, Quaternion.IDENTITY)
+		p_skeleton.set_bone_pose_scale(0, Vector3.ONE)
+		for i in range(skellen):
+			var bone_data: Array = bone_storage[i]
+			p_skeleton.add_bone(str(bone_data[0]))
+		for i in range(skellen):
+			var bone_data: Array = bone_storage[i]
+			var new_idx: int = i + 1
+			var old_parent: int = int(bone_data[1])
+			p_skeleton.set_bone_parent(new_idx, old_parent + 1 if old_parent >= 0 else 0)
+			p_skeleton.set_bone_rest(new_idx, bone_data[2] as Transform3D)
+			p_skeleton.set_bone_pose_position(new_idx, bone_data[3] as Vector3)
+			p_skeleton.set_bone_pose_rotation(new_idx, bone_data[4] as Quaternion)
+			p_skeleton.set_bone_pose_scale(new_idx, bone_data[5] as Vector3)
+		for child in p_skeleton.get_children():
+			if child is BoneAttachment3D:
+				var att := child as BoneAttachment3D
+				if att.bone_idx >= 0:
+					att.bone_idx += 1
+		added_root_at_zero = true
 	else:
 		push_warning("VRM0: Root bone already found despite rename")
 	for gnode in gnodes:
@@ -187,20 +218,36 @@ static func skeleton_rename(gstate: GLTFState, p_base_scene: Node, p_skeleton: S
 			gnode.resource_name = bn
 
 	var nodes: Array[Node] = p_base_scene.find_children("*", "ImporterMeshInstance3D")
+	nodes.append_array(p_base_scene.find_children("*", "MeshInstance3D"))
+	var handled_skins: Dictionary = {}
 	while not nodes.is_empty():
-		var mi: ImporterMeshInstance3D = nodes.pop_back() as ImporterMeshInstance3D
-		var skin: Skin = mi.skin
+		var this_node: Node = nodes.pop_back()
+		var skin: Skin = null
+		var skel_path: NodePath = NodePath()
+		if this_node is ImporterMeshInstance3D:
+			var imi := this_node as ImporterMeshInstance3D
+			skin = imi.skin
+			skel_path = imi.skeleton_path
+		elif this_node is MeshInstance3D:
+			var mi3d := this_node as MeshInstance3D
+			skin = mi3d.skin
+			skel_path = mi3d.skeleton
 		if skin:
-			var node = mi.get_node(mi.skeleton_path)
+			if handled_skins.has(skin):
+				continue
+			var node: Node = this_node.get_node_or_null(skel_path)
 			if node and node is Skeleton3D and node == p_skeleton:
+				handled_skins[skin] = true
 				skellen = skin.get_bind_count()
 				for i in range(skellen):
 					# Bone name from skin (un-remapped bone name)
 					var bind_bone_name: StringName = skin.get_bind_name(i)
 					if bind_bone_name.is_empty():
-						#bind_bone_name = node.get_bone_name(skin.get_bind_bone(i))
-						if skin.get_bind_bone(i) != -1:
-							break  # Not using named binds: no need to rename skin.
+						var bind_bone_idx: int = skin.get_bind_bone(i)
+						if added_root_at_zero and bind_bone_idx >= 0:
+							skin.set_bind_bone(i, bind_bone_idx + 1)
+						if bind_bone_idx != -1:
+							continue
 					var bone_name_from_skel: StringName = p_bone_map.find_profile_bone_name(bind_bone_name)
 					if not bone_name_from_skel.is_empty():
 						skin.set_bind_name(i, bone_name_from_skel)
@@ -286,13 +333,22 @@ static func apply_mesh_rotation(p_base_scene: Node, src_skeleton: Skeleton3D, ol
 	# Fix skin.
 	var scale_xform: Transform3D = Transform3D(Basis.from_scale(global_transform_scale_local), Vector3.ZERO)
 	var nodes: Array[Node] = p_base_scene.find_children("*", "ImporterMeshInstance3D")
+	nodes.append_array(p_base_scene.find_children("*", "MeshInstance3D"))
 	var mutated_skins: Dictionary
 	while not nodes.is_empty():
-		var this_node = nodes.pop_back()
+		var this_node: Node = nodes.pop_back()
+		var skin: Skin = null
+		var skel_path: NodePath = NodePath()
 		if this_node is ImporterMeshInstance3D:
-			var mi = this_node
-			var skin: Skin = mi.skin
-			var node = mi.get_node_or_null(mi.skeleton_path)
+			var imi := this_node as ImporterMeshInstance3D
+			skin = imi.skin
+			skel_path = imi.skeleton_path
+		elif this_node is MeshInstance3D:
+			var mi3d := this_node as MeshInstance3D
+			skin = mi3d.skin
+			skel_path = mi3d.skeleton
+		if skin != null:
+			var node: Node = this_node.get_node_or_null(skel_path)
 			if skin and node and node is Skeleton3D and node == src_skeleton:
 				if mutated_skins.has(skin):
 					continue
@@ -333,6 +389,7 @@ static func apply_mesh_rotation(p_base_scene: Node, src_skeleton: Skeleton3D, ol
 		src_skeleton.set_bone_pose_position(i, fixed_rest.origin)
 		src_skeleton.set_bone_pose_rotation(i, fixed_rest.basis.get_rotation_quaternion())
 		src_skeleton.set_bone_pose_scale(i, fixed_rest.basis.get_scale())
+	src_skeleton.force_update_all_bone_transforms()
 
 
 static func perform_retarget(gstate: GLTFState, root_node: Node, skeleton: Skeleton3D, bone_map: BoneMap) -> Array[Basis]:
@@ -472,7 +529,7 @@ static func perform_head_hiding(gstate: GLTFState, mesh_annotations_by_node: Dic
 	for node_idx in range(len(nodes)):
 		var gltf_node: GLTFNode = nodes[node_idx]
 		var node_node: Node = gstate.get_scene_node(node_idx)
-		if node_node is ImporterMeshInstance3D:
+		if is_instance_valid(node_node) and node_node is ImporterMeshInstance3D:
 			var node := node_node as ImporterMeshInstance3D
 			var flag: String = mesh_annotations_by_node.get(node_idx, "auto")
 
@@ -487,8 +544,8 @@ static func perform_head_hiding(gstate: GLTFState, mesh_annotations_by_node: Dic
 							flag = "thirdPersonOnly"
 				else:
 					var blend_shape_names: Dictionary = _extract_blendshape_names(gstate.json)
-					if node_idx in blend_shape_names.keys():
-						head_hidden_mesh = _generate_hide_bone_mesh(mesh, node.skin, head_relative_bones, blend_shape_names[node_idx])
+					if gltf_node.mesh in blend_shape_names.keys():
+						head_hidden_mesh = _generate_hide_bone_mesh(mesh, node.skin, head_relative_bones, blend_shape_names[gltf_node.mesh])
 					else:
 						head_hidden_mesh = _generate_hide_bone_mesh(mesh, node.skin, head_relative_bones, [])
 					if head_hidden_mesh == null:

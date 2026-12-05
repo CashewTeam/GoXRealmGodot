@@ -63,6 +63,8 @@ func _mount_stickman() -> void:
 	is_custom_vrm = false
 	avatar_label = "默认占位体"
 	add_child(loaded_vrm.root)
+	if loaded_vrm.skeleton != null:
+		loaded_vrm.skeleton.reset_bone_poses()
 	head_height = loaded_vrm.head_height
 	rest_eye_height = loaded_vrm.rest_eye_height
 	_rest_hips_pos = Vector3(0.0, 0.92, 0.0)
@@ -89,9 +91,15 @@ func set_vrm_bytes(bytes: PackedByteArray, source_name: String = "avatar.vrm") -
 	is_custom_vrm = true
 	avatar_label = source_name
 	for mesh in loaded_vrm.mesh_instances:
-		if is_instance_valid(mesh) and mesh.layers == VrmLoader.LAYER_THIRD_PERSON:
+		if not is_instance_valid(mesh):
+			continue
+		if mesh.layers == VrmLoader.LAYER_THIRD_PERSON:
 			mesh.set_meta("third_person_only", true)
+		elif mesh.layers == VrmLoader.LAYER_FIRST_PERSON:
+			mesh.set_meta("first_person_only", true)
 	add_child(loaded_vrm.root)
+	if loaded_vrm.skeleton != null:
+		loaded_vrm.skeleton.reset_bone_poses()
 
 	head_height = loaded_vrm.head_height
 	rest_eye_height = loaded_vrm.rest_eye_height
@@ -127,8 +135,16 @@ func set_camera_visibility(is_first_person: bool, hide_body_in_first_person: boo
 		if not is_instance_valid(mesh):
 			continue
 		var head_only: bool = bool(mesh.get_meta("third_person_only", false))
-		if is_local_player and (head_only or (is_first_person and hide_body_in_first_person)):
-			mesh.layers = VrmLoader.LAYER_THIRD_PERSON
+		var first_person_only: bool = bool(mesh.get_meta("first_person_only", false))
+		if is_local_player:
+			if head_only:
+				mesh.layers = VrmLoader.LAYER_THIRD_PERSON
+			elif first_person_only:
+				mesh.layers = VrmLoader.LAYER_THIRD_PERSON if (is_first_person and hide_body_in_first_person) else VrmLoader.LAYER_FIRST_PERSON
+			elif is_first_person and hide_body_in_first_person:
+				mesh.layers = VrmLoader.LAYER_THIRD_PERSON
+			else:
+				mesh.layers = VrmLoader.LAYER_WORLD
 		else:
 			mesh.layers = VrmLoader.LAYER_WORLD
 
