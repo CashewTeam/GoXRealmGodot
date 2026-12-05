@@ -4,6 +4,7 @@ const WorldController = preload("res://src/world/WorldController.gd")
 const UiTheme = preload("res://src/ui/UiTheme.gd")
 const LobbyViewScript = preload("res://src/ui/lobby/LobbyView.gd")
 const InWorldHudScript = preload("res://src/ui/hud/InWorldHud.gd")
+const VideoSettings = preload("res://src/ui/VideoSettings.gd")
 
 @onready var world_ctrl: WorldController = $WorldController
 
@@ -12,10 +13,14 @@ var _lobby_view: Control = null
 var _in_world_hud: Control = null
 var _last_screen_id: int = -1
 var _last_ui_scale: float = 1.0
+var _video_settings: Dictionary = VideoSettings.default_settings()
+var _saved_windowed_rect: Rect2i = Rect2i()
 
 
 func _ready() -> void:
+	_video_settings = VideoSettings.load_settings()
 	_configure_desktop_window(true)
+	_apply_video_settings(_video_settings, false)
 	if DisplayServer.get_name() != "headless":
 		var win := get_window()
 		if win != null and not win.size_changed.is_connected(_on_window_changed):
@@ -52,11 +57,28 @@ func _configure_desktop_window(is_initial: bool) -> void:
 
 
 func _on_window_changed() -> void:
-	if DisplayServer.get_name() == "headless":
-		return
-	var screen_id := DisplayServer.window_get_current_screen()
-	if screen_id != _last_screen_id:
+	if DisplayServer.get_name() != "headless":
+		var screen_id := DisplayServer.window_get_current_screen()
+		if screen_id != _last_screen_id:
+			_configure_desktop_window(false)
+	VideoSettings.apply_rendering_to_viewport(get_viewport(), _video_settings)
+
+
+func _apply_video_settings(settings: Dictionary, persist: bool = true) -> void:
+	_video_settings = VideoSettings.normalize_settings(settings)
+	if persist:
+		VideoSettings.save_settings(_video_settings)
+	_saved_windowed_rect = VideoSettings.apply_window_mode(get_window(), _video_settings, _saved_windowed_rect)
+	if str(_video_settings["window_mode"]) == "windowed":
 		_configure_desktop_window(false)
+	VideoSettings.apply_rendering_to_viewport(get_viewport(), _video_settings)
+	call_deferred("_reapply_rendering_settings")
+
+
+func _reapply_rendering_settings() -> void:
+	VideoSettings.apply_rendering_to_viewport(get_viewport(), _video_settings)
+	if _in_world_hud != null and _in_world_hud.has_method("set_video_settings"):
+		_in_world_hud.set_video_settings(_video_settings)
 
 
 func _exit_tree() -> void:
@@ -93,6 +115,10 @@ func _build_ui() -> void:
 	_in_world_hud = InWorldHudScript.new()
 	_in_world_hud.visible = false
 	_in_world_hud.bind_world(world_ctrl)
+	_in_world_hud.set_video_settings(_video_settings)
+	_in_world_hud.video_settings_changed.connect(func(s: Dictionary) -> void:
+		_apply_video_settings(s, true)
+	)
 	_in_world_hud.input_blocking_changed.connect(_sync_input_suppression)
 	_in_world_hud.open_models_library_requested.connect(func() -> void:
 		if _lobby_view != null:

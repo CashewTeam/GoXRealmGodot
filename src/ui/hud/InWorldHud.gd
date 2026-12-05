@@ -3,9 +3,12 @@ extends Control
 const WorldController = preload("res://src/world/WorldController.gd")
 const SeatingMath = preload("res://src/world/SeatingMath.gd")
 const UiTheme = preload("res://src/ui/UiTheme.gd")
+const VideoSettings = preload("res://src/ui/VideoSettings.gd")
+const VideoSettingsPanelScript = preload("res://src/ui/hud/VideoSettingsPanel.gd")
 
 signal input_blocking_changed(blocked: bool)
 signal open_models_library_requested()
+signal video_settings_changed(settings: Dictionary)
 
 var world_ctrl: WorldController = null
 
@@ -34,6 +37,9 @@ var _esc_room_lbl: Label = null
 var _esc_right_scroll: ScrollContainer = null
 var _esc_bottom_right: PanelContainer = null
 var _cam_mode_lbl: Label = null
+var _video_settings_btn: Button = null
+var _video_settings_panel: VideoSettingsPanelScript = null
+var _video_settings: Dictionary = VideoSettings.default_settings()
 
 # Room Create Modal
 var _room_create_dlg: AcceptDialog = null
@@ -180,6 +186,9 @@ func _apply_responsive_layout() -> void:
 			_hint_panel.offset_left = x0
 			_hint_panel.offset_right = x0 + hint_w
 
+	if _video_settings_panel != null and _video_settings_panel.visible:
+		_video_settings_panel.refresh_resolution_readout(_get_viewport_pixel_size())
+
 
 func bind_world(wc: WorldController) -> void:
 	world_ctrl = wc
@@ -203,6 +212,8 @@ func bind_world(wc: WorldController) -> void:
 func reset_for_session() -> void:
 	if _chat_log != null:
 		_chat_log.clear()
+	if _video_settings_panel != null and _video_settings_panel.visible:
+		_video_settings_panel.close_panel()
 	_set_esc_menu(false)
 	_expr_panel.visible = false
 	_tab_panel.visible = false
@@ -222,7 +233,8 @@ func _has_modal_open() -> bool:
 	var room_dlg_open := _room_create_dlg != null and _room_create_dlg.visible
 	var vrm_open := _vrm_fd != null and _vrm_fd.visible
 	var vrma_open := _vrma_fd != null and _vrma_fd.visible
-	return room_dlg_open or vrm_open or vrma_open
+	var video_open := _video_settings_panel != null and _video_settings_panel.visible
+	return room_dlg_open or vrm_open or vrma_open or video_open
 
 
 func is_input_blocking() -> bool:
@@ -312,7 +324,7 @@ func _build_ui() -> void:
 	h_lbl.text = "按 ESC 打开菜单 · 按 Tab 查看玩家列表 · 点击画面锁定视角 · 按 F5 切换视角"
 	_hint_panel.add_child(h_lbl)
 
-	# 3. ESC Top-Center Room Card + Return Home (stacked like desktop .hud-top-center)
+	# 3. ESC Top-Center Room Card + Return Home + Video Settings
 	_esc_top_center = VBoxContainer.new()
 	_esc_top_center.anchor_left = 0.5
 	_esc_top_center.anchor_right = 0.5
@@ -321,7 +333,7 @@ func _build_ui() -> void:
 	_esc_top_center.offset_left = -140
 	_esc_top_center.offset_right = 140
 	_esc_top_center.offset_top = 14
-	_esc_top_center.offset_bottom = 88
+	_esc_top_center.offset_bottom = 130
 	_esc_top_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_esc_top_center.add_theme_constant_override("separation", 6)
 	_esc_top_center.visible = false
@@ -343,6 +355,23 @@ func _build_ui() -> void:
 	UiTheme.style_hud_danger_button(disc_btn)
 	disc_btn.pressed.connect(_on_disconnect_pressed)
 	_esc_top_center.add_child(disc_btn)
+
+	_video_settings_btn = Button.new()
+	_video_settings_btn.text = "视频设置"
+	_video_settings_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var vs_norm := UiTheme.make_flat_box(UiTheme.COL_HUD, UiTheme.COL_BORDER_STRONG, 8, 12, 6, 1)
+	var vs_hov := UiTheme.make_flat_box(UiTheme.COL_CONTROL_HOVER, UiTheme.COL_ACCENT, 8, 12, 6, 1)
+	var empty_focus := StyleBoxEmpty.new()
+	_video_settings_btn.add_theme_stylebox_override("normal", vs_norm)
+	_video_settings_btn.add_theme_stylebox_override("hover", vs_hov)
+	_video_settings_btn.add_theme_stylebox_override("pressed", vs_hov)
+	_video_settings_btn.add_theme_stylebox_override("hover_pressed", vs_hov)
+	_video_settings_btn.add_theme_stylebox_override("focus", empty_focus)
+	_video_settings_btn.add_theme_color_override("font_color", UiTheme.COL_TEXT)
+	_video_settings_btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	_video_settings_btn.add_theme_color_override("font_pressed_color", Color.WHITE)
+	_video_settings_btn.pressed.connect(_on_video_settings_pressed)
+	_esc_top_center.add_child(_video_settings_btn)
 
 	# 4. Crosshair
 	_crosshair = ColorRect.new()
@@ -544,6 +573,11 @@ func _build_ui() -> void:
 	_vrma_fd.file_selected.connect(_on_vrma_file_selected)
 	_vrma_fd.canceled.connect(_emit_blocking)
 	add_child(_vrma_fd)
+
+	_video_settings_panel = VideoSettingsPanelScript.new()
+	_video_settings_panel.settings_changed.connect(_on_video_settings_changed)
+	_video_settings_panel.closed.connect(_emit_blocking)
+	add_child(_video_settings_panel)
 
 
 func _build_sidebar_rooms(parent: VBoxContainer) -> void:
@@ -1239,6 +1273,13 @@ func _is_text_input_focused() -> bool:
 func _input(event: InputEvent) -> void:
 	if not visible or not is_inside_tree():
 		return
+	if event is InputEventKey:
+		var k_esc := event as InputEventKey
+		if k_esc.pressed and not k_esc.echo and k_esc.keycode == KEY_ESCAPE:
+			if _video_settings_panel != null and _video_settings_panel.visible:
+				_video_settings_panel.close_panel()
+				get_viewport().set_input_as_handled()
+				return
 	if _has_modal_open():
 		return
 	if event is InputEventKey:
@@ -1283,6 +1324,8 @@ func _set_esc_menu(open_menu: bool) -> void:
 			world_ctrl.local_player.release_mouse()
 		_refresh_all()
 	else:
+		if _video_settings_panel != null and _video_settings_panel.visible:
+			_video_settings_panel.close_panel()
 		var vp := get_viewport()
 		if vp != null:
 			var f := vp.gui_get_focus_owner()
@@ -1524,6 +1567,47 @@ func _on_disconnect_pressed() -> void:
 	var client := get_node_or_null("/root/BridgeClient")
 	if client != null:
 		await client.disconnect_from_server()
+
+
+func set_video_settings(settings: Dictionary) -> void:
+	var norm := VideoSettings.normalize_settings(settings)
+	if norm == _video_settings:
+		if _video_settings_panel != null and _video_settings_panel.visible:
+			_video_settings_panel.refresh_resolution_readout(_get_viewport_pixel_size())
+		return
+	_video_settings = norm
+	if _video_settings_panel != null and _video_settings_panel.visible:
+		_video_settings_panel.open_panel(_video_settings, _get_screen_pixel_size(), _get_viewport_pixel_size())
+
+
+func _get_screen_pixel_size() -> Vector2i:
+	if DisplayServer.get_name() == "headless":
+		var vp_s := _get_viewport_pixel_size()
+		return vp_s if vp_s.x > 0 and vp_s.y > 0 else Vector2i(1920, 1080)
+	var screen_id := DisplayServer.window_get_current_screen()
+	var s := DisplayServer.screen_get_size(screen_id)
+	return s if s.x > 0 and s.y > 0 else Vector2i(1920, 1080)
+
+
+func _get_viewport_pixel_size() -> Vector2i:
+	var vp := get_viewport()
+	if vp != null and vp.size.x > 0 and vp.size.y > 0:
+		return vp.size
+	return Vector2i(1280, 800)
+
+
+func _on_video_settings_pressed() -> void:
+	if _video_settings_panel == null:
+		return
+	_video_settings_panel.open_panel(_video_settings, _get_screen_pixel_size(), _get_viewport_pixel_size())
+	_emit_blocking()
+
+
+func _on_video_settings_changed(settings: Dictionary) -> void:
+	_video_settings = VideoSettings.normalize_settings(settings)
+	video_settings_changed.emit(_video_settings.duplicate(true))
+	if _video_settings_panel != null and _video_settings_panel.visible:
+		_video_settings_panel.call_deferred("refresh_resolution_readout", _get_viewport_pixel_size())
 
 
 func _refresh_rooms() -> void:
