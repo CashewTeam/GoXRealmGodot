@@ -22,7 +22,7 @@ signal status_message(text: String)
 signal local_avatar_changed(plain_hash: String)
 signal camera_mode_changed(mode: String)
 
-var is_connected: bool = false
+var session_connected: bool = false
 var server_addr: String = ""
 var local_player_id: int = 0
 var local_uuid: String = ""
@@ -69,7 +69,7 @@ func apply_embedded_status(status: Variant) -> void:
 
 
 func apply_welcome(welcome: Dictionary, addr: String = "") -> void:
-	is_connected = true
+	session_connected = true
 	if not addr.is_empty():
 		server_addr = addr
 	local_player_id = int(welcome.get("playerId", 0))
@@ -107,8 +107,8 @@ func apply_welcome(welcome: Dictionary, addr: String = "") -> void:
 
 
 func clear_session(reason: String = "disconnected") -> void:
-	var was_connected := is_connected
-	is_connected = false
+	var was_connected := session_connected
+	session_connected = false
 	local_player_id = 0
 	local_is_admin = false
 	local_seat_index = 0

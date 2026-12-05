@@ -47,11 +47,13 @@ class LoadedVrmAvatar:
 	var rest_global_rots: Array[Quaternion] = []
 	var rest_local_rots: Array[Quaternion] = []
 	var expressions: Dictionary = {} # expr_name -> Array[Dictionary]
+	var current_weights: Dictionary = {} # expr_name -> float
 	var mesh_instances: Array[MeshInstance3D] = []
 
 	func set_expression(expr_name: String, weight: float) -> void:
 		var binds: Array = expressions.get(expr_name, [])
 		var clamped := clampf(weight, 0.0, 1.0)
+		current_weights[expr_name] = clamped
 		for b in binds:
 			var mesh: MeshInstance3D = b.get("mesh", null)
 			if mesh == null or not is_instance_valid(mesh):
@@ -64,6 +66,7 @@ class LoadedVrmAvatar:
 	func clear_all_expressions() -> void:
 		for expr_name in expressions.keys():
 			set_expression(expr_name, 0.0)
+		current_weights.clear()
 
 	func reset_spring_bones() -> void:
 		if secondary_node != null and is_instance_valid(secondary_node) and secondary_node.has_method("_ready"):

@@ -4,6 +4,8 @@ extends Node3D
 const StickmanAvatar = preload("res://src/avatar/StickmanAvatar.gd")
 const VrmLoader = preload("res://src/avatar/VrmLoader.gd")
 const OscVmcCodec = preload("res://src/avatar/OscVmcCodec.gd")
+const CharacterAnimator = preload("res://src/avatar/CharacterAnimator.gd")
+const VrmaPlayer = preload("res://src/avatar/VrmaPlayer.gd")
 
 signal avatar_changed()
 
@@ -14,6 +16,9 @@ var auto_blink_enabled: bool = true
 
 var stickman: StickmanAvatar = null
 var loaded_vrm: VrmLoader.LoadedVrmAvatar = null
+var character_animator: CharacterAnimator = CharacterAnimator.new()
+var vrma_player: VrmaPlayer = VrmaPlayer.new()
+var manual_expressions: Dictionary = {} # expr_name -> float
 
 var _blink_timer: float = 2.6
 var _target_lip_level: float = 0.0
@@ -67,9 +72,9 @@ func set_vrm_bytes(bytes: PackedByteArray, source_name: String = "avatar.vrm") -
 	else:
 		_rest_hips_pos = Vector3(0.0, 0.9, 0.0)
 
-	# Initialize neutral relaxed arm pose for local VRM so T-pose drops cleanly
+	character_animator.reset("idle")
 	if is_local_player:
-		_init_relaxed_pose()
+		character_animator.update(loaded_vrm, _rest_hips_pos, 0.016, {"move_speed": 0.0, "is_grounded": true, "posture": "stand"})
 
 	avatar_changed.emit()
 	return res
@@ -124,124 +129,58 @@ func update_local(dt: float, locomotion: Dictionary) -> void:
 		return
 
 	_idle_time += dt
-	_step_local_procedural_pose(dt, locomotion)
+	if vrma_player.active_pose and vrma_player.has_clip():
+		vrma_player.update(loaded_vrm, _rest_hips_pos, dt)
+	else:
+		character_animator.update(loaded_vrm, _rest_hips_pos, dt, locomotion)
+
 	_apply_auto_blink(dt)
 	_apply_lip_sync(dt)
+	for expr_name in manual_expressions.keys():
+		loaded_vrm.set_expression(str(expr_name), float(manual_expressions[expr_name]))
 
 
-func _init_relaxed_pose() -> void:
-	_set_norm_bone_target("leftUpperArm", Quaternion.from_euler(Vector3(0.0, 0.0, 1.15)), 1.0)
-	_set_norm_bone_target("rightUpperArm", Quaternion.from_euler(Vector3(0.0, 0.0, -1.15)), 1.0)
-
-
-func _set_norm_bone_target(bone_name: String, q_norm: Quaternion, blend: float) -> void:
-	if loaded_vrm == null or loaded_vrm.skeleton == null:
-		return
-	if not loaded_vrm.bone_indices.has(bone_name):
-		return
-	var idx: int = int(loaded_vrm.bone_indices[bone_name])
-	var prev: Quaternion = _current_norm_bones.get(bone_name, Quaternion.IDENTITY)
-	var next_q: Quaternion = prev.slerp(q_norm.normalized(), blend).normalized()
-	_current_norm_bones[bone_name] = next_q
-
-	var skel := loaded_vrm.skeleton
-	var parent_idx := skel.get_bone_parent(idx)
-	var g_parent_rest: Quaternion = loaded_vrm.rest_global_rots[parent_idx] if parent_idx >= 0 else Quaternion.IDENTITY
-	var l_rest: Quaternion = loaded_vrm.rest_local_rots[idx]
-	var pose_q := OscVmcCodec.normalized_rot_to_bone_pose(g_parent_rest, l_rest, next_q)
-	skel.set_bone_pose_rotation(idx, pose_q)
-
-
-func _step_local_procedural_pose(dt: float, locomotion: Dictionary) -> void:
-	var speed: float = float(locomotion.get("move_speed", 0.0))
-	var sprinting: bool = bool(locomotion.get("is_sprinting", false))
-	var grounded: bool = bool(locomotion.get("is_grounded", true))
-	var posture: String = str(locomotion.get("posture", "stand"))
-	var look_pitch: float = float(locomotion.get("look_pitch", 0.0))
-
-	var smooth := 1.0 - exp(-14.0 * dt)
-	var hips_offset := Vector3.ZERO
-	var spine_pitch := 0.0
-	var chest_pitch := 0.0
-	var leg_swing := 0.0
-	var knee_base := 0.04
-	var arm_down := 1.18
-
-	if posture == "crouch":
-		hips_offset.y = -0.36
-		spine_pitch = 0.25
-		knee_base = 0.72
-	elif posture == "prone":
-		hips_offset.y = -0.78
-		spine_pitch = 1.28
-		chest_pitch = -0.35
-
-	var l_hip_x := -0.04
-	var r_hip_x := -0.04
-	var l_knee_x := knee_base
-	var r_knee_x := knee_base
-	var l_arm_x := 0.04
-	var r_arm_x := 0.04
-	var l_elbow_y := 0.18
-	var r_elbow_y := -0.18
-
-	if not grounded:
-		l_hip_x = -0.35
-		r_hip_x = 0.15
-		l_knee_x = 0.75
-		r_knee_x = 0.25
-		arm_down = 0.75
-	elif speed > 0.1:
-		var freq := 10.0 if sprinting else 6.8
-		_walk_phase += dt * freq
-		var amp := 0.62 if sprinting else 0.42
-		if posture == "crouch":
-			amp = 0.30
-		elif posture == "prone":
-			amp = 0.18
-		leg_swing = sin(_walk_phase) * amp
-		l_hip_x += leg_swing
-		r_hip_x -= leg_swing
-		l_knee_x += maxf(0.0, -cos(_walk_phase)) * amp * 0.85
-		r_knee_x += maxf(0.0, cos(_walk_phase)) * amp * 0.85
-		l_arm_x = -leg_swing * 0.75
-		r_arm_x = leg_swing * 0.75
-		hips_offset.y += absf(cos(_walk_phase)) * 0.03
-		if sprinting:
-			spine_pitch += 0.14
+func set_manual_expression(expr_name: String, weight: float) -> void:
+	if weight <= 0.001:
+		manual_expressions.erase(expr_name)
+		if loaded_vrm != null:
+			loaded_vrm.set_expression(expr_name, 0.0)
 	else:
-		# Subtle idle breathing
-		var breath := sin(_idle_time * 1.9) * 0.025
-		chest_pitch += breath
+		manual_expressions[expr_name] = clampf(weight, 0.0, 1.0)
+		if loaded_vrm != null:
+			loaded_vrm.set_expression(expr_name, float(manual_expressions[expr_name]))
 
-	if loaded_vrm.bone_indices.has("hips"):
-		var hips_idx: int = int(loaded_vrm.bone_indices["hips"])
-		var cur_pos := loaded_vrm.skeleton.get_bone_pose_position(hips_idx)
-		var target_pos := _rest_hips_pos + hips_offset
-		loaded_vrm.skeleton.set_bone_pose_position(hips_idx, cur_pos.lerp(target_pos, smooth))
 
-	_set_norm_bone_target("hips", Quaternion.IDENTITY, smooth)
-	_set_norm_bone_target("spine", Quaternion.from_euler(Vector3(spine_pitch, 0.0, 0.0)), smooth)
-	_set_norm_bone_target("chest", Quaternion.from_euler(Vector3(chest_pitch, 0.0, 0.0)), smooth)
-	_set_norm_bone_target("neck", Quaternion.from_euler(Vector3(clampf(-look_pitch * 0.35, -0.5, 0.5), 0.0, 0.0)), smooth)
-	_set_norm_bone_target("head", Quaternion.from_euler(Vector3(clampf(-look_pitch * 0.55, -0.8, 0.8), 0.0, 0.0)), smooth)
+func clear_manual_expressions() -> void:
+	for expr_name in manual_expressions.keys():
+		if loaded_vrm != null:
+			loaded_vrm.set_expression(str(expr_name), 0.0)
+	manual_expressions.clear()
 
-	# Note: in VRM1 normalized space (+Z forward, +Y up, +X left):
-	# Rotating leftUpperArm down from T-pose (+X) toward -Y is +Z rotation (~ +1.15 rad)
-	# Rotating rightUpperArm down from T-pose (-X) toward -Y is -Z rotation (~ -1.15 rad)
-	_set_norm_bone_target("leftUpperArm", Quaternion.from_euler(Vector3(l_arm_x, 0.0, arm_down)), smooth)
-	_set_norm_bone_target("rightUpperArm", Quaternion.from_euler(Vector3(r_arm_x, 0.0, -arm_down)), smooth)
-	_set_norm_bone_target("leftLowerArm", Quaternion.from_euler(Vector3(0.0, -l_elbow_y, 0.0)), smooth)
-	_set_norm_bone_target("rightLowerArm", Quaternion.from_euler(Vector3(0.0, -r_elbow_y, 0.0)), smooth)
 
-	_set_norm_bone_target("leftUpperLeg", Quaternion.from_euler(Vector3(l_hip_x, 0.0, 0.0)), smooth)
-	_set_norm_bone_target("rightUpperLeg", Quaternion.from_euler(Vector3(r_hip_x, 0.0, 0.0)), smooth)
-	_set_norm_bone_target("leftLowerLeg", Quaternion.from_euler(Vector3(l_knee_x, 0.0, 0.0)), smooth)
-	_set_norm_bone_target("rightLowerLeg", Quaternion.from_euler(Vector3(r_knee_x, 0.0, 0.0)), smooth)
+func get_available_expressions() -> Array[String]:
+	var out: Array[String] = []
+	if loaded_vrm != null:
+		for k in loaded_vrm.expressions.keys():
+			out.append(str(k))
+	out.sort()
+	return out
+
+
+func load_vrma_bytes(bytes: PackedByteArray, anim_name: String = "anim.vrma") -> Dictionary:
+	return vrma_player.load_from_bytes(bytes, anim_name)
+
+
+func stop_vrma() -> void:
+	vrma_player.stop()
+
+
+func get_vrma_player() -> VrmaPlayer:
+	return vrma_player
 
 
 func _apply_auto_blink(dt: float) -> void:
-	if not auto_blink_enabled or loaded_vrm == null:
+	if not auto_blink_enabled or loaded_vrm == null or manual_expressions.has("blink"):
 		return
 	_blink_timer -= dt
 	var blink_val := 0.0
@@ -259,6 +198,8 @@ func _apply_lip_sync(dt: float) -> void:
 	var smooth := 1.0 - exp(-22.0 * dt)
 	_current_lip_level += (_target_lip_level - _current_lip_level) * smooth
 	_target_lip_level = maxf(0.0, _target_lip_level - dt * 4.5)
+	if manual_expressions.has("aa"):
+		return
 	if _current_lip_level > 0.01:
 		loaded_vrm.set_expression("aa", _current_lip_level)
 	elif _current_lip_level > 0.0:
@@ -299,8 +240,7 @@ func sample_vmc_bundle() -> PackedByteArray:
 
 	var blends: Dictionary = {}
 	for expr_name in loaded_vrm.expressions.keys():
-		var expr_data: Dictionary = loaded_vrm.expressions[expr_name]
-		var val: float = float(expr_data.get("weight", 0.0))
+		var val: float = float(loaded_vrm.current_weights.get(expr_name, 0.0))
 		var prev: float = float(_last_sent_blends.get(expr_name, 0.0))
 		if val > 0.005 or prev > 0.005 or expr_name == "blink":
 			blends[expr_name] = val

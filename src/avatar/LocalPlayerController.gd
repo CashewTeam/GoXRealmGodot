@@ -178,7 +178,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if not k.pressed:
 			return
 		if k.keycode == KEY_ESCAPE:
-			release_mouse()
+			if _mouse_captured:
+				release_mouse()
+				get_viewport().set_input_as_handled()
 			return
 		if user_input_suppressed:
 			return
