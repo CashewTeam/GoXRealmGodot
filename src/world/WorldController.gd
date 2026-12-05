@@ -178,6 +178,46 @@ func _create_grid_mesh(size: int, step: float, axis_color: Color, line_color: Co
 	return inst
 
 
+static func _create_ring_mesh(inner_r: float, outer_r: float, segments: int) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(segments):
+		var a0 := float(i) / float(segments) * TAU
+		var a1 := float(i + 1) / float(segments) * TAU
+		var c0 := cos(a0)
+		var s0 := sin(a0)
+		var c1 := cos(a1)
+		var s1 := sin(a1)
+		var i0 := Vector3(c0 * inner_r, 0.0, s0 * inner_r)
+		var i1 := Vector3(c1 * inner_r, 0.0, s1 * inner_r)
+		var o0 := Vector3(c0 * outer_r, 0.0, s0 * outer_r)
+		var o1 := Vector3(c1 * outer_r, 0.0, s1 * outer_r)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(i0)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(o0)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(o1)
+		if inner_r > 1e-4:
+			st.set_normal(Vector3.UP)
+			st.add_vertex(i0)
+			st.set_normal(Vector3.UP)
+			st.add_vertex(o1)
+			st.set_normal(Vector3.UP)
+			st.add_vertex(i1)
+	return st.commit()
+
+
+static func _make_floor_unshaded_mat(col: Color) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.no_depth_test = false
+	return mat
+
+
 func _build_seating_guides(
 	layout_type: int,
 	round_radius: float,
@@ -186,6 +226,7 @@ func _build_seating_guides(
 	occupied_by_others: Dictionary = {}
 ) -> void:
 	if seating_guides_group != null and is_instance_valid(seating_guides_group):
+		seating_guides_group.get_parent().remove_child(seating_guides_group)
 		seating_guides_group.queue_free()
 	seating_guides_group = Node3D.new()
 	seating_guides_group.name = "SeatingGuides"
@@ -195,74 +236,102 @@ func _build_seating_guides(
 	var radius := SeatingMath.normalize_round_radius(round_radius)
 	var total_seats := clampi(max_seats, 1, 28)
 
-	var ring_mat := StandardMaterial3D.new()
-	ring_mat.albedo_color = Color(0.29, 0.56, 0.96, 0.32)
-	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-
+	# 1. Reference ring (Round layout)
 	if norm_layout == SeatingMath.ROOM_LAYOUT_ROUND:
-		# Subtle floor ring cue at round radius
-		var im := ImmediateMesh.new()
-		im.surface_begin(Mesh.PRIMITIVE_LINE_STRIP, ring_mat)
-		for seg in range(49):
-			var ang := float(seg) / 48.0 * TAU
-			im.surface_add_vertex(Vector3(cos(ang) * radius, 0.006, sin(ang) * radius))
-		im.surface_end()
 		var ring_inst := MeshInstance3D.new()
-		ring_inst.mesh = im
+		ring_inst.name = "RoundRefRing"
+		ring_inst.mesh = _create_ring_mesh(maxf(0.05, radius - 0.018), radius + 0.018, 64)
+		ring_inst.material_override = _make_floor_unshaded_mat(Color(0.231, 0.388, 0.659, 0.48))
+		ring_inst.position = Vector3(0.0, 0.008, 0.0)
 		seating_guides_group.add_child(ring_inst)
-	else:
-		var screen_bar := MeshInstance3D.new()
-		var box := BoxMesh.new()
-		box.size = Vector3(4.2, 0.12, 0.08)
-		screen_bar.mesh = box
-		screen_bar.material_override = ring_mat
-		screen_bar.position = Vector3(0.0, 0.08, -0.45)
-		seating_guides_group.add_child(screen_bar)
 
-		var scr_lbl := Label3D.new()
-		scr_lbl.text = "SCREEN"
-		scr_lbl.font_size = 28
-		scr_lbl.pixel_size = 0.004
-		scr_lbl.modulate = Color(0.58, 0.78, 1.0, 0.8)
-		scr_lbl.position = Vector3(0.0, 0.24, -0.45)
-		seating_guides_group.add_child(scr_lbl)
+	# 2. Shared Screen ("屏占 Screen") focal marker at 12 o'clock / -Z in both layouts
+	var scr_mat := _make_floor_unshaded_mat(Color(0.361, 0.486, 0.980, 0.72))
+	var screen_bar := MeshInstance3D.new()
+	screen_bar.name = "ScreenBar"
+	var bar_box := BoxMesh.new()
+	bar_box.size = Vector3(2.8 if norm_layout == SeatingMath.ROOM_LAYOUT_SIDE_BY_SIDE else 0.9, 0.025, 0.07)
+	screen_bar.mesh = bar_box
+	screen_bar.material_override = scr_mat
+	screen_bar.position = Vector3(0.0, 0.014, -radius)
+	seating_guides_group.add_child(screen_bar)
 
+	var scr_lbl := Label3D.new()
+	scr_lbl.name = "ScreenLabel"
+	scr_lbl.text = "屏占 Screen"
+	scr_lbl.font_size = 34
+	scr_lbl.pixel_size = 0.0038
+	scr_lbl.shaded = false
+	scr_lbl.modulate = Color("#9ec5ff")
+	scr_lbl.outline_size = 6
+	scr_lbl.outline_modulate = Color(0.0, 0.0, 0.0, 0.72)
+	scr_lbl.rotation = Vector3(-PI * 0.5, 0.0, 0.0)
+	scr_lbl.position = Vector3(0.0, 0.016, -radius - 0.24)
+	seating_guides_group.add_child(scr_lbl)
+
+	# 3. Per-seat radial pads oriented with tf["rot"]
 	for seat_idx in range(1, total_seats + 1):
 		var tf := SeatingMath.compute_seat_transform(norm_layout, seat_idx, radius)
 		var pos: Vector3 = tf["pos"]
+		var rot: Quaternion = tf["rot"]
 		var is_local := (seat_idx == local_seat)
 		var occ_name := str(occupied_by_others.get(seat_idx, ""))
-		var disc_col := Color(0.18, 0.40, 0.78, 0.32)
-		if is_local:
-			disc_col = Color(0.13, 0.77, 0.45, 0.55)
-		elif not occ_name.is_empty():
-			disc_col = Color(0.25, 0.52, 0.96, 0.50)
+		var is_other := (not is_local) and (not occ_name.is_empty())
 
-		var disc_mat := StandardMaterial3D.new()
-		disc_mat.albedo_color = disc_col
-		disc_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		disc_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		var pad_col := Color("#0a84ff") if is_local else (Color("#30d158") if is_other else Color("#56647a"))
+		var lbl_col := Color("#dbeeff") if is_local else (Color("#b7f7c4") if is_other else Color("#9aa6ba"))
+		var disc_alpha := 0.55 if is_local else (0.38 if is_other else 0.22)
+		var rim_alpha := 0.95 if is_local else 0.65
 
-		var marker := MeshInstance3D.new()
-		var cyl := CylinderMesh.new()
-		cyl.top_radius = 0.28
-		cyl.bottom_radius = 0.28
-		cyl.height = 0.015
-		cyl.radial_segments = 24
-		marker.mesh = cyl
-		marker.material_override = disc_mat
-		marker.position = Vector3(pos.x, 0.008, pos.z)
-		seating_guides_group.add_child(marker)
+		var pad_group := Node3D.new()
+		pad_group.name = "SeatPad_%d" % seat_idx
+		pad_group.position = Vector3(pos.x, 0.01, pos.z)
+		pad_group.quaternion = rot
+		seating_guides_group.add_child(pad_group)
 
+		var disc_inst := MeshInstance3D.new()
+		disc_inst.mesh = _create_ring_mesh(0.0, 0.26, 24)
+		var dc := pad_col
+		dc.a = disc_alpha
+		disc_inst.material_override = _make_floor_unshaded_mat(dc)
+		pad_group.add_child(disc_inst)
+
+		var rim_inst := MeshInstance3D.new()
+		rim_inst.mesh = _create_ring_mesh(0.25, 0.285, 24)
+		var rc := pad_col
+		rc.a = rim_alpha
+		var rim_mat := _make_floor_unshaded_mat(rc)
+		rim_inst.material_override = rim_mat
+		rim_inst.position = Vector3(0.0, 0.002, 0.0)
+		pad_group.add_child(rim_inst)
+
+		# Forward facing chevron cone on local +Z edge of seat pad
+		var arrow_inst := MeshInstance3D.new()
+		arrow_inst.name = "SeatArrow"
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.0
+		cone.bottom_radius = 0.065
+		cone.height = 0.14
+		cone.radial_segments = 3
+		arrow_inst.mesh = cone
+		arrow_inst.material_override = rim_mat
+		arrow_inst.rotation = Vector3(PI * 0.5, 0.0, 0.0)
+		arrow_inst.position = Vector3(0.0, 0.015, 0.34)
+		pad_group.add_child(arrow_inst)
+
+		# Flat floor decal oriented with pad_group (faces radially outward like desktop)
 		var num_lbl := Label3D.new()
+		num_lbl.name = "SeatLabel"
 		num_lbl.text = "#%d" % seat_idx
-		num_lbl.font_size = 32
+		num_lbl.font_size = 44
 		num_lbl.pixel_size = 0.004
-		num_lbl.modulate = Color(0.95, 0.98, 1.0, 0.9) if is_local else Color(0.75, 0.85, 0.98, 0.78)
+		num_lbl.shaded = false
+		num_lbl.modulate = lbl_col
+		num_lbl.outline_size = 6
+		num_lbl.outline_modulate = Color(0.0, 0.0, 0.0, 0.72)
 		num_lbl.rotation = Vector3(-PI * 0.5, 0.0, 0.0)
-		num_lbl.position = Vector3(pos.x, 0.02, pos.z)
-		seating_guides_group.add_child(num_lbl)
+		num_lbl.position = Vector3(0.0, 0.008, 0.0)
+		pad_group.add_child(num_lbl)
 
 
 func _refresh_seating_guides_from_state() -> void:

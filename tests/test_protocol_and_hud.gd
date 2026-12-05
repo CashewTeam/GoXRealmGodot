@@ -7,6 +7,9 @@ const VrmAvatarControllerScript = preload("res://src/avatar/VrmAvatarController.
 const LobbyViewScript = preload("res://src/ui/lobby/LobbyView.gd")
 const InWorldHudScript = preload("res://src/ui/hud/InWorldHud.gd")
 const UiTheme = preload("res://src/ui/UiTheme.gd")
+const VrmLoaderScript = preload("res://src/avatar/VrmLoader.gd")
+const WorldControllerScript = preload("res://src/world/WorldController.gd")
+const SeatingMathScript = preload("res://src/world/SeatingMath.gd")
 
 
 func _fail(msg: String) -> void:
@@ -38,6 +41,10 @@ func _run_all() -> void:
 	if not _test_overhead_hud_bubbles():
 		return
 	if not _test_voice_and_lip_debug():
+		return
+	if not _test_stickman_vmc_parity():
+		return
+	if not _test_floor_seat_pad_orientation():
 		return
 	if not await _test_ui_layout_1280x800():
 		return
@@ -384,4 +391,90 @@ func _test_ui_layout_1280x800() -> bool:
 	else:
 		st.clear_session("")
 	host.queue_free()
+	return true
+
+
+func _test_stickman_vmc_parity() -> bool:
+	var local_ctrl := VrmAvatarControllerScript.new(true)
+	root.add_child(local_ctrl)
+	if not _assert_true(not local_ctrl.has_vrm(), "default stickman has_vrm() should be false"):
+		local_ctrl.queue_free()
+		return false
+	if not _assert_true(local_ctrl.loaded_vrm != null and local_ctrl.loaded_vrm.skeleton != null, "stickman loaded_vrm skeleton missing"):
+		local_ctrl.queue_free()
+		return false
+	if not _assert_true(local_ctrl.loaded_vrm.bone_indices.size() == 22, "stickman bone count=%d expected 22" % local_ctrl.loaded_vrm.bone_indices.size()):
+		local_ctrl.queue_free()
+		return false
+
+	local_ctrl.update_local(0.12, {"move_speed": 4.0, "is_grounded": true, "posture": "stand"})
+	var osc := local_ctrl.sample_vmc_bundle()
+	if not _assert_true(osc.size() > 64, "default stickman must emit non-empty VMC bundle, got %d" % osc.size()):
+		local_ctrl.queue_free()
+		return false
+
+	# First-person keeps head third-person-only while body stays visible unless crouching/hidden
+	local_ctrl.set_camera_visibility(true, false)
+	var found_head_3p := false
+	var found_body_world := false
+	for m in local_ctrl.loaded_vrm.mesh_instances:
+		if not is_instance_valid(m):
+			continue
+		if bool(m.get_meta("third_person_only", false)):
+			if m.layers == VrmLoaderScript.LAYER_THIRD_PERSON:
+				found_head_3p = true
+		elif m.layers == VrmLoaderScript.LAYER_WORLD:
+			found_body_world = true
+	if not _assert_true(found_head_3p and found_body_world, "stickman 1P visibility layers mismatch"):
+		local_ctrl.queue_free()
+		return false
+
+	# Remote stickman driven by VMC packet
+	var remote_ctrl := VrmAvatarControllerScript.new(false)
+	root.add_child(remote_ctrl)
+	remote_ctrl.apply_vmc_packet(osc)
+	remote_ctrl.update_remote(0.15)
+	var leg_idx := int(remote_ctrl.loaded_vrm.bone_indices["leftUpperLeg"])
+	var leg_rot := remote_ctrl.loaded_vrm.skeleton.get_bone_pose_rotation(leg_idx)
+	if not _assert_true(leg_rot.angle_to(Quaternion.IDENTITY) > 0.01, "remote stickman leftUpperLeg did not articulate from VMC"):
+		local_ctrl.queue_free()
+		remote_ctrl.queue_free()
+		return false
+
+	local_ctrl.queue_free()
+	remote_ctrl.queue_free()
+	return true
+
+
+func _test_floor_seat_pad_orientation() -> bool:
+	var wc := WorldControllerScript.new()
+	root.add_child(wc)
+	wc._build_seating_guides(0, 1.125, 7, 1, {2: "Bob"})
+
+	var grp: Node3D = wc.seating_guides_group
+	if not _assert_true(grp != null, "seating_guides_group should exist"):
+		wc.queue_free()
+		return false
+	if not _assert_true(grp.get_node_or_null("ScreenLabel") != null, "ScreenLabel missing"):
+		wc.queue_free()
+		return false
+
+	for seat_idx in [1, 2, 3]:
+		var pad: Node3D = grp.get_node_or_null("SeatPad_%d" % seat_idx) as Node3D
+		if not _assert_true(pad != null, "SeatPad_%d missing" % seat_idx):
+			wc.queue_free()
+			return false
+		var expected_rot: Quaternion = SeatingMathScript.compute_seat_transform(0, seat_idx, 1.125)["rot"]
+		if not _assert_true(absf(pad.quaternion.dot(expected_rot)) > 0.9999, "SeatPad_%d rotation mismatch" % seat_idx):
+			wc.queue_free()
+			return false
+		var lbl: Label3D = pad.get_node_or_null("SeatLabel") as Label3D
+		if not _assert_true(lbl != null and lbl.text == "#%d" % seat_idx, "SeatLabel #%d text mismatch" % seat_idx):
+			wc.queue_free()
+			return false
+		if not _assert_near(lbl.rotation.x, -PI * 0.5, 1e-4, "SeatLabel flat rotation.x"):
+			wc.queue_free()
+			return false
+
+	wc.queue_free()
 	return true

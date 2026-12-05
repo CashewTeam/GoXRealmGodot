@@ -9,15 +9,15 @@ const VrmaPlayer = preload("res://src/avatar/VrmaPlayer.gd")
 
 signal avatar_changed()
 
+var is_custom_vrm: bool = false
 var is_local_player: bool = false
-var head_height: float = 1.95
-var rest_eye_height: float = 1.52
+var head_height: float = 1.80
+var rest_eye_height: float = 1.54
 var auto_blink_enabled: bool = true
 var lip_sync_enabled: bool = true
 var lip_gain: float = 5.5
 var avatar_label: String = "默认占位体"
 
-var stickman: StickmanAvatar = null
 var loaded_vrm: VrmLoader.LoadedVrmAvatar = null
 var character_animator: CharacterAnimator = CharacterAnimator.new()
 var vrma_player: VrmaPlayer = VrmaPlayer.new()
@@ -45,16 +45,34 @@ var _target_hips_pos: Variant = null
 var _target_blends: Dictionary = {}
 
 
-func _init(p_is_local: bool = false, fallback_color: Color = Color(0.28, 0.56, 0.96, 1.0)) -> void:
+func _init(p_is_local: bool = false, _fallback_color: Color = Color(0.28, 0.56, 0.96, 1.0)) -> void:
 	is_local_player = p_is_local
-	stickman = StickmanAvatar.new(p_is_local, fallback_color)
-	add_child(stickman)
-	head_height = stickman.head_height
-	rest_eye_height = stickman.rest_eye_height
+	_mount_stickman()
 
 
 func has_vrm() -> bool:
-	return loaded_vrm != null and is_instance_valid(loaded_vrm.root)
+	return is_custom_vrm and loaded_vrm != null and is_instance_valid(loaded_vrm.root)
+
+
+func _mount_stickman() -> void:
+	if loaded_vrm != null and is_instance_valid(loaded_vrm.root):
+		if loaded_vrm.root.get_parent() != null:
+			loaded_vrm.root.get_parent().remove_child(loaded_vrm.root)
+		loaded_vrm.root.queue_free()
+	loaded_vrm = StickmanAvatar.build_stickman_avatar(is_local_player)
+	is_custom_vrm = false
+	avatar_label = "默认占位体"
+	add_child(loaded_vrm.root)
+	head_height = loaded_vrm.head_height
+	rest_eye_height = loaded_vrm.rest_eye_height
+	_rest_hips_pos = Vector3(0.0, 0.92, 0.0)
+	_current_norm_bones.clear()
+	_target_bone_quats.clear()
+	_target_hips_pos = null
+	_target_blends.clear()
+	_last_sent_blends.clear()
+	character_animator.reset("idle")
+	character_animator.update(loaded_vrm, _rest_hips_pos, 0.016, {"move_speed": 0.0, "is_grounded": true, "posture": "stand"})
 
 
 func set_vrm_bytes(bytes: PackedByteArray, source_name: String = "avatar.vrm") -> Dictionary:
@@ -62,11 +80,18 @@ func set_vrm_bytes(bytes: PackedByteArray, source_name: String = "avatar.vrm") -
 	if not bool(res.get("ok", false)):
 		return res
 
-	clear_vrm()
+	if loaded_vrm != null and is_instance_valid(loaded_vrm.root):
+		if loaded_vrm.root.get_parent() != null:
+			loaded_vrm.root.get_parent().remove_child(loaded_vrm.root)
+		loaded_vrm.root.queue_free()
+
 	loaded_vrm = res["avatar"]
+	is_custom_vrm = true
 	avatar_label = source_name
+	for mesh in loaded_vrm.mesh_instances:
+		if is_instance_valid(mesh) and mesh.layers == VrmLoader.LAYER_THIRD_PERSON:
+			mesh.set_meta("third_person_only", true)
 	add_child(loaded_vrm.root)
-	stickman.visible = false
 
 	head_height = loaded_vrm.head_height
 	rest_eye_height = loaded_vrm.rest_eye_height
@@ -91,37 +116,21 @@ func set_vrm_bytes(bytes: PackedByteArray, source_name: String = "avatar.vrm") -
 
 
 func clear_vrm() -> void:
-	if loaded_vrm != null:
-		if is_instance_valid(loaded_vrm.root):
-			loaded_vrm.root.queue_free()
-		loaded_vrm = null
-	_current_norm_bones.clear()
-	_target_bone_quats.clear()
-	_target_hips_pos = null
-	_target_blends.clear()
-	if stickman != null:
-		stickman.visible = true
-		head_height = stickman.head_height
-		rest_eye_height = stickman.rest_eye_height
-	avatar_label = "默认占位体"
+	_mount_stickman()
 	avatar_changed.emit()
 
 
 func set_camera_visibility(is_first_person: bool, hide_body_in_first_person: bool) -> void:
-	if stickman != null:
-		stickman.set_local_player(is_local_player, is_first_person and hide_body_in_first_person)
-	if loaded_vrm != null:
-		var layer := VrmLoader.LAYER_THIRD_PERSON if (is_local_player and is_first_person and hide_body_in_first_person) else VrmLoader.LAYER_WORLD
-		for mesh in loaded_vrm.mesh_instances:
-			if is_instance_valid(mesh):
-				if is_local_player and is_first_person and hide_body_in_first_person:
-					mesh.layers = VrmLoader.LAYER_THIRD_PERSON
-				elif is_local_player:
-					# Keep head hidden in 1P when VRM metadata set LAYER_THIRD_PERSON, or keep mesh layers as tagged
-					if mesh.layers == VrmLoader.LAYER_THIRD_PERSON:
-						pass
-					else:
-						mesh.layers = layer
+	if loaded_vrm == null:
+		return
+	for mesh in loaded_vrm.mesh_instances:
+		if not is_instance_valid(mesh):
+			continue
+		var head_only: bool = bool(mesh.get_meta("third_person_only", false))
+		if is_local_player and (head_only or (is_first_person and hide_body_in_first_person)):
+			mesh.layers = VrmLoader.LAYER_THIRD_PERSON
+		else:
+			mesh.layers = VrmLoader.LAYER_WORLD
 
 
 func reset_spring_bones() -> void:
@@ -163,7 +172,6 @@ func apply_external_vmc_packet(osc_bytes: PackedByteArray) -> void:
 
 func update_local(dt: float, locomotion: Dictionary) -> void:
 	if loaded_vrm == null or loaded_vrm.skeleton == null:
-		stickman.update_local(dt, locomotion)
 		return
 
 	_idle_time += dt

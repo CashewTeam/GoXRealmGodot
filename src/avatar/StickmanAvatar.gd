@@ -1,150 +1,169 @@
 class_name StickmanAvatar
-extends Node3D
+extends RefCounted
 
 const VrmLoader = preload("res://src/avatar/VrmLoader.gd")
 
-var head_height: float = 1.95
-var rest_eye_height: float = 1.52
-
-var _is_local_player: bool = false
-var _mesh_root: Node3D = null
-var _head_mesh: MeshInstance3D = null
-var _body_meshes: Array[MeshInstance3D] = []
-var _left_arm: MeshInstance3D = null
-var _right_arm: MeshInstance3D = null
-var _left_leg: MeshInstance3D = null
-var _right_leg: MeshInstance3D = null
-var _walk_phase: float = 0.0
-
-
-func _init(p_is_local: bool = false, accent_color: Color = Color(0.28, 0.56, 0.96, 1.0)) -> void:
-	_is_local_player = p_is_local
-	_build_meshes(accent_color)
-
-
-func _build_meshes(accent_color: Color) -> void:
-	_mesh_root = Node3D.new()
-	_mesh_root.name = "StickmanRoot"
-	add_child(_mesh_root)
-
-	var body_mat := StandardMaterial3D.new()
-	body_mat.albedo_color = accent_color
-	body_mat.roughness = 0.65
-
-	var limb_mat := StandardMaterial3D.new()
-	limb_mat.albedo_color = accent_color.darkened(0.25)
-	limb_mat.roughness = 0.75
-
-	var head_mat := StandardMaterial3D.new()
-	head_mat.albedo_color = Color(0.95, 0.87, 0.8, 1.0)
-	head_mat.roughness = 0.6
-
-	# Head sphere
-	_head_mesh = MeshInstance3D.new()
-	var head_sphere := SphereMesh.new()
-	head_sphere.radius = 0.14
-	head_sphere.height = 0.28
-	_head_mesh.mesh = head_sphere
-	_head_mesh.material_override = head_mat
-	_head_mesh.position = Vector3(0.0, 1.58, 0.0)
-	_head_mesh.layers = VrmLoader.LAYER_THIRD_PERSON if _is_local_player else VrmLoader.LAYER_WORLD
-	_mesh_root.add_child(_head_mesh)
-
-	# Forward visor cue (+Z is forward)
-	var visor := MeshInstance3D.new()
-	var visor_box := BoxMesh.new()
-	visor_box.size = Vector3(0.18, 0.055, 0.06)
-	visor.mesh = visor_box
-	var visor_mat := StandardMaterial3D.new()
-	visor_mat.albedo_color = Color(0.08, 0.14, 0.24, 1.0)
-	visor.material_override = visor_mat
-	visor.position = Vector3(0.0, 0.02, 0.12)
-	visor.layers = _head_mesh.layers
-	_head_mesh.add_child(visor)
-
-	# Torso
-	var torso := MeshInstance3D.new()
-	var torso_mesh := CapsuleMesh.new()
-	torso_mesh.radius = 0.16
-	torso_mesh.height = 0.64
-	torso.mesh = torso_mesh
-	torso.material_override = body_mat
-	torso.position = Vector3(0.0, 1.12, 0.0)
-	_mesh_root.add_child(torso)
-	_body_meshes.append(torso)
-
-	# Limbs
-	var arm_mesh := CapsuleMesh.new()
-	arm_mesh.radius = 0.055
-	arm_mesh.height = 0.56
-
-	_left_arm = MeshInstance3D.new()
-	_left_arm.mesh = arm_mesh
-	_left_arm.material_override = limb_mat
-	_left_arm.position = Vector3(0.24, 1.12, 0.0)
-	_mesh_root.add_child(_left_arm)
-	_body_meshes.append(_left_arm)
-
-	_right_arm = MeshInstance3D.new()
-	_right_arm.mesh = arm_mesh
-	_right_arm.material_override = limb_mat
-	_right_arm.position = Vector3(-0.24, 1.12, 0.0)
-	_mesh_root.add_child(_right_arm)
-	_body_meshes.append(_right_arm)
-
-	var leg_mesh := CapsuleMesh.new()
-	leg_mesh.radius = 0.068
-	leg_mesh.height = 0.72
-
-	_left_leg = MeshInstance3D.new()
-	_left_leg.mesh = leg_mesh
-	_left_leg.material_override = limb_mat
-	_left_leg.position = Vector3(0.1, 0.42, 0.0)
-	_mesh_root.add_child(_left_leg)
-	_body_meshes.append(_left_leg)
-
-	_right_leg = MeshInstance3D.new()
-	_right_leg.mesh = leg_mesh
-	_right_leg.material_override = limb_mat
-	_right_leg.position = Vector3(-0.1, 0.42, 0.0)
-	_mesh_root.add_child(_right_leg)
-	_body_meshes.append(_right_leg)
+# Exact 22-bone right-handed VRM 1.0 humanoid hierarchy and rest offsets matching
+# desktop frontend/src/vrm/StickmanAvatar.ts (+Y up, +Z forward, +X character left).
+const STICKMAN_BONE_DEFS: Array[Dictionary] = [
+	{"name": "hips", "parent": "", "offset": Vector3(0.0, 0.92, 0.0)},
+	{"name": "spine", "parent": "hips", "offset": Vector3(0.0, 0.11, 0.0)},
+	{"name": "chest", "parent": "spine", "offset": Vector3(0.0, 0.14, 0.0)},
+	{"name": "upperChest", "parent": "chest", "offset": Vector3(0.0, 0.13, 0.0)},
+	{"name": "neck", "parent": "upperChest", "offset": Vector3(0.0, 0.12, 0.0)},
+	{"name": "head", "parent": "neck", "offset": Vector3(0.0, 0.12, 0.0)},
+	# Left arm (+X)
+	{"name": "leftShoulder", "parent": "upperChest", "offset": Vector3(0.06, 0.08, 0.0)},
+	{"name": "leftUpperArm", "parent": "leftShoulder", "offset": Vector3(0.11, 0.0, 0.0)},
+	{"name": "leftLowerArm", "parent": "leftUpperArm", "offset": Vector3(0.25, 0.0, 0.0)},
+	{"name": "leftHand", "parent": "leftLowerArm", "offset": Vector3(0.23, 0.0, 0.0)},
+	# Right arm (-X)
+	{"name": "rightShoulder", "parent": "upperChest", "offset": Vector3(-0.06, 0.08, 0.0)},
+	{"name": "rightUpperArm", "parent": "rightShoulder", "offset": Vector3(-0.11, 0.0, 0.0)},
+	{"name": "rightLowerArm", "parent": "rightUpperArm", "offset": Vector3(-0.25, 0.0, 0.0)},
+	{"name": "rightHand", "parent": "rightLowerArm", "offset": Vector3(-0.23, 0.0, 0.0)},
+	# Left leg (+X, -Y)
+	{"name": "leftUpperLeg", "parent": "hips", "offset": Vector3(0.10, -0.04, 0.0)},
+	{"name": "leftLowerLeg", "parent": "leftUpperLeg", "offset": Vector3(0.0, -0.43, 0.0)},
+	{"name": "leftFoot", "parent": "leftLowerLeg", "offset": Vector3(0.0, -0.42, 0.0)},
+	{"name": "leftToes", "parent": "leftFoot", "offset": Vector3(0.0, -0.03, 0.12)},
+	# Right leg (-X, -Y)
+	{"name": "rightUpperLeg", "parent": "hips", "offset": Vector3(-0.10, -0.04, 0.0)},
+	{"name": "rightLowerLeg", "parent": "rightUpperLeg", "offset": Vector3(0.0, -0.43, 0.0)},
+	{"name": "rightFoot", "parent": "rightLowerLeg", "offset": Vector3(0.0, -0.42, 0.0)},
+	{"name": "rightToes", "parent": "rightFoot", "offset": Vector3(0.0, -0.03, 0.12)},
+]
 
 
-func set_local_player(is_local: bool, hide_body_in_first_person: bool = false) -> void:
-	_is_local_player = is_local
-	if _head_mesh != null:
-		var head_layer := VrmLoader.LAYER_THIRD_PERSON if is_local else VrmLoader.LAYER_WORLD
-		_head_mesh.layers = head_layer
-		for child in _head_mesh.get_children():
-			if child is MeshInstance3D:
-				(child as MeshInstance3D).layers = head_layer
-	var body_layer := VrmLoader.LAYER_THIRD_PERSON if (is_local and hide_body_in_first_person) else VrmLoader.LAYER_WORLD
-	for m in _body_meshes:
-		if is_instance_valid(m):
-			m.layers = body_layer
+static func _make_stickman_material(col: Color) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.emission_enabled = true
+	mat.emission = col
+	mat.emission_energy_multiplier = 0.25
+	mat.roughness = 0.4
+	mat.metallic = 0.05
+	return mat
 
 
-func update_local(dt: float, locomotion: Dictionary) -> void:
-	var speed: float = float(locomotion.get("move_speed", 0.0))
-	var posture: String = str(locomotion.get("posture", "stand"))
-	var target_scale_y := 1.0
-	if posture == "crouch":
-		target_scale_y = 0.68
-	elif posture == "prone":
-		target_scale_y = 0.35
-	_mesh_root.scale.y = lerpf(_mesh_root.scale.y, target_scale_y, 1.0 - exp(-12.0 * dt))
+static func _quat_from_up_to(dir: Vector3) -> Quaternion:
+	var n := dir.normalized()
+	var dot := Vector3.UP.dot(n)
+	if dot > 0.9999:
+		return Quaternion.IDENTITY
+	if dot < -0.9999:
+		return Quaternion(Vector3.RIGHT, PI)
+	return Quaternion(Vector3.UP, n).normalized()
 
-	if speed > 0.08:
-		_walk_phase += dt * (9.5 if bool(locomotion.get("is_sprinting", false)) else 6.8)
-		var swing := sin(_walk_phase) * 0.45
-		_left_arm.rotation.x = swing
-		_right_arm.rotation.x = -swing
-		_left_leg.rotation.x = -swing
-		_right_leg.rotation.x = swing
-	else:
-		var blend := 1.0 - exp(-10.0 * dt)
-		_left_arm.rotation.x = lerpf(_left_arm.rotation.x, 0.0, blend)
-		_right_arm.rotation.x = lerpf(_right_arm.rotation.x, 0.0, blend)
-		_left_leg.rotation.x = lerpf(_left_leg.rotation.x, 0.0, blend)
-		_right_leg.rotation.x = lerpf(_right_leg.rotation.x, 0.0, blend)
+
+static func build_stickman_avatar(is_local_player: bool = false) -> VrmLoader.LoadedVrmAvatar:
+	var avatar := VrmLoader.LoadedVrmAvatar.new()
+	avatar.spec_version = "1.0"
+	avatar.is_vrm0 = false
+	avatar.faces_plus_z = true
+	avatar.rest_eye_height = 1.54
+	avatar.head_height = 1.80
+
+	var root := Node3D.new()
+	root.name = "StickmanVrmRoot"
+	avatar.root = root
+
+	var joint_mat := _make_stickman_material(Color("#38c7f5"))
+	var bone_mat := _make_stickman_material(Color("#f2f5fa"))
+	var base_mat := _make_stickman_material(Color("#2ed985"))
+	var arrow_mat := _make_stickman_material(Color("#ff9429"))
+
+	# Ground base capsule + forward (+Z) orientation indicator matching StickmanAvatar.ts
+	var base_marker := MeshInstance3D.new()
+	base_marker.name = "StickmanBase"
+	var base_cap := CapsuleMesh.new()
+	base_cap.radius = 0.055
+	base_cap.height = 0.14
+	base_marker.mesh = base_cap
+	base_marker.material_override = base_mat
+	base_marker.position = Vector3(0.0, 0.07, 0.0)
+	base_marker.layers = VrmLoader.LAYER_WORLD
+	root.add_child(base_marker)
+	avatar.mesh_instances.append(base_marker)
+
+	var fwd_arrow := MeshInstance3D.new()
+	fwd_arrow.name = "StickmanForward"
+	var arrow_box := BoxMesh.new()
+	arrow_box.size = Vector3(0.024, 0.024, 0.16)
+	fwd_arrow.mesh = arrow_box
+	fwd_arrow.material_override = arrow_mat
+	fwd_arrow.position = Vector3(0.0, 0.08, 0.11)
+	fwd_arrow.layers = VrmLoader.LAYER_WORLD
+	root.add_child(fwd_arrow)
+	avatar.mesh_instances.append(fwd_arrow)
+
+	var skel := Skeleton3D.new()
+	skel.name = "StickmanSkeleton"
+	root.add_child(skel)
+	avatar.skeleton = skel
+
+	var joint_sphere := SphereMesh.new()
+	joint_sphere.radius = 0.026
+	joint_sphere.height = 0.052
+	joint_sphere.radial_segments = 14
+	joint_sphere.rings = 10
+
+	var attachments: Dictionary = {} # bone_name -> BoneAttachment3D
+
+	for i in range(STICKMAN_BONE_DEFS.size()):
+		var def: Dictionary = STICKMAN_BONE_DEFS[i]
+		var bname: String = str(def["name"])
+		var pname: String = str(def["parent"])
+		var offset: Vector3 = def["offset"]
+
+		skel.add_bone(bname)
+		if not pname.is_empty() and avatar.bone_indices.has(pname):
+			skel.set_bone_parent(i, int(avatar.bone_indices[pname]))
+		skel.set_bone_rest(i, Transform3D(Basis.IDENTITY, offset))
+		skel.set_bone_pose_position(i, offset)
+		skel.set_bone_pose_rotation(i, Quaternion.IDENTITY)
+
+		avatar.bone_indices[bname] = i
+		avatar.rest_local_rots.append(Quaternion.IDENTITY)
+		avatar.rest_global_rots.append(Quaternion.IDENTITY)
+
+		var ba := BoneAttachment3D.new()
+		ba.name = "Attach_" + bname
+		ba.bone_name = bname
+		ba.bone_idx = i
+		skel.add_child(ba)
+		attachments[bname] = ba
+
+		var is_head := (bname == "head")
+		var joint_mesh := MeshInstance3D.new()
+		joint_mesh.name = "StickmanJoint_" + bname
+		joint_mesh.mesh = joint_sphere
+		joint_mesh.material_override = joint_mat
+		if is_head:
+			joint_mesh.set_meta("third_person_only", true)
+			joint_mesh.layers = VrmLoader.LAYER_THIRD_PERSON if is_local_player else VrmLoader.LAYER_WORLD
+		else:
+			joint_mesh.layers = VrmLoader.LAYER_WORLD
+		ba.add_child(joint_mesh)
+		avatar.mesh_instances.append(joint_mesh)
+
+		if not pname.is_empty() and attachments.has(pname):
+			var seg_len := offset.length()
+			if seg_len > 1e-4:
+				var seg_mesh := MeshInstance3D.new()
+				seg_mesh.name = "StickmanSeg_%s_%s" % [pname, bname]
+				var seg_box := BoxMesh.new()
+				seg_box.size = Vector3(0.018, seg_len, 0.018)
+				seg_mesh.mesh = seg_box
+				seg_mesh.material_override = bone_mat
+				seg_mesh.position = offset * 0.5
+				seg_mesh.quaternion = _quat_from_up_to(offset)
+				if is_head:
+					seg_mesh.set_meta("third_person_only", true)
+					seg_mesh.layers = VrmLoader.LAYER_THIRD_PERSON if is_local_player else VrmLoader.LAYER_WORLD
+				else:
+					seg_mesh.layers = VrmLoader.LAYER_WORLD
+				(attachments[pname] as BoneAttachment3D).add_child(seg_mesh)
+				avatar.mesh_instances.append(seg_mesh)
+
+	return avatar

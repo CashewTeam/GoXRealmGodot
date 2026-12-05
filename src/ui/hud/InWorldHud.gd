@@ -809,7 +809,7 @@ func _build_sidebar_avatar_vrma(parent: VBoxContainer) -> void:
 	_avatar_status_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	v.add_child(_avatar_status_lbl)
 	_vmc_status_lbl = Label.new()
-	_vmc_status_lbl.text = "VMC：等待导入 VRM"
+	_vmc_status_lbl.text = "VMC：25Hz 实时推送中（默认火柴人）"
 	_vmc_status_lbl.add_theme_font_size_override("font_size", 11)
 	_vmc_status_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	v.add_child(_vmc_status_lbl)
@@ -1086,7 +1086,7 @@ func _on_local_avatar_changed() -> void:
 		return
 	var ctrl := world_ctrl.local_player.avatar_ctrl
 	_avatar_status_lbl.text = "当前模型：" + ctrl.avatar_label
-	_vmc_status_lbl.text = "VMC：25Hz 实时推送中" if ctrl.has_vrm() else "VMC：等待导入 VRM"
+	_vmc_status_lbl.text = "VMC：25Hz 实时推送中" if ctrl.has_vrm() else "VMC：25Hz 实时推送中（默认火柴人）"
 	_rebuild_expression_sliders()
 
 
