@@ -13,6 +13,9 @@ var _in_world_hud: Control = null
 
 
 func _ready() -> void:
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_RESIZE_DISABLED, false)
+		DisplayServer.window_set_min_size(Vector2i(960, 640))
 	_build_ui()
 	_bind_signals()
 	call_deferred("_boot_sidecar")

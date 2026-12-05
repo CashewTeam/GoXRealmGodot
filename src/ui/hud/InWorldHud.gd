@@ -117,6 +117,68 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_build_ui()
 	_bind_signals()
+	resized.connect(_apply_responsive_layout)
+	call_deferred("_apply_responsive_layout")
+
+
+func _apply_responsive_layout() -> void:
+	var w: float = size.x
+	var h: float = size.y
+	if w <= 0.0 or h <= 0.0:
+		return
+
+	var compact: bool = w < 1120.0
+	if _esc_right_scroll != null:
+		_esc_right_scroll.offset_left = -300.0 if compact else -314.0
+		_esc_right_scroll.offset_right = -14.0
+
+	if _chat_box != null:
+		_chat_box.offset_right = 254.0 if compact else 354.0
+		_chat_box.offset_top = -204.0 if h < 700.0 else -224.0
+
+	if _expr_panel != null:
+		_expr_panel.offset_right = 290.0 if compact else 346.0
+		var chat_top: float = _chat_box.offset_top if _chat_box != null else -224.0
+		_expr_panel.offset_bottom = chat_top - 12.0
+
+	if _esc_bottom_right != null:
+		if not compact:
+			_esc_bottom_right.anchor_left = 0.5
+			_esc_bottom_right.anchor_right = 0.5
+			_esc_bottom_right.grow_horizontal = Control.GROW_DIRECTION_BOTH
+			_esc_bottom_right.offset_left = -205.0
+			_esc_bottom_right.offset_right = 205.0
+			_esc_bottom_right.offset_top = -82.0
+			_esc_bottom_right.offset_bottom = -14.0
+		else:
+			var left_edge: float = (_chat_box.offset_right if _chat_box != null else 254.0) + 12.0
+			var right_edge: float = w + (_esc_right_scroll.offset_left if _esc_right_scroll != null else -300.0) - 12.0
+			_esc_bottom_right.anchor_left = 0.0
+			_esc_bottom_right.anchor_right = 0.0
+			_esc_bottom_right.grow_horizontal = Control.GROW_DIRECTION_END
+			_esc_bottom_right.offset_left = left_edge
+			_esc_bottom_right.offset_right = right_edge
+			_esc_bottom_right.offset_top = -86.0
+			_esc_bottom_right.offset_bottom = -14.0
+
+	if _hint_panel != null:
+		if not compact:
+			_hint_panel.anchor_left = 0.5
+			_hint_panel.anchor_right = 0.5
+			_hint_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+			_hint_panel.offset_left = -245.0
+			_hint_panel.offset_right = 245.0
+		else:
+			var left_edge: float = (_chat_box.offset_right if _chat_box != null else 254.0) + 12.0
+			var right_bound: float = w - 14.0
+			var avail: float = maxf(240.0, right_bound - left_edge)
+			var hint_w: float = minf(490.0, avail)
+			var x0: float = left_edge + (avail - hint_w) * 0.5
+			_hint_panel.anchor_left = 0.0
+			_hint_panel.anchor_right = 0.0
+			_hint_panel.grow_horizontal = Control.GROW_DIRECTION_END
+			_hint_panel.offset_left = x0
+			_hint_panel.offset_right = x0 + hint_w
 
 
 func bind_world(wc: WorldController) -> void:

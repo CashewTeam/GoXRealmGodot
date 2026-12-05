@@ -386,6 +386,64 @@ func _test_ui_layout_1280x800() -> bool:
 		host.queue_free()
 		return false
 
+	# Also verify dynamic window resizing across minimum (960x640) and large (1920x1080) viewports
+	for target_sz in [Vector2(960, 640), Vector2(1920, 1080)]:
+		var tvp := Rect2(Vector2.ZERO, target_sz)
+		host.size = target_sz
+		await process_frame
+		await process_frame
+
+		if not _assert_true(lobby.size == target_sz and hud.size == target_sz, "UI failed to resize to %s (lobby=%s hud=%s)" % [str(target_sz), str(lobby.size), str(hud.size)]):
+			if created_st: st.queue_free()
+			host.queue_free()
+			return false
+
+		# ESC closed at resized viewport
+		hud._set_esc_menu(false)
+		hud._expr_panel.visible = false
+		await process_frame
+		await process_frame
+		var c_tl: Rect2 = hud._tl_box.get_rect()
+		var c_hint: Rect2 = hud._hint_panel.get_rect()
+		var c_chat: Rect2 = hud._chat_box.get_rect()
+		for pair in [[c_tl, "tl_box@%s" % str(target_sz)], [c_hint, "hint@%s" % str(target_sz)], [c_chat, "chat@%s" % str(target_sz)]]:
+			if not _assert_inside_viewport(pair[0], tvp, pair[1]):
+				if created_st: st.queue_free()
+				host.queue_free()
+				return false
+		if not _assert_no_overlap([c_tl, c_hint, c_chat], ["tl_box", "hint_panel", "chat_box"]):
+			if created_st: st.queue_free()
+			host.queue_free()
+			return false
+
+		# ESC open + expr debug open at resized viewport
+		hud._set_esc_menu(true)
+		hud._expr_panel.visible = true
+		await process_frame
+		await process_frame
+		var o_tl: Rect2 = hud._tl_box.get_rect()
+		var o_chat: Rect2 = hud._chat_box.get_rect()
+		var o_tc: Rect2 = hud._esc_top_center.get_rect()
+		var o_rs: Rect2 = hud._esc_right_scroll.get_rect()
+		var o_br: Rect2 = hud._esc_bottom_right.get_rect()
+		var o_ex: Rect2 = hud._expr_panel.get_rect()
+		for pair in [
+			[o_tl, "tl_box@%s" % str(target_sz)], [o_chat, "chat_box@%s" % str(target_sz)],
+			[o_tc, "esc_top_center@%s" % str(target_sz)], [o_rs, "esc_right_scroll@%s" % str(target_sz)],
+			[o_br, "esc_bottom_right@%s" % str(target_sz)], [o_ex, "expr_panel@%s" % str(target_sz)]
+		]:
+			if not _assert_inside_viewport(pair[0], tvp, pair[1]):
+				if created_st: st.queue_free()
+				host.queue_free()
+				return false
+		if not _assert_no_overlap(
+			[o_tl, o_chat, o_tc, o_rs, o_br, o_ex],
+			["tl_box", "chat_box", "esc_top_center", "esc_right_scroll", "esc_bottom_right", "expr_panel"]
+		):
+			if created_st: st.queue_free()
+			host.queue_free()
+			return false
+
 	if created_st:
 		st.queue_free()
 	else:
