@@ -578,4 +578,12 @@ func _test_hidpi_scaling() -> bool:
 	if not _assert_true(min_clamped.x <= 1366 - 24 and min_clamped.y <= 728 - 48, "small laptop min clamp failed: %s" % str(min_clamped)):
 		return false
 
+	# StyleBoxFlat border compositing & focus override check
+	var primary_sb := UiTheme.make_flat_box(UiTheme.COL_ACCENT, Color(1.0, 1.0, 1.0, 0.14), 6, 9, 4, 1)
+	if not _assert_true(primary_sb.border_color.a >= 0.99 and primary_sb.corner_detail == 12, "primary StyleBoxFlat border/corner mismatch"):
+		return false
+	var t := UiTheme.build_dark_theme()
+	if not _assert_true(t.get_stylebox("focus", "Button") is StyleBoxEmpty, "Button focus stylebox should be StyleBoxEmpty"):
+		return false
+
 	return true
