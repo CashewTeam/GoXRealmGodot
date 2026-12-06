@@ -108,6 +108,13 @@ static func normalize_world_type(val: Variant) -> int:
 	return WORLD_TYPE_DEFAULT
 
 
+func is_xr_client_mode() -> bool:
+	if int(local_client_type) == 1:
+		return true
+	var xr := XRServer.primary_interface
+	return xr != null and xr.is_initialized()
+
+
 static func parse_protocol_transform(tf_val: Variant) -> Dictionary:
 	if typeof(tf_val) != TYPE_DICTIONARY:
 		return {}

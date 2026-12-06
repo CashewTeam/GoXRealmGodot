@@ -377,6 +377,64 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 		main_node.queue_free()
 		return false
 
+	# E-key InWorldQuickPanel: open on right, tabs switch, per-peer mute, close restores mouse, MainMenu mutex
+	main_node._toggle_quick_panel()
+	await process_frame
+	if not _assert_true(main_node._quick_panel.is_panel_open() and (not main_node._quick_panel._chat_bar.visible) and (not wc.local_player._mouse_captured) and main_node._in_world_hud.is_input_blocking() and (not main_node._in_world_hud._tr_box.visible), "E toggle should open QuickPanel (desktop _chat_bar hidden), release mouse, block input, and hide top-right bar"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	for tid in ["room", "avatar", "social"]:
+		main_node._quick_panel.select_tab(tid)
+		await process_frame
+		if not _assert_true(main_node._quick_panel._tabs_map[tid].visible, "QuickPanel tab %s should be visible" % tid):
+			await _bridge_client.stop_embedded_server()
+			main_node.queue_free()
+			return false
+	if not _assert_true(wc.voice_engine.toggle_peer_muted(99) and wc.voice_engine.is_peer_muted(99), "VoiceEngine per-peer mute toggle ON failed"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	if not _assert_true((not wc.voice_engine.toggle_peer_muted(99)) and (not wc.voice_engine.is_peer_muted(99)), "VoiceEngine per-peer mute toggle OFF failed"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	main_node._toggle_quick_panel()
+	await process_frame
+	if not _assert_true((not main_node._quick_panel.is_panel_open()) and wc.local_player._mouse_captured and main_node._in_world_hud._tr_box.visible, "Closing QuickPanel should auto-restore camera look capture and show top-right HUD"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	# T-key HUD compose bar: auto-hidden by default, opens on compose, closes & restores mouse capture
+	if not _assert_true(not main_node._in_world_hud._chat_input_row.visible, "HUD _chat_input_row should be hidden by default in-world"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	main_node._in_world_hud._open_chat_compose()
+	await process_frame
+	if not _assert_true(main_node._in_world_hud._chat_input_row.visible and main_node._in_world_hud.is_input_blocking() and (not wc.local_player._mouse_captured), "Opening HUD chat compose should show input row and release mouse"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	main_node._in_world_hud._close_chat_compose(true)
+	await process_frame
+	if not _assert_true((not main_node._in_world_hud._chat_input_row.visible) and (not main_node._in_world_hud.is_input_blocking()) and wc.local_player._mouse_captured, "Closing HUD chat compose should hide input row and restore mouse capture"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	# Mutual exclusion with MainMenu
+	main_node._toggle_quick_panel()
+	await process_frame
+	main_node._quick_panel.open_main_menu_requested.emit("")
+	await process_frame
+	if not _assert_true(main_node._main_menu.is_menu_open() and (not main_node._quick_panel.is_panel_open()) and (not wc.local_player._mouse_captured), "Opening MainMenu from QuickPanel should close QuickPanel and keep mouse released"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	main_node._toggle_in_world_menu()
+	await process_frame
+
 	# Leave room -> returns to MainMenu while __embedded__ stays connected in social mode
 	var lv_resp: Dictionary = await _bridge_client.leave_room()
 	if not _assert_true(bool(lv_resp.get("ok", false)) and not bool(st.session_connected) and main_node._main_menu.visible, "leave_room failed"):

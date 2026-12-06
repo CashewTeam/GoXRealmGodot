@@ -16,6 +16,7 @@ signal voice_frame_ready(codec_flag: int, pcm_bytes: PackedByteArray)
 signal local_activity(rms: float, transmitting: bool)
 signal remote_activity(player_id: int, rms: float, speaking: bool)
 signal mic_state_changed(active: bool, muted: bool, mode: String)
+signal peer_mute_changed(player_id: int, is_muted: bool)
 
 var mic_active: bool = false
 var muted: bool = false
@@ -50,6 +51,7 @@ class RemoteVoiceChannel:
 	var last_voice_ms: int = 0
 
 var _remotes: Dictionary = {} # int player_id -> RemoteVoiceChannel
+var _muted_peers: Dictionary = {} # int player_id -> bool
 
 
 func _exit_tree() -> void:
@@ -108,6 +110,31 @@ func set_muted(m: bool) -> void:
 	mic_state_changed.emit(mic_active, muted, mode)
 
 
+func is_peer_muted(player_id: int) -> bool:
+	return bool(_muted_peers.get(player_id, false))
+
+
+func set_peer_muted(player_id: int, is_muted: bool) -> void:
+	if is_muted:
+		_muted_peers[player_id] = true
+	else:
+		_muted_peers.erase(player_id)
+	if _remotes.has(player_id):
+		var ch: RemoteVoiceChannel = _remotes[player_id]
+		if ch.player_3d != null and is_instance_valid(ch.player_3d):
+			ch.player_3d.volume_db = -80.0 if (output_muted or is_muted) else 0.0
+		if is_muted:
+			ch.frame_queue.clear()
+			ch.buffering = true
+	peer_mute_changed.emit(player_id, is_muted)
+
+
+func toggle_peer_muted(player_id: int) -> bool:
+	var next := not is_peer_muted(player_id)
+	set_peer_muted(player_id, next)
+	return next
+
+
 func set_output_muted(m: bool) -> void:
 	output_muted = m
 	var master_idx := AudioServer.get_bus_index("Master")
@@ -116,7 +143,8 @@ func set_output_muted(m: bool) -> void:
 	for ch_var in _remotes.values():
 		var ch: RemoteVoiceChannel = ch_var
 		if ch.player_3d != null and is_instance_valid(ch.player_3d):
-			ch.player_3d.volume_db = -80.0 if output_muted else 0.0
+			ch.player_3d.volume_db = -80.0 if (output_muted or is_peer_muted(ch.player_id)) else 0.0
+	mic_state_changed.emit(mic_active, muted, mode)
 
 
 func set_mode(new_mode: String) -> void:
@@ -134,6 +162,7 @@ func set_ptt_pressed(pressed: bool) -> void:
 
 func set_vad_threshold(threshold: float) -> void:
 	vad_threshold = clampf(threshold, 0.002, 0.2)
+	mic_state_changed.emit(mic_active, muted, mode)
 
 
 func set_mic_gain(gain: float) -> void:
@@ -164,6 +193,7 @@ func set_loopback_test(enabled: bool) -> void:
 	_loopback_queue.clear()
 	if enabled and _loopback_player == null:
 		_ensure_loopback_player()
+	mic_state_changed.emit(mic_active, muted, mode)
 
 
 func start_mic() -> bool:
@@ -287,7 +317,7 @@ func attach_remote_player(player_id: int, parent_node: Node3D, head_y: float = 1
 	p3d.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
 	p3d.unit_size = 2.0
 	p3d.max_distance = 35.0
-	p3d.volume_db = -80.0 if output_muted else 0.0
+	p3d.volume_db = -80.0 if (output_muted or is_peer_muted(player_id)) else 0.0
 
 	var gen := AudioStreamGenerator.new()
 	gen.mix_rate = float(VOICE_SAMPLE_RATE)
@@ -326,9 +356,13 @@ func clear_remote_players() -> void:
 		if ch.player_3d != null and is_instance_valid(ch.player_3d):
 			ch.player_3d.queue_free()
 	_remotes.clear()
+	_muted_peers.clear()
 
 
 func handle_remote_voice(player_id: int, flags: int, audio_bytes: PackedByteArray) -> float:
+	if is_peer_muted(player_id):
+		remote_activity.emit(player_id, 0.0, false)
+		return 0.0
 	if (flags & 0x000f) != OscVmcCodec.FLAG_VOICE_PCM16 or audio_bytes.size() < 2:
 		return 0.0
 	var dec := decode_pcm16_le(audio_bytes)

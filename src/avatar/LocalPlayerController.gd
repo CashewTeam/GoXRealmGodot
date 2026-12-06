@@ -12,6 +12,7 @@ signal vmc_sample(osc_bytes: PackedByteArray)
 signal coords_updated(pos: Vector3)
 signal camera_mode_toggled(mode: String)
 signal mouse_capture_changed(captured: bool)
+signal posture_changed(new_posture: String)
 signal ptt_changed(pressed: bool)
 signal reset_seat_requested()
 
@@ -142,12 +143,21 @@ func push_bot_joystick_input(input: Dictionary) -> void:
 	bot_controller.push_joystick(input)
 
 
-func set_bot_action(p_posture: String, jump: bool) -> Dictionary:
-	var norm := p_posture.strip_edges().to_lower()
-	if norm == "stand" or norm == "crouch" or norm == "prone":
+func set_posture(new_posture: String) -> void:
+	var norm := new_posture.strip_edges().to_lower()
+	if not (norm in ["stand", "crouch", "prone"]):
+		return
+	if posture != norm:
 		posture = norm
 		_sync_collision_capsule_to_posture()
 		_apply_camera_layers()
+		posture_changed.emit(posture)
+
+
+func set_bot_action(p_posture: String, jump: bool) -> Dictionary:
+	var norm := p_posture.strip_edges().to_lower()
+	if norm == "stand" or norm == "crouch" or norm == "prone":
+		set_posture(norm)
 	if jump:
 		_bot_pending_jump = true
 	return {
@@ -286,17 +296,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			set_camera_mode(next_mode)
 			camera_mode_toggled.emit(next_mode)
 		elif k.keycode == KEY_C:
-			posture = "stand" if posture == "crouch" else "crouch"
-			_sync_collision_capsule_to_posture()
-			_apply_camera_layers()
+			set_posture("stand" if posture == "crouch" else "crouch")
 		elif k.keycode == KEY_Z:
-			posture = "stand" if posture == "prone" else "prone"
-			_sync_collision_capsule_to_posture()
-			_apply_camera_layers()
+			set_posture("stand" if posture == "prone" else "prone")
 		elif k.keycode == KEY_R:
-			posture = "stand"
-			_sync_collision_capsule_to_posture()
-			_apply_camera_layers()
+			set_posture("stand")
 			reset_seat_requested.emit()
 
 

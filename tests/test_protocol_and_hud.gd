@@ -6,6 +6,7 @@ const VoiceEngineScript = preload("res://src/audio/VoiceEngine.gd")
 const VrmAvatarControllerScript = preload("res://src/avatar/VrmAvatarController.gd")
 const MainMenuScript = preload("res://src/ui/menu/MainMenu.gd")
 const InWorldHudScript = preload("res://src/ui/hud/InWorldHud.gd")
+const InWorldQuickPanelScript = preload("res://src/ui/hud/InWorldQuickPanel.gd")
 const UiTheme = preload("res://src/ui/UiTheme.gd")
 const VrmLoaderScript = preload("res://src/avatar/VrmLoader.gd")
 const WorldControllerScript = preload("res://src/world/WorldController.gd")
@@ -244,6 +245,11 @@ func _test_ui_layout_1280x800() -> bool:
 	host.add_child(hud)
 	hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
+	var quick := InWorldQuickPanelScript.new()
+	quick.visible = false
+	host.add_child(quick)
+	quick.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
 	await process_frame
 	await process_frame
 
@@ -299,29 +305,100 @@ func _test_ui_layout_1280x800() -> bool:
 	}, "127.0.0.1:25545")
 	hud._refresh_all()
 	menu._worlds_tab._render_all()
+	quick.open_panel("room")
+	await process_frame
+	if not _assert_true(menu._worlds_tab.get("_active_room_card") == null, "WorldsTab should no longer own _active_room_card"):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+	if not _assert_true(menu._avatars_tab.get("_expr_box") == null, "AvatarsTab should no longer own _expr_box"):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
 	if not _assert_true(hud._tab_players_list.item_count == 1, "solo tab list should show 1 player (local)"):
 		if created_st: st.queue_free()
 		host.queue_free()
 		return false
-	if not _assert_true(menu._worlds_tab._seat_buttons.size() == 7, "seat grid count=%d expected 7" % menu._worlds_tab._seat_buttons.size()):
+	if not _assert_true(quick._seat_buttons.size() == 7, "seat grid count=%d expected 7" % quick._seat_buttons.size()):
 		if created_st: st.queue_free()
 		host.queue_free()
 		return false
-	for b in menu._worlds_tab._seat_buttons:
+	for b in quick._seat_buttons:
 		if not _assert_true("自由" not in b.text, "seat button should not contain '自由', got: " + b.text):
 			if created_st: st.queue_free()
 			host.queue_free()
 			return false
-	if not _assert_true(menu._worlds_tab._radius_slider.visible, "radius slider should be visible for layoutType=0"):
+	if not _assert_true(quick._radius_box.visible, "radius box should be visible for layoutType=0"):
 		if created_st: st.queue_free()
 		host.queue_free()
 		return false
 	st.on_ws_room_layout_updated({"roomId": 0, "layoutType": 1, "roundRadius": 1.125})
-	menu._worlds_tab._render_active_room()
-	if not _assert_true(not menu._worlds_tab._radius_slider.visible, "radius slider should be hidden for layoutType=1"):
+	quick.refresh()
+	if not _assert_true(not quick._radius_box.visible, "radius box should be hidden for layoutType=1"):
 		if created_st: st.queue_free()
 		host.queue_free()
 		return false
+
+	# Verify Desktop vs XR chat bar visibility + fading chat bubbles
+	st.local_client_type = 2
+	quick.refresh()
+	if not _assert_true(quick._chat_bar != null and not quick._chat_bar.visible, "QuickPanel _chat_bar should be hidden in Desktop mode"):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+	if not _assert_true(hud._chat_input_row != null and not hud._chat_input_row.visible, "HUD _chat_input_row should be hidden by default in Desktop mode"):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+	hud.append_chat_message("Alice", "Hello bubble", false, 0)
+	if not _assert_true(hud._chat_entries.size() >= 1, "append_chat_message should add a bubble entry"):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+	var last_entry: Dictionary = hud._chat_entries[hud._chat_entries.size() - 1]
+	var last_bubble: Control = last_entry["node"]
+	if not _assert_true(last_bubble.visible and is_equal_approx(last_bubble.modulate.a, 1.0), "Fresh chat bubble should be visible at alpha 1.0"):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+	var base_ms := int(last_entry["created_ms"])
+	hud._update_chat_bubbles_fade(base_ms + hud.CHAT_HOLD_MS + int(hud.CHAT_FADE_MS / 2))
+	if not _assert_true(last_bubble.visible and last_bubble.modulate.a > 0.1 and last_bubble.modulate.a < 0.9, "Mid-fade bubble should have partial alpha, got %s" % str(last_bubble.modulate.a)):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+	hud._update_chat_bubbles_fade(base_ms + hud.CHAT_HOLD_MS + hud.CHAT_FADE_MS + 10)
+	if not _assert_true(not last_bubble.visible, "Expired bubble should hide automatically"):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+
+	# Composing on HUD in Desktop mode reveals _chat_input_row and history bubbles
+	quick.close_panel()
+	hud.set_quick_panel_open(false)
+	hud.set_menu_open(false)
+	hud._open_chat_compose()
+	if not _assert_true(hud._chat_input_row.visible and hud.is_input_blocking() and last_bubble.visible and is_equal_approx(last_bubble.modulate.a, 1.0), "Opening HUD chat compose should show input row, block input, and reveal history bubbles"):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+	hud._close_chat_compose(true)
+	if not _assert_true((not hud._chat_input_row.visible) and (not hud.is_input_blocking()), "Closing HUD chat compose should hide input row and release blocking"):
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+
+	# XR client mode shows QuickPanel _chat_bar and keeps HUD compose bar closed
+	st.local_client_type = 1
+	quick.refresh()
+	hud._open_chat_compose()
+	if not _assert_true(quick._chat_bar.visible and (not hud._chat_input_row.visible), "XR client mode should show QuickPanel _chat_bar and never open HUD _chat_input_row"):
+		st.local_client_type = 2
+		if created_st: st.queue_free()
+		host.queue_free()
+		return false
+	st.local_client_type = 2
+	quick.refresh()
 
 	# Also verify dynamic window resizing across minimum (960x640) and large (1920x1080) viewports
 	for target_sz in [Vector2(960, 640), Vector2(1920, 1080)]:
@@ -335,7 +412,22 @@ func _test_ui_layout_1280x800() -> bool:
 			host.queue_free()
 			return false
 
+		for tid in ["room", "avatar", "social"]:
+			quick.open_panel(tid)
+			await process_frame
+			var dr: Rect2 = quick._deck_root.get_global_rect()
+			if not _assert_inside_viewport(dr, tvp, "quick_panel_%s@%s" % [tid, str(target_sz)]):
+				if created_st: st.queue_free()
+				host.queue_free()
+				return false
+			if not _assert_true(dr.position.x > target_sz.x * 0.45, "InWorldQuickPanel should dock right leaving center clear at %s, got %s" % [str(target_sz), str(dr)]):
+				if created_st: st.queue_free()
+				host.queue_free()
+				return false
+		quick.close_panel()
+
 		hud.set_menu_open(false)
+		hud.set_quick_panel_open(false)
 		await process_frame
 		await process_frame
 		var c_tl: Rect2 = hud._tl_box.get_rect()

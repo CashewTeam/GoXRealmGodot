@@ -4,6 +4,7 @@ const WorldController = preload("res://src/world/WorldController.gd")
 const UiTheme = preload("res://src/ui/UiTheme.gd")
 const MainMenuScript = preload("res://src/ui/menu/MainMenu.gd")
 const InWorldHudScript = preload("res://src/ui/hud/InWorldHud.gd")
+const InWorldQuickPanelScript = preload("res://src/ui/hud/InWorldQuickPanel.gd")
 const VideoSettings = preload("res://src/ui/VideoSettings.gd")
 
 @onready var world_ctrl: WorldController = $WorldController
@@ -11,6 +12,7 @@ const VideoSettings = preload("res://src/ui/VideoSettings.gd")
 var _ui_root: Control = null
 var _main_menu: MainMenuScript = null
 var _in_world_hud: Control = null
+var _quick_panel: InWorldQuickPanelScript = null
 var _last_screen_id: int = -1
 var _last_ui_scale: float = 1.0
 var _video_settings: Dictionary = VideoSettings.default_settings()
@@ -126,12 +128,41 @@ func _build_ui() -> void:
 	_in_world_hud.set_video_settings(_video_settings)
 	_in_world_hud.input_blocking_changed.connect(_sync_input_suppression)
 	_in_world_hud.toggle_menu_requested.connect(_toggle_in_world_menu)
+	_in_world_hud.toggle_quick_panel_requested.connect(_toggle_quick_panel)
+	_in_world_hud.chat_compose_closed.connect(func() -> void:
+		_sync_input_suppression()
+		if (_main_menu == null or not _main_menu.is_menu_open()) and (_quick_panel == null or not _quick_panel.is_panel_open()):
+			_capture_world_mouse_if_ready()
+			call_deferred("_capture_world_mouse_if_ready")
+	)
 	_in_world_hud.open_dm_requested.connect(func(peer_uuid: String, peer_name: String, server_id: String) -> void:
 		if _main_menu != null:
 			_main_menu.open_dm(peer_uuid, peer_name, server_id)
 	)
 	_ui_root.add_child(_in_world_hud)
 	_in_world_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	_quick_panel = InWorldQuickPanelScript.new()
+	_quick_panel.visible = false
+	_quick_panel.visibility_toggled.connect(func(open: bool) -> void:
+		if _in_world_hud != null and _in_world_hud.has_method("set_quick_panel_open"):
+			_in_world_hud.set_quick_panel_open(open)
+		_sync_input_suppression()
+		if not open and (_main_menu == null or not _main_menu.is_menu_open()):
+			_capture_world_mouse_if_ready()
+			call_deferred("_capture_world_mouse_if_ready")
+	)
+	_quick_panel.open_main_menu_requested.connect(func(tab_id: String) -> void:
+		if _main_menu != null:
+			_main_menu.open_menu(tab_id)
+	)
+	_quick_panel.open_dm_requested.connect(func(peer_uuid: String, peer_name: String, server_id: String) -> void:
+		if _main_menu != null:
+			await _main_menu.open_dm(peer_uuid, peer_name, server_id)
+	)
+	_ui_root.add_child(_quick_panel)
+	_quick_panel.bind_world(world_ctrl)
+	_quick_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	_main_menu = MainMenuScript.new()
 	_main_menu.bind_world(world_ctrl)
@@ -141,6 +172,8 @@ func _build_ui() -> void:
 		_apply_video_settings(s, true)
 	)
 	_main_menu.menu_visibility_changed.connect(func(open: bool) -> void:
+		if open and _quick_panel != null and _quick_panel.is_panel_open():
+			_quick_panel.close_panel()
 		if _in_world_hud != null and _in_world_hud.has_method("set_menu_open"):
 			_in_world_hud.set_menu_open(open)
 		_sync_input_suppression()
@@ -154,10 +187,34 @@ func _build_ui() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if _main_menu == null or not _main_menu.is_menu_open():
-		return
 	var state := get_node_or_null("/root/AppState")
 	if state == null or not bool(state.session_connected):
+		return
+	if _quick_panel != null and _quick_panel.is_panel_open() and event is InputEventKey:
+		var qk := event as InputEventKey
+		if qk.pressed and not qk.echo:
+			if qk.keycode == KEY_ESCAPE:
+				if _quick_panel.has_open_modal():
+					return
+				var qf := get_viewport().gui_get_focus_owner()
+				if qf is LineEdit or qf is TextEdit:
+					qf.release_focus()
+					get_viewport().set_input_as_handled()
+					return
+				_quick_panel.close_panel()
+				get_viewport().set_input_as_handled()
+				return
+			elif qk.keycode == KEY_E:
+				if _quick_panel.has_open_modal():
+					return
+				var qf2 := get_viewport().gui_get_focus_owner()
+				if qf2 is LineEdit or qf2 is TextEdit:
+					return
+				_quick_panel.close_panel()
+				get_viewport().set_input_as_handled()
+				return
+
+	if _main_menu == null or not _main_menu.is_menu_open():
 		return
 	if event is InputEventKey:
 		var k := event as InputEventKey
@@ -180,6 +237,15 @@ func _toggle_in_world_menu() -> void:
 		_main_menu.close_menu()
 	else:
 		_main_menu.open_menu("")
+
+
+func _toggle_quick_panel() -> void:
+	var state := get_node_or_null("/root/AppState")
+	if state == null or not bool(state.session_connected):
+		return
+	if _quick_panel == null or (_main_menu != null and _main_menu.is_menu_open()):
+		return
+	_quick_panel.toggle_panel()
 
 
 func _bind_signals() -> void:
@@ -346,6 +412,8 @@ func _on_state_connected(_welcome: Dictionary) -> void:
 func _on_state_room_left(reason: String) -> void:
 	if not is_inside_tree():
 		return
+	if _quick_panel != null:
+		_quick_panel.close_panel()
 	_in_world_hud.visible = false
 	_main_menu.open_menu("worlds")
 	_main_menu.set_sidecar_status("已离开房间 (%s)" % reason, true)
@@ -355,6 +423,8 @@ func _on_state_room_left(reason: String) -> void:
 func _on_state_disconnected(reason: String) -> void:
 	if not is_inside_tree():
 		return
+	if _quick_panel != null:
+		_quick_panel.close_panel()
 	_in_world_hud.visible = false
 	_main_menu.open_menu("worlds")
 	_main_menu.set_sidecar_status("Disconnected (%s)" % reason, true)
@@ -366,6 +436,8 @@ func _capture_world_mouse_if_ready() -> void:
 	if state == null or not bool(state.session_connected):
 		return
 	if _main_menu != null and _main_menu.is_menu_open():
+		return
+	if _quick_panel != null and _quick_panel.is_panel_open():
 		return
 	if _in_world_hud != null and _in_world_hud.is_input_blocking():
 		return
@@ -384,7 +456,8 @@ func _sync_input_suppression(_blocked: bool = false) -> void:
 	var bot_taking_input: bool = state != null and bool(state.bot_active) and not bool(state.bot_manual_takeover)
 	var hud_blocks: bool = _in_world_hud != null and bool(_in_world_hud.is_input_blocking())
 	var menu_open: bool = _main_menu != null and _main_menu.is_menu_open()
-	world_ctrl.local_player.user_input_suppressed = (not connected_now) or bot_taking_input or hud_blocks or menu_open
+	var quick_open: bool = _quick_panel != null and _quick_panel.is_panel_open()
+	world_ctrl.local_player.user_input_suppressed = (not connected_now) or bot_taking_input or hud_blocks or menu_open or quick_open
 
 
 func _on_bot_status_updated(st: Dictionary) -> void:
@@ -502,6 +575,8 @@ func _handle_bridge_rpc(method: String, params: Dictionary) -> Variant:
 				return {"__rpc_error": str(load_res.get("error", "load vrm failed"))}
 			if _in_world_hud != null and _in_world_hud.has_method("_on_local_avatar_changed"):
 				_in_world_hud._on_local_avatar_changed()
+			if _quick_panel != null:
+				_quick_panel.refresh()
 			var exprs: Array[String] = []
 			if world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
 				exprs = world_ctrl.local_player.avatar_ctrl.get_available_expressions()
@@ -566,6 +641,8 @@ func _handle_bridge_rpc(method: String, params: Dictionary) -> Variant:
 				return {"__rpc_error": str(load_vrma.get("error", "load vrma failed"))}
 			if _in_world_hud != null and _in_world_hud.has_method("sync_bot_vrma_ui"):
 				_in_world_hud.sync_bot_vrma_ui()
+			if _quick_panel != null:
+				_quick_panel.refresh()
 			return {"playing": true, "name": anim_name, "loop": loop_play}
 
 		"bot.vision.capture":

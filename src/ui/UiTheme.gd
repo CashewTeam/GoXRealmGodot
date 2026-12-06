@@ -35,6 +35,15 @@ const COL_STATUS_IN_ROOM := Color("#0a84ff")
 const COL_STATUS_OFFLINE := Color("#6e6e73")
 const COL_STAR_ACTIVE := Color("#ffd60a")
 
+# PICO-wrist-inspired in-world glass quick panel palette
+const COL_WATCH_PANEL := Color(0.063, 0.078, 0.110, 0.86)
+const COL_WATCH_BAR := Color(0.086, 0.106, 0.149, 0.92)
+const COL_WATCH_CARD := Color(1.0, 1.0, 1.0, 0.065)
+const COL_WATCH_CYAN := Color("#33e6ff")
+const COL_WATCH_GREEN := Color("#34d399")
+const COL_WATCH_AMBER := Color("#fbbf24")
+const COL_WATCH_RED := Color("#f87171")
+
 
 static func style_menu_tab_button(btn: Button, active: bool) -> void:
 	if btn == null:
@@ -84,6 +93,42 @@ static func style_star_button(btn: Button, favorited: bool) -> void:
 		_apply_button_boxes(btn, norm, hov, hov)
 		btn.add_theme_color_override("font_color", COL_TEXT)
 		btn.add_theme_color_override("font_hover_color", Color.WHITE)
+
+
+static func style_watch_chip(btn: Button, accent: Color, active: bool = false) -> void:
+	if btn == null:
+		return
+	var bg_a := 0.22 if active else 0.10
+	var brd_a := 0.62 if active else 0.34
+	var hov_a := 0.30 if active else 0.18
+	var norm := make_flat_box(Color(accent.r, accent.g, accent.b, bg_a), Color(accent.r, accent.g, accent.b, brd_a), 10, 8, 4, 1)
+	var hov := make_flat_box(Color(accent.r, accent.g, accent.b, hov_a), Color(accent.r, accent.g, accent.b, minf(0.85, brd_a + 0.18)), 10, 8, 4, 1)
+	_apply_button_boxes(btn, norm, hov, hov)
+	var txt_col := Color.WHITE if (active and accent == Color.WHITE) else Color(lerpf(accent.r, 1.0, 0.25), lerpf(accent.g, 1.0, 0.25), lerpf(accent.b, 1.0, 0.25), 1.0)
+	btn.add_theme_color_override("font_color", txt_col if active else Color(accent.r, accent.g, accent.b, 0.92))
+	btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	btn.add_theme_color_override("font_pressed_color", Color.WHITE)
+
+
+static func style_watch_tab_button(btn: Button, active: bool) -> void:
+	if btn == null:
+		return
+	if active:
+		var act := make_flat_box(Color(COL_WATCH_CYAN.r, COL_WATCH_CYAN.g, COL_WATCH_CYAN.b, 0.18), Color(COL_WATCH_CYAN.r, COL_WATCH_CYAN.g, COL_WATCH_CYAN.b, 0.62), 14, 12, 6, 1)
+		_apply_button_boxes(btn, act, act, act)
+		btn.add_theme_color_override("font_color", Color.WHITE)
+		btn.add_theme_color_override("font_hover_color", Color.WHITE)
+		btn.add_theme_color_override("font_pressed_color", Color.WHITE)
+	else:
+		var norm := make_flat_box(Color(1.0, 1.0, 1.0, 0.03), Color.TRANSPARENT, 14, 12, 6, 0)
+		var hov := make_flat_box(Color(1.0, 1.0, 1.0, 0.08), Color(1.0, 1.0, 1.0, 0.18), 14, 12, 6, 1)
+		_apply_button_boxes(btn, norm, hov, hov)
+		btn.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.68))
+		btn.add_theme_color_override("font_hover_color", Color.WHITE)
+
+
+static func style_watch_section(panel: PanelContainer) -> void:
+	style_panel(panel, COL_WATCH_CARD, Color(1.0, 1.0, 1.0, 0.13), 12, 11, 9)
 
 
 static func make_status_dot(dot_size: int = 9, color: Color = COL_STATUS_OFFLINE) -> PanelContainer:

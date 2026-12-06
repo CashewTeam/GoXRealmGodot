@@ -7,7 +7,14 @@ const VideoSettings = preload("res://src/ui/VideoSettings.gd")
 
 signal input_blocking_changed(blocked: bool)
 signal toggle_menu_requested()
+signal toggle_quick_panel_requested()
+signal chat_compose_closed()
 signal open_dm_requested(peer_uuid: String, peer_name: String, server_id: String)
+
+const CHAT_HOLD_MS: int = 8000
+const CHAT_FADE_MS: int = 2000
+const CHAT_MAX_HISTORY: int = 100
+const CHAT_COMPOSE_VISIBLE_COUNT: int = 30
 
 var world_ctrl: WorldController = null
 
@@ -19,9 +26,13 @@ var _online_lbl: Label = null
 var _rtt_lbl: Label = null
 var _crosshair: ColorRect = null
 var _chat_box: VBoxContainer = null
-var _chat_log: RichTextLabel = null
+var _chat_bubbles_scroll: ScrollContainer = null
+var _chat_bubbles_box: VBoxContainer = null
+var _chat_input_row: HBoxContainer = null
 var _chat_input: LineEdit = null
 var _chat_send_btn: Button = null
+var _chat_entries: Array[Dictionary] = []
+var _chat_compose_open: bool = false
 
 # Tab Quick Player List Overlay
 var _tab_panel: PanelContainer = null
@@ -67,6 +78,7 @@ var _asr_transcript_lines: Array[String] = []
 var _local_coords: Vector3 = Vector3.ZERO
 var _mouse_captured: bool = false
 var _menu_open: bool = false
+var _quick_panel_open: bool = false
 var _video_settings: Dictionary = VideoSettings.default_settings()
 
 
@@ -103,11 +115,12 @@ func bind_world(wc: Node) -> void:
 
 
 func reset_for_session() -> void:
-	if _chat_log != null:
-		_chat_log.clear()
+	_clear_chat_bubbles()
+	_close_chat_compose(false)
 	_tab_panel.visible = false
 	_dm_toast_panel.visible = false
 	_menu_open = false
+	_quick_panel_open = false
 	_mic_flash_expire_msec = 0
 	_mic_flash_text = ""
 	_mic_transmitting = false
@@ -124,16 +137,17 @@ func set_menu_open(open: bool) -> void:
 	if not is_inside_tree():
 		return
 	if _tr_box != null:
-		_tr_box.visible = not open
-	if not open:
+		_tr_box.visible = not (_menu_open or _quick_panel_open)
+	if not open and not _quick_panel_open:
 		_refresh_mic_hud()
 	if open and _tab_panel != null:
 		_tab_panel.visible = false
 	var state := get_node_or_null("/root/AppState")
 	var bot_on := state != null and bool(state.bot_active)
 	if _asr_panel != null:
-		_asr_panel.visible = bot_on and not open
+		_asr_panel.visible = bot_on and not open and not _quick_panel_open
 	if open:
+		_close_chat_compose(false)
 		if world_ctrl != null and world_ctrl.local_player != null:
 			world_ctrl.local_player.release_mouse()
 		var vp := get_viewport()
@@ -144,9 +158,101 @@ func set_menu_open(open: bool) -> void:
 	_emit_blocking()
 
 
+func set_quick_panel_open(open: bool) -> void:
+	_quick_panel_open = open
+	if not is_inside_tree():
+		return
+	if _tr_box != null:
+		_tr_box.visible = not (_menu_open or _quick_panel_open)
+	if not open and not _menu_open:
+		_refresh_mic_hud()
+	if open and _tab_panel != null:
+		_tab_panel.visible = false
+	var state := get_node_or_null("/root/AppState")
+	var bot_on := state != null and bool(state.bot_active)
+	if _asr_panel != null:
+		_asr_panel.visible = bot_on and not _menu_open and not _quick_panel_open
+	if open:
+		_close_chat_compose(false)
+		if world_ctrl != null and world_ctrl.local_player != null:
+			world_ctrl.local_player.release_mouse()
+	_emit_blocking()
+
+
 func append_chat(line: String) -> void:
-	if _chat_log != null:
-		_chat_log.append_text(line + "\n")
+	append_chat_message("", line, true, 0)
+
+
+func append_chat_message(sender_name: String, text: String, is_system: bool = false, timestamp_ms: int = 0) -> void:
+	if _chat_bubbles_box == null:
+		return
+	var bubble := PanelContainer.new()
+	bubble.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	bubble.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UiTheme.style_panel(bubble, Color(0.082, 0.098, 0.133, 0.80), Color(1.0, 1.0, 1.0, 0.14), 14, 12, 7)
+
+	var rtl := RichTextLabel.new()
+	rtl.bbcode_enabled = false
+	rtl.fit_content = true
+	rtl.scroll_active = false
+	rtl.selection_enabled = false
+	rtl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rtl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var plain_text := ""
+	if is_system:
+		var sys_col := Color("#ff9c96") if text.begins_with("[服务端错误]") else Color("#b8c2cc")
+		rtl.push_font_size(12)
+		rtl.push_color(sys_col)
+		rtl.add_text(text)
+		rtl.pop()
+		rtl.pop()
+		plain_text = text
+	else:
+		var time_str := _format_chat_time(timestamp_ms)
+		var clean_sender := sender_name if not sender_name.is_empty() else "Player"
+		rtl.push_font_size(11)
+		rtl.push_color(Color("#9aa4b2"))
+		rtl.add_text(time_str + "  ")
+		rtl.pop()
+		rtl.pop()
+
+		rtl.push_font_size(13)
+		rtl.push_color(Color("#7cc0ff"))
+		rtl.push_bold()
+		rtl.add_text(clean_sender + ": ")
+		rtl.pop()
+		rtl.pop()
+		rtl.pop()
+
+		rtl.push_font_size(13)
+		rtl.push_color(Color("#ffffff"))
+		rtl.add_text(text)
+		rtl.pop()
+		rtl.pop()
+		plain_text = "%s  %s: %s" % [time_str, clean_sender, text]
+
+	rtl.custom_minimum_size = Vector2(_compute_bubble_text_width(rtl, plain_text), 0.0)
+	bubble.add_child(rtl)
+	_chat_bubbles_box.add_child(bubble)
+
+	var now_ms := Time.get_ticks_msec()
+	_chat_entries.append({
+		"node": bubble,
+		"rtl": rtl,
+		"plain_text": plain_text,
+		"created_ms": now_ms,
+		"is_system": is_system,
+	})
+	while _chat_entries.size() > CHAT_MAX_HISTORY:
+		var oldest: Dictionary = _chat_entries.pop_front()
+		var old_node := oldest.get("node", null) as Node
+		if old_node != null and is_instance_valid(old_node):
+			old_node.queue_free()
+
+	_update_chat_bubbles_fade(now_ms)
+	if is_inside_tree():
+		call_deferred("_scroll_chat_to_bottom")
 
 
 func sync_bot_vrma_ui() -> void:
@@ -159,7 +265,131 @@ func set_video_settings(settings: Dictionary) -> void:
 
 func is_input_blocking() -> bool:
 	var chat_focused := _chat_input != null and _chat_input.has_focus()
-	return chat_focused or _menu_open
+	return _chat_compose_open or chat_focused or _menu_open or _quick_panel_open
+
+
+func _is_xr_client_mode() -> bool:
+	var state := get_node_or_null("/root/AppState")
+	if state != null and state.has_method("is_xr_client_mode"):
+		return bool(state.is_xr_client_mode())
+	return false
+
+
+func _clear_chat_bubbles() -> void:
+	for entry in _chat_entries:
+		var node := entry.get("node", null) as Node
+		if node != null and is_instance_valid(node):
+			node.queue_free()
+	_chat_entries.clear()
+
+
+func _format_chat_time(timestamp_ms: int) -> String:
+	var d: Dictionary
+	if timestamp_ms > 0:
+		var unix_sec := int(timestamp_ms / 1000) if timestamp_ms >= 100000000000 else timestamp_ms
+		var tz: Dictionary = Time.get_time_zone_from_system()
+		var bias_sec: int = int(tz.get("bias", 0)) * 60
+		d = Time.get_datetime_dict_from_unix_time(unix_sec + bias_sec)
+	else:
+		d = Time.get_time_dict_from_system()
+	return "%02d:%02d:%02d" % [int(d.get("hour", 0)), int(d.get("minute", 0)), int(d.get("second", 0))]
+
+
+func _compute_bubble_text_width(rtl: RichTextLabel, plain_text: String) -> float:
+	var box_w: float = (_chat_box.offset_right - _chat_box.offset_left) if _chat_box != null else 386.0
+	var max_w: float = maxf(180.0, box_w - 34.0)
+	var f: Font = rtl.get_theme_font("normal_font") if rtl != null else null
+	if f == null:
+		f = ThemeDB.fallback_font
+	var measured: float = 56.0
+	if f != null:
+		measured = f.get_string_size(plain_text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13).x + 22.0
+	return clampf(measured, 56.0, max_w)
+
+
+func _scroll_chat_to_bottom() -> void:
+	if _chat_bubbles_scroll == null or not is_inside_tree():
+		return
+	var sb := _chat_bubbles_scroll.get_v_scroll_bar()
+	if sb != null:
+		_chat_bubbles_scroll.scroll_vertical = int(sb.max_value)
+
+
+func _open_chat_compose() -> void:
+	if _is_xr_client_mode() or _menu_open or _quick_panel_open or _chat_input_row == null:
+		return
+	_chat_compose_open = true
+	_chat_input_row.visible = true
+	if _chat_bubbles_scroll != null:
+		_chat_bubbles_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+		_chat_bubbles_scroll.mouse_filter = Control.MOUSE_FILTER_PASS
+	if world_ctrl != null and world_ctrl.local_player != null:
+		world_ctrl.local_player.release_mouse()
+	if _chat_input != null and is_inside_tree():
+		_chat_input.grab_focus()
+	_update_chat_bubbles_fade(Time.get_ticks_msec())
+	if is_inside_tree():
+		call_deferred("_scroll_chat_to_bottom")
+	_emit_blocking()
+
+
+func _close_chat_compose(emit_closed: bool = false) -> void:
+	var was_open := _chat_compose_open
+	_chat_compose_open = false
+	if _chat_input != null and _chat_input.has_focus():
+		_chat_input.release_focus()
+	if _chat_input_row != null:
+		_chat_input_row.visible = false
+	if _chat_bubbles_scroll != null:
+		_chat_bubbles_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+		_chat_bubbles_scroll.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_update_chat_bubbles_fade(Time.get_ticks_msec())
+	_emit_blocking()
+	if emit_closed and was_open:
+		chat_compose_closed.emit()
+
+
+func _on_chat_focus_lost() -> void:
+	if not _chat_compose_open or not is_inside_tree():
+		return
+	if _chat_input != null and _chat_input.has_focus():
+		return
+	if _chat_input_row != null and _chat_input_row.visible:
+		var vp := get_viewport()
+		if vp != null and _chat_input_row.get_global_rect().has_point(vp.get_mouse_position()):
+			return
+	_close_chat_compose(not _menu_open and not _quick_panel_open)
+
+
+func _update_chat_bubbles_fade(now_ms: int) -> void:
+	var n := _chat_entries.size()
+	if _chat_compose_open:
+		var start_idx := maxi(0, n - CHAT_COMPOSE_VISIBLE_COUNT)
+		for i in range(n):
+			var node := _chat_entries[i].get("node", null) as CanvasItem
+			if node == null or not is_instance_valid(node):
+				continue
+			if i >= start_idx:
+				node.visible = true
+				node.modulate.a = 1.0
+			else:
+				node.visible = false
+				node.modulate.a = 0.0
+		return
+	for entry in _chat_entries:
+		var node := entry.get("node", null) as CanvasItem
+		if node == null or not is_instance_valid(node):
+			continue
+		var age := now_ms - int(entry.get("created_ms", 0))
+		if age < CHAT_HOLD_MS:
+			node.visible = true
+			node.modulate.a = 1.0
+		elif age < CHAT_HOLD_MS + CHAT_FADE_MS:
+			node.visible = true
+			node.modulate.a = clampf(1.0 - float(age - CHAT_HOLD_MS) / float(CHAT_FADE_MS), 0.0, 1.0)
+		else:
+			node.visible = false
+			node.modulate.a = 0.0
 
 
 func _emit_blocking() -> void:
@@ -179,8 +409,12 @@ func _apply_responsive_layout() -> void:
 		return
 	var compact: bool = w < 1120.0
 	if _chat_box != null:
-		_chat_box.offset_right = 264.0 if compact else 354.0
-		_chat_box.offset_top = -196.0 if h < 700.0 else -220.0
+		_chat_box.offset_right = 310.0 if compact else 400.0
+		_chat_box.offset_top = -250.0 if h < 700.0 else -300.0
+		for entry in _chat_entries:
+			var rtl := entry.get("rtl", null) as RichTextLabel
+			if rtl != null and is_instance_valid(rtl):
+				rtl.custom_minimum_size = Vector2(_compute_bubble_text_width(rtl, str(entry.get("plain_text", ""))), 0.0)
 
 
 func _build_ui() -> void:
@@ -257,45 +491,56 @@ func _build_ui() -> void:
 	_crosshair.visible = false
 	add_child(_crosshair)
 
-	# 4. Bottom-Left Transparent Chat Stream
+	# 4. Bottom-Left Floating Fading Chat Bubbles + Auto-Hide Desktop Compose Bar
 	_chat_box = VBoxContainer.new()
 	_chat_box.anchor_left = 0.0
 	_chat_box.anchor_right = 0.0
 	_chat_box.anchor_top = 1.0
 	_chat_box.anchor_bottom = 1.0
 	_chat_box.offset_left = 14
-	_chat_box.offset_right = 354
-	_chat_box.offset_top = -220
+	_chat_box.offset_right = 400
+	_chat_box.offset_top = -300
 	_chat_box.offset_bottom = -14
+	_chat_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_chat_box.add_theme_constant_override("separation", 6)
 	add_child(_chat_box)
 
-	var chat_panel := PanelContainer.new()
-	chat_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	UiTheme.style_panel(chat_panel, UiTheme.COL_HUD_CHAT, UiTheme.COL_BORDER, 10, 10, 8)
-	_chat_box.add_child(chat_panel)
-	_chat_log = RichTextLabel.new()
-	_chat_log.scroll_following = true
-	_chat_log.bbcode_enabled = false
-	_chat_log.add_theme_font_size_override("normal_font_size", 12)
-	chat_panel.add_child(_chat_log)
+	_chat_bubbles_scroll = ScrollContainer.new()
+	_chat_bubbles_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chat_bubbles_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_chat_bubbles_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_chat_bubbles_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	_chat_bubbles_scroll.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_chat_box.add_child(_chat_bubbles_scroll)
 
-	var chat_row := HBoxContainer.new()
-	chat_row.add_theme_constant_override("separation", 6)
-	_chat_box.add_child(chat_row)
+	_chat_bubbles_box = VBoxContainer.new()
+	_chat_bubbles_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chat_bubbles_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_chat_bubbles_box.alignment = BoxContainer.ALIGNMENT_END
+	_chat_bubbles_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_chat_bubbles_box.add_theme_constant_override("separation", 6)
+	_chat_bubbles_scroll.add_child(_chat_bubbles_box)
+
+	_chat_input_row = HBoxContainer.new()
+	_chat_input_row.add_theme_constant_override("separation", 6)
+	_chat_input_row.visible = false
+	_chat_box.add_child(_chat_input_row)
+
 	_chat_input = LineEdit.new()
-	_chat_input.placeholder_text = "按 [T] 输入聊天消息，Enter 发送，ESC 取消..."
+	_chat_input.placeholder_text = "输入聊天消息，Enter 发送，ESC 取消..."
 	_chat_input.max_length = 500
 	_chat_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chat_input.text_submitted.connect(_on_chat_submitted)
 	_chat_input.focus_entered.connect(_emit_blocking)
-	_chat_input.focus_exited.connect(_emit_blocking)
-	chat_row.add_child(_chat_input)
+	_chat_input.focus_exited.connect(func() -> void: call_deferred("_on_chat_focus_lost"))
+	_chat_input_row.add_child(_chat_input)
+
 	_chat_send_btn = Button.new()
 	_chat_send_btn.text = "发送"
+	_chat_send_btn.focus_mode = Control.FOCUS_NONE
 	UiTheme.style_primary_button(_chat_send_btn)
 	_chat_send_btn.pressed.connect(func() -> void: await _on_chat_submitted(_chat_input.text))
-	chat_row.add_child(_chat_send_btn)
+	_chat_input_row.add_child(_chat_send_btn)
 
 	# 5. Tab Player List Overlay
 	_tab_panel = PanelContainer.new()
@@ -518,7 +763,10 @@ func _bind_signals() -> void:
 	state.room_switched.connect(func(_e: Dictionary) -> void: _refresh_all())
 	state.pong_received.connect(func(_r: int) -> void: _refresh_top_stats())
 	state.chat_received.connect(func(msg: Dictionary) -> void:
-		append_chat("%s: %s" % [str(msg.get("name", msg.get("playerName", "Player"))), str(msg.get("text", ""))])
+		var sender_name := str(msg.get("name", msg.get("playerName", "Player")))
+		var text := str(msg.get("text", ""))
+		var ts := int(msg.get("timestamp", 0))
+		append_chat_message(sender_name, text, false, ts)
 	)
 	state.player_photo_received.connect(func(photo: Dictionary) -> void:
 		var who := str(photo.get("name", "Player #%d" % int(photo.get("playerId", 0))))
@@ -538,6 +786,7 @@ func _bind_signals() -> void:
 
 func _process(_delta: float) -> void:
 	var now_ms := Time.get_ticks_msec()
+	_update_chat_bubbles_fade(now_ms)
 	if _dm_toast_panel != null and _dm_toast_panel.visible and _dm_toast_expire_msec > 0:
 		if now_ms >= _dm_toast_expire_msec:
 			_dm_toast_panel.visible = false
@@ -626,10 +875,19 @@ func _is_text_input_focused() -> bool:
 func _input(event: InputEvent) -> void:
 	if not visible or not is_inside_tree():
 		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.pressed and _chat_compose_open and not _menu_open and not _quick_panel_open:
+			var inside_chat := _chat_input_row != null and _chat_input_row.visible and _chat_input_row.get_global_rect().has_point(mb.position)
+			var inside_scroll := _chat_bubbles_scroll != null and _chat_bubbles_scroll.visible and _chat_bubbles_scroll.get_global_rect().has_point(mb.position)
+			if not inside_chat and not inside_scroll:
+				_close_chat_compose(true)
+				get_viewport().set_input_as_handled()
+				return
 	if event is InputEventKey:
 		var k := event as InputEventKey
 		var text_focused := _is_text_input_focused()
-		if k.keycode == KEY_TAB and not text_focused and not _menu_open:
+		if k.keycode == KEY_TAB and not text_focused and not _menu_open and not _quick_panel_open and not _chat_compose_open:
 			if k.pressed and not k.echo:
 				_tab_panel.visible = true
 				_refresh_all()
@@ -641,19 +899,22 @@ func _input(event: InputEvent) -> void:
 		if not k.pressed or k.echo:
 			return
 		if k.keycode == KEY_ESCAPE:
-			if _chat_input != null and _chat_input.has_focus():
-				_chat_input.release_focus()
-				_emit_blocking()
+			if _chat_compose_open or (_chat_input != null and _chat_input.has_focus()):
+				_close_chat_compose(true)
+				get_viewport().set_input_as_handled()
+			elif _quick_panel_open and not text_focused:
+				toggle_quick_panel_requested.emit()
 				get_viewport().set_input_as_handled()
 			elif not text_focused:
 				toggle_menu_requested.emit()
 				get_viewport().set_input_as_handled()
-		elif k.keycode == KEY_T and not text_focused and not _menu_open:
-			if world_ctrl != null and world_ctrl.local_player != null:
-				world_ctrl.local_player.release_mouse()
-			_chat_input.grab_focus()
-			_emit_blocking()
+		elif k.keycode == KEY_E and not text_focused and not _chat_compose_open and not _menu_open:
+			toggle_quick_panel_requested.emit()
 			get_viewport().set_input_as_handled()
+		elif k.keycode == KEY_T and not text_focused and not _menu_open and not _quick_panel_open:
+			if not _is_xr_client_mode():
+				_open_chat_compose()
+				get_viewport().set_input_as_handled()
 
 
 func _refresh_all() -> void:
@@ -719,11 +980,11 @@ func _on_chat_submitted(text: String) -> void:
 		var client := get_node_or_null("/root/BridgeClient")
 		if client != null:
 			var resp: Dictionary = await client.send_chat(trimmed)
-			if bool(resp.get("ok", false)):
+			if not is_inside_tree():
+				return
+			if bool(resp.get("ok", false)) and _chat_input != null:
 				_chat_input.text = ""
-	if _chat_input != null:
-		_chat_input.release_focus()
-	_emit_blocking()
+	_close_chat_compose(true)
 
 
 func _on_leave_room_pressed() -> void:

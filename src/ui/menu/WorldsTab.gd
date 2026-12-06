@@ -2,7 +2,6 @@ class_name WorldsTab
 extends MarginContainer
 
 const UiTheme = preload("res://src/ui/UiTheme.gd")
-const SeatingMath = preload("res://src/world/SeatingMath.gd")
 
 signal status_feedback(msg: String, is_err: bool)
 signal open_embedded_settings_requested()
@@ -15,21 +14,6 @@ var _servers_scroll: ScrollContainer = null
 var _servers_box: VBoxContainer = null
 var _emb_status_lbl: Label = null
 var _emb_toggle_btn: Button = null
-
-var _active_room_card: PanelContainer = null
-var _active_room_title: Label = null
-var _layout_round_btn: Button = null
-var _layout_side_btn: Button = null
-var _radius_slider: HSlider = null
-var _radius_val_lbl: Label = null
-var _seat_grid: GridContainer = null
-var _seat_buttons: Array[Button] = []
-var _world_default_btn: Button = null
-var _world_xr_btn: Button = null
-var _world_usd_btn: Button = null
-var _world_sub_chk: CheckBox = null
-var _xr_labels_chk: CheckBox = null
-var _xr_wire_chk: CheckBox = null
 
 var _sel_srv_title: Label = null
 var _sel_srv_sub: Label = null
@@ -192,145 +176,6 @@ func _build_ui() -> void:
 	var rv := VBoxContainer.new()
 	rv.add_theme_constant_override("separation", 10)
 	right_panel.add_child(rv)
-
-	# Active Room Quick Control Card (visible only when in a room)
-	_active_room_card = PanelContainer.new()
-	_active_room_card.visible = false
-	UiTheme.style_panel(_active_room_card, Color(0.039, 0.518, 1.0, 0.10), Color(0.039, 0.518, 1.0, 0.35), 9, 12, 10)
-	rv.add_child(_active_room_card)
-
-	var av := VBoxContainer.new()
-	av.add_theme_constant_override("separation", 6)
-	_active_room_card.add_child(av)
-
-	var ah := HBoxContainer.new()
-	ah.add_theme_constant_override("separation", 8)
-	av.add_child(ah)
-	_active_room_title = Label.new()
-	_active_room_title.text = "当前房间: #0 Public Lobby"
-	_active_room_title.add_theme_font_size_override("font_size", 13)
-	_active_room_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ah.add_child(_active_room_title)
-
-	var leave_btn := Button.new()
-	leave_btn.text = "离开房间"
-	leave_btn.add_theme_font_size_override("font_size", 11)
-	UiTheme.style_danger_button(leave_btn)
-	leave_btn.pressed.connect(_on_leave_room_pressed)
-	ah.add_child(leave_btn)
-
-	var ctrl_row := HFlowContainer.new()
-	ctrl_row.add_theme_constant_override("h_separation", 8)
-	ctrl_row.add_theme_constant_override("v_separation", 6)
-	av.add_child(ctrl_row)
-
-	var lay_box := HBoxContainer.new()
-	lay_box.add_theme_constant_override("separation", 4)
-	ctrl_row.add_child(lay_box)
-	_layout_round_btn = Button.new()
-	_layout_round_btn.text = "圆桌"
-	_layout_round_btn.toggle_mode = true
-	_layout_round_btn.add_theme_font_size_override("font_size", 11)
-	_layout_round_btn.pressed.connect(func() -> void: _apply_room_layout(0))
-	lay_box.add_child(_layout_round_btn)
-	_layout_side_btn = Button.new()
-	_layout_side_btn.text = "并排"
-	_layout_side_btn.toggle_mode = true
-	_layout_side_btn.add_theme_font_size_override("font_size", 11)
-	_layout_side_btn.pressed.connect(func() -> void: _apply_room_layout(1))
-	lay_box.add_child(_layout_side_btn)
-
-	_radius_slider = HSlider.new()
-	_radius_slider.min_value = 0.6
-	_radius_slider.max_value = 3.0
-	_radius_slider.step = 0.05
-	_radius_slider.custom_minimum_size = Vector2(90, 0)
-	_radius_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_radius_slider.drag_ended.connect(func(changed: bool) -> void:
-		if changed:
-			_apply_room_radius(_radius_slider.value)
-	)
-	_radius_slider.value_changed.connect(func(v: float) -> void:
-		if _radius_val_lbl != null:
-			_radius_val_lbl.text = "%.2fm" % v
-	)
-	lay_box.add_child(_radius_slider)
-	_radius_val_lbl = Label.new()
-	_radius_val_lbl.text = "1.13m"
-	_radius_val_lbl.add_theme_font_size_override("font_size", 11)
-	_radius_val_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
-	lay_box.add_child(_radius_val_lbl)
-
-	var w_box := HBoxContainer.new()
-	w_box.add_theme_constant_override("separation", 4)
-	ctrl_row.add_child(w_box)
-	_world_default_btn = Button.new()
-	_world_default_btn.text = "默认世界"
-	_world_default_btn.toggle_mode = true
-	_world_default_btn.add_theme_font_size_override("font_size", 11)
-	_world_default_btn.pressed.connect(func() -> void: _apply_world_type(0))
-	w_box.add_child(_world_default_btn)
-	_world_xr_btn = Button.new()
-	_world_xr_btn.text = "XR 扫描"
-	_world_xr_btn.toggle_mode = true
-	_world_xr_btn.add_theme_font_size_override("font_size", 11)
-	_world_xr_btn.pressed.connect(func() -> void: _apply_world_type(1))
-	w_box.add_child(_world_xr_btn)
-	_world_usd_btn = Button.new()
-	_world_usd_btn.text = "USD 预留"
-	_world_usd_btn.toggle_mode = true
-	_world_usd_btn.add_theme_font_size_override("font_size", 11)
-	_world_usd_btn.pressed.connect(func() -> void: _apply_world_type(2))
-	w_box.add_child(_world_usd_btn)
-
-	_world_sub_chk = CheckBox.new()
-	_world_sub_chk.text = "订阅世界"
-	_world_sub_chk.button_pressed = true
-	_world_sub_chk.add_theme_font_size_override("font_size", 11)
-	_world_sub_chk.toggled.connect(func(on: bool) -> void:
-		var s := get_node_or_null("/root/AppState")
-		if s != null:
-			s.set_world_subscribed_state(on)
-		if not on and world_ctrl != null and world_ctrl.xr_mesh_world != null:
-			world_ctrl.xr_mesh_world.clear()
-		var c := get_node_or_null("/root/BridgeClient")
-		if c != null:
-			await c.set_world_subscribed(on)
-	)
-	ctrl_row.add_child(_world_sub_chk)
-
-	_xr_labels_chk = CheckBox.new()
-	_xr_labels_chk.text = "语义标签"
-	_xr_labels_chk.button_pressed = true
-	_xr_labels_chk.add_theme_font_size_override("font_size", 11)
-	_xr_labels_chk.toggled.connect(func(on: bool) -> void:
-		if world_ctrl != null and world_ctrl.xr_mesh_world != null:
-			world_ctrl.xr_mesh_world.set_labels_visible(on)
-	)
-	ctrl_row.add_child(_xr_labels_chk)
-
-	_xr_wire_chk = CheckBox.new()
-	_xr_wire_chk.text = "线框"
-	_xr_wire_chk.add_theme_font_size_override("font_size", 11)
-	_xr_wire_chk.toggled.connect(func(on: bool) -> void:
-		if world_ctrl != null and world_ctrl.xr_mesh_world != null:
-			world_ctrl.xr_mesh_world.set_wireframe_enabled(on)
-	)
-	ctrl_row.add_child(_xr_wire_chk)
-
-	var seat_row := HBoxContainer.new()
-	seat_row.add_theme_constant_override("separation", 6)
-	av.add_child(seat_row)
-	var sl := Label.new()
-	sl.text = "快速选座:"
-	sl.add_theme_font_size_override("font_size", 11)
-	sl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
-	seat_row.add_child(sl)
-	_seat_grid = GridContainer.new()
-	_seat_grid.columns = 8
-	_seat_grid.add_theme_constant_override("h_separation", 4)
-	_seat_grid.add_theme_constant_override("v_separation", 4)
-	seat_row.add_child(_seat_grid)
 
 	# Selected Server Header + Create Room
 	var rh := HBoxContainer.new()
@@ -520,11 +365,7 @@ func _bind_signals() -> void:
 	state.connected.connect(func(_w: Dictionary) -> void: _render_all())
 	state.room_left.connect(func(_r: String) -> void: _render_all())
 	state.disconnected.connect(func(_r: String) -> void: _render_all())
-	state.room_switched.connect(func(_e: Dictionary) -> void: _render_active_room())
-	state.room_layout_updated.connect(func(_e: Dictionary) -> void: _render_active_room())
-	state.room_world_updated.connect(func(_e: Dictionary) -> void: _render_active_room())
-	state.players_changed.connect(func() -> void: _render_active_room())
-	state.seat_updated.connect(func(_e: Dictionary) -> void: _render_active_room())
+	state.room_switched.connect(func(_e: Dictionary) -> void: _render_rooms())
 
 
 func refresh() -> void:
@@ -582,7 +423,6 @@ func _render_all() -> void:
 	_ensure_selected_server()
 	_render_embedded_status()
 	_render_servers()
-	_render_active_room()
 	_render_rooms()
 
 
@@ -734,66 +574,6 @@ func _render_servers() -> void:
 		sub.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 		sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		cv.add_child(sub)
-
-
-func _render_active_room() -> void:
-	if not is_inside_tree() or _active_room_card == null:
-		return
-	var state := get_node_or_null("/root/AppState")
-	if state == null or not bool(state.session_connected):
-		_active_room_card.visible = false
-		return
-	_active_room_card.visible = true
-	var rname := str(state.room_name) if not str(state.room_name).is_empty() else "Public Lobby"
-	_active_room_title.text = "当前房间: #%d %s (%d/%d 人)" % [int(state.room_id), rname, state.players.size(), int(state.room_max_players)]
-
-	var is_round := int(state.room_layout_type) == 0
-	_layout_round_btn.set_pressed_no_signal(is_round)
-	_layout_side_btn.set_pressed_no_signal(not is_round)
-	UiTheme.style_toggle_chip(_layout_round_btn, is_round)
-	UiTheme.style_toggle_chip(_layout_side_btn, not is_round)
-	_radius_slider.set_value_no_signal(float(state.room_round_radius))
-	_radius_val_lbl.text = "%.2fm" % float(state.room_round_radius)
-	_radius_slider.visible = is_round
-	_radius_val_lbl.visible = is_round
-
-	var wt := int(state.room_world_type)
-	_world_default_btn.set_pressed_no_signal(wt == 0)
-	_world_xr_btn.set_pressed_no_signal(wt == 1)
-	_world_usd_btn.set_pressed_no_signal(wt == 2)
-	UiTheme.style_toggle_chip(_world_default_btn, wt == 0)
-	UiTheme.style_toggle_chip(_world_xr_btn, wt == 1)
-	UiTheme.style_toggle_chip(_world_usd_btn, wt == 2)
-	_world_sub_chk.set_pressed_no_signal(bool(state.world_subscribed))
-
-	for ch in _seat_grid.get_children():
-		ch.queue_free()
-	_seat_buttons.clear()
-	var total := maxi(4, int(state.room_max_players))
-	var occ: Dictionary = {}
-	for pid in state.players.keys():
-		var p: Dictionary = state.players[pid]
-		occ[int(p.get("seatIndex", -1))] = int(pid)
-	for i in range(total):
-		var sb := Button.new()
-		sb.text = "#%d" % i
-		sb.custom_minimum_size = Vector2(36, 26)
-		sb.add_theme_font_size_override("font_size", 11)
-		if i == int(state.local_seat_index):
-			UiTheme.style_seat_button(sb, "mine")
-		elif occ.has(i):
-			sb.disabled = true
-			UiTheme.style_seat_button(sb, "occupied")
-		else:
-			UiTheme.style_seat_button(sb, "empty")
-		var cap_i := i
-		sb.pressed.connect(func() -> void:
-			var client := get_node_or_null("/root/BridgeClient")
-			if client != null:
-				await client.select_seat(cap_i)
-		)
-		_seat_grid.add_child(sb)
-		_seat_buttons.append(sb)
 
 
 func _render_rooms() -> void:
@@ -1101,29 +881,3 @@ func _on_toggle_embedded_pressed() -> void:
 		else:
 			status_feedback.emit("启动本地服务器失败: " + str(resp.get("error", "")), true)
 	_emb_toggle_btn.disabled = false
-
-
-func _on_leave_room_pressed() -> void:
-	var client := get_node_or_null("/root/BridgeClient")
-	if client != null:
-		await client.leave_room()
-		await client.get_connections()
-
-
-func _apply_room_layout(lt: int) -> void:
-	var client := get_node_or_null("/root/BridgeClient")
-	if client != null:
-		await client.update_room_layout(lt, float(_radius_slider.value))
-
-
-func _apply_room_radius(rad: float) -> void:
-	var client := get_node_or_null("/root/BridgeClient")
-	var state := get_node_or_null("/root/AppState")
-	if client != null and state != null:
-		await client.update_room_layout(int(state.room_layout_type), rad)
-
-
-func _apply_world_type(wt: int) -> void:
-	var client := get_node_or_null("/root/BridgeClient")
-	if client != null:
-		await client.update_room_world("set_type", wt, "")
