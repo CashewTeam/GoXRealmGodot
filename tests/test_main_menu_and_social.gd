@@ -64,6 +64,7 @@ func _test_menu_layout_and_social_ui() -> bool:
 		"connections": [
 			{"id": "srv-1", "name": "Alpha", "addr": "127.0.0.1:25545", "state": "connected", "inRoom": false, "rttMs": 2, "rooms": [{"roomId": 0, "name": "Lobby", "playerCount": 1, "maxPlayers": 7}]},
 			{"id": "srv-2", "name": "Beta", "addr": "127.0.0.1:25546", "state": "connected", "inRoom": false, "rttMs": 4, "rooms": [{"roomId": 1, "name": "Lounge", "playerCount": 3, "maxPlayers": 8}]},
+			{"id": "srv-3", "name": "Gamma", "addr": "127.0.0.1:25547", "state": "disconnected", "inRoom": false, "rooms": [{"roomId": 2, "name": "OfflineHidden", "playerCount": 0, "maxPlayers": 4}]},
 		],
 	})
 	st.apply_friends_payload({
@@ -165,6 +166,38 @@ func _test_menu_layout_and_social_ui() -> bool:
 			host.queue_free()
 			if created_st: st.queue_free()
 			return false
+
+	# Verify WorldsTab unified "所有" list aggregates connected servers & filters by server
+	if not _assert_true(menu._worlds_tab._selected_server_id == "__all__", "WorldsTab should default to __all__ filter, got: " + menu._worlds_tab._selected_server_id):
+		host.queue_free()
+		if created_st: st.queue_free()
+		return false
+	var all_rooms_txt := _collect_label_text(menu._worlds_tab._rooms_box)
+	if not _assert_true(("Lobby" in all_rooms_txt) and ("Lounge" in all_rooms_txt) and ("Alpha" in all_rooms_txt) and ("Beta" in all_rooms_txt) and (not ("OfflineHidden" in all_rooms_txt)), "WorldsTab '所有' list should include all connected server rooms and exclude disconnected ones: " + all_rooms_txt):
+		host.queue_free()
+		if created_st: st.queue_free()
+		return false
+	await menu._worlds_tab._select_server("srv-1")
+	await process_frame
+	var srv1_txt := _collect_label_text(menu._worlds_tab._rooms_box)
+	if not _assert_true(("Lobby" in srv1_txt) and (not ("Lounge" in srv1_txt)), "Filtering by srv-1 should only show Alpha rooms: " + srv1_txt):
+		host.queue_free()
+		if created_st: st.queue_free()
+		return false
+	await menu._worlds_tab._select_server("srv-2")
+	await process_frame
+	var srv2_txt := _collect_label_text(menu._worlds_tab._rooms_box)
+	if not _assert_true(("Lounge" in srv2_txt) and (not ("Lobby" in srv2_txt)), "Filtering by srv-2 should only show Beta rooms: " + srv2_txt):
+		host.queue_free()
+		if created_st: st.queue_free()
+		return false
+	menu._worlds_tab._all_filter_btn.pressed.emit()
+	await process_frame
+	var restored_all_txt := _collect_label_text(menu._worlds_tab._rooms_box)
+	if not _assert_true(menu._worlds_tab._selected_server_id == "__all__" and ("Lobby" in restored_all_txt) and ("Lounge" in restored_all_txt), "Clicking '所有' filter button should restore unified connected room list: " + restored_all_txt):
+		host.queue_free()
+		if created_st: st.queue_free()
+		return false
 
 	# Verify WorldsTab & SettingsTab embedded server toggle symmetry + no "快速创建" + autoStart checkbox
 	var worlds_btns := _collect_button_text(menu._worlds_tab)

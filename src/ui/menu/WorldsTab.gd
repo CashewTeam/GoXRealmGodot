@@ -6,12 +6,15 @@ const UiTheme = preload("res://src/ui/UiTheme.gd")
 signal status_feedback(msg: String, is_err: bool)
 signal open_embedded_settings_requested()
 
+const FILTER_ALL_SERVERS: String = "__all__"
+
 var world_ctrl: Node = null
 
 var _split_box: HBoxContainer = null
 var _left_col: PanelContainer = null
 var _servers_scroll: ScrollContainer = null
 var _servers_box: VBoxContainer = null
+var _all_filter_btn: Button = null
 var _emb_status_lbl: Label = null
 var _emb_toggle_btn: Button = null
 
@@ -21,7 +24,7 @@ var _refresh_rooms_btn: Button = null
 var _create_room_btn: Button = null
 var _rooms_box: VBoxContainer = null
 
-var _selected_server_id: String = ""
+var _selected_server_id: String = FILTER_ALL_SERVERS
 var _lan_servers: Array = []
 
 # Dialogs
@@ -34,6 +37,7 @@ var _srv_pwd_edit: LineEdit = null
 var _srv_auto_chk: CheckBox = null
 
 var _room_dlg: AcceptDialog = null
+var _room_server_opt: OptionButton = null
 var _room_name_edit: LineEdit = null
 var _room_max_spin: SpinBox = null
 var _room_layout_opt: OptionButton = null
@@ -263,6 +267,11 @@ func _build_dialogs() -> void:
 	rmv.custom_minimum_size = Vector2(340, 0)
 	rmv.add_theme_constant_override("separation", 8)
 	_room_dlg.add_child(rmv)
+	var srv_lbl := Label.new()
+	srv_lbl.text = "目标服务器:"
+	rmv.add_child(srv_lbl)
+	_room_server_opt = OptionButton.new()
+	rmv.add_child(_room_server_opt)
 	_room_name_edit = _add_labeled_edit(rmv, "房间名称:", "例如: 休闲茶室")
 	var mx_lbl := Label.new()
 	mx_lbl.text = "人数上限:"
@@ -357,7 +366,8 @@ func _bind_signals() -> void:
 		return
 	state.server_connections_updated.connect(func(_c: Array) -> void: _render_all())
 	state.server_rooms_updated.connect(func(sid: String, _r: Array) -> void:
-		if sid == _selected_server_id or _selected_server_id.is_empty():
+		if _selected_server_id == FILTER_ALL_SERVERS or sid == _selected_server_id or _selected_server_id.is_empty():
+			_render_servers()
 			_render_rooms()
 	)
 	state.embedded_status_updated.connect(func(_st: Dictionary) -> void: _render_embedded_status())
@@ -375,8 +385,46 @@ func refresh() -> void:
 	var client := get_node_or_null("/root/BridgeClient")
 	if client != null and client.transport != null:
 		await client.get_connections()
-		if not _selected_server_id.is_empty():
-			await client.get_server_rooms(_selected_server_id)
+		if not is_inside_tree():
+			return
+		await _refresh_rooms_for_selection(client)
+
+
+func _refresh_rooms_for_selection(client: Node) -> Dictionary:
+	if _selected_server_id == FILTER_ALL_SERVERS or _selected_server_id.is_empty():
+		var conns := _get_connected_connections()
+		var last_resp: Dictionary = {"ok": true}
+		for c_var in conns:
+			var c: Dictionary = c_var
+			var sid := str(c.get("id", ""))
+			if sid.is_empty():
+				continue
+			var resp: Dictionary = await client.get_server_rooms(sid)
+			if not is_inside_tree():
+				return resp
+			if not bool(resp.get("ok", false)):
+				last_resp = resp
+		return last_resp
+	return await client.get_server_rooms(_selected_server_id)
+
+
+func _get_rooms_for_conn(conn: Dictionary, state: Node) -> Array:
+	var sid := str(conn.get("id", ""))
+	if state != null and not sid.is_empty() and state.server_rooms_by_id.has(sid):
+		var cached: Variant = state.server_rooms_by_id[sid]
+		if typeof(cached) == TYPE_ARRAY:
+			return cached
+	if typeof(conn.get("rooms", null)) == TYPE_ARRAY:
+		return conn["rooms"]
+	return []
+
+
+func _get_connected_connections() -> Array:
+	var out: Array = []
+	for c_var in _get_effective_connections():
+		if typeof(c_var) == TYPE_DICTIONARY and str((c_var as Dictionary).get("state", "")) == "connected":
+			out.append(c_var)
+	return out
 
 
 func _get_effective_connections() -> Array:
@@ -427,25 +475,14 @@ func _render_all() -> void:
 
 
 func _ensure_selected_server() -> void:
-	var conns := _get_effective_connections()
-	if conns.is_empty():
-		_selected_server_id = ""
+	if _selected_server_id.is_empty() or _selected_server_id == FILTER_ALL_SERVERS:
+		_selected_server_id = FILTER_ALL_SERVERS
 		return
+	var conns := _get_effective_connections()
 	for c_var in conns:
 		if typeof(c_var) == TYPE_DICTIONARY and str((c_var as Dictionary).get("id", "")) == _selected_server_id:
 			return
-	var state := get_node_or_null("/root/AppState")
-	if state != null and not str(state.active_server_id).is_empty():
-		for c_var in conns:
-			if typeof(c_var) == TYPE_DICTIONARY and str((c_var as Dictionary).get("id", "")) == state.active_server_id:
-				_selected_server_id = state.active_server_id
-				return
-	for c_var in conns:
-		if typeof(c_var) == TYPE_DICTIONARY and str((c_var as Dictionary).get("state", "")) == "connected":
-			_selected_server_id = str((c_var as Dictionary).get("id", ""))
-			return
-	if typeof(conns[0]) == TYPE_DICTIONARY:
-		_selected_server_id = str((conns[0] as Dictionary).get("id", ""))
+	_selected_server_id = FILTER_ALL_SERVERS
 
 
 func _render_embedded_status() -> void:
@@ -479,9 +516,50 @@ func _render_servers() -> void:
 	if _servers_box == null:
 		return
 	for ch in _servers_box.get_children():
+		_servers_box.remove_child(ch)
 		ch.queue_free()
+	_all_filter_btn = null
 
+	var state := get_node_or_null("/root/AppState")
 	var conns := _get_effective_connections()
+	var connected_conns := _get_connected_connections()
+	var total_rooms := 0
+	for cc_var in connected_conns:
+		total_rooms += _get_rooms_for_conn(cc_var as Dictionary, state).size()
+
+	# Always render "所有" filter at top of server list
+	var is_all_sel := (_selected_server_id == FILTER_ALL_SERVERS)
+	var all_card := PanelContainer.new()
+	UiTheme.style_panel(all_card, UiTheme.COL_MENU_CARD_ACTIVE if is_all_sel else UiTheme.COL_MENU_CARD, UiTheme.COL_ACCENT if is_all_sel else UiTheme.COL_BORDER, 8, 10, 8)
+	_servers_box.add_child(all_card)
+
+	var av := VBoxContainer.new()
+	av.add_theme_constant_override("separation", 4)
+	all_card.add_child(av)
+
+	var atop := HBoxContainer.new()
+	atop.add_theme_constant_override("separation", 6)
+	av.add_child(atop)
+	atop.add_child(UiTheme.make_status_dot(9, UiTheme.COL_STATUS_ONLINE if not connected_conns.is_empty() else UiTheme.COL_STATUS_OFFLINE))
+
+	_all_filter_btn = Button.new()
+	_all_filter_btn.text = "所有"
+	_all_filter_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_all_filter_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	UiTheme.style_nav_button(_all_filter_btn, is_all_sel)
+	_all_filter_btn.pressed.connect(func() -> void: _select_server(FILTER_ALL_SERVERS))
+	atop.add_child(_all_filter_btn)
+
+	var asub := Label.new()
+	if connected_conns.is_empty():
+		asub.text = "暂无已连接服务端"
+	else:
+		asub.text = "%d 台已连接 · 共 %d 个房间" % [connected_conns.size(), total_rooms]
+	asub.add_theme_font_size_override("font_size", 11)
+	asub.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	asub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	av.add_child(asub)
+
 	if conns.is_empty():
 		var empty_lbl := Label.new()
 		empty_lbl.text = "暂无已保存服务器。\n点击「+ 添加」或「启动本地服务器」。"
@@ -491,7 +569,6 @@ func _render_servers() -> void:
 		_servers_box.add_child(empty_lbl)
 		return
 
-	var state := get_node_or_null("/root/AppState")
 	for c_var in conns:
 		if typeof(c_var) != TYPE_DICTIONARY:
 			continue
@@ -554,7 +631,7 @@ func _render_servers() -> void:
 		top.add_child(conn_btn)
 
 		var sub := Label.new()
-		var rooms_arr: Array = c.get("rooms", []) if typeof(c.get("rooms")) == TYPE_ARRAY else []
+		var rooms_arr := _get_rooms_for_conn(c, state)
 		var rtt := int(c.get("rttMs", -1))
 		var status_txt := "离线"
 		if in_room:
@@ -580,12 +657,50 @@ func _render_rooms() -> void:
 	if not is_inside_tree() or _rooms_box == null:
 		return
 	for ch in _rooms_box.get_children():
+		_rooms_box.remove_child(ch)
 		ch.queue_free()
+
+	var state := get_node_or_null("/root/AppState")
+	if _selected_server_id == FILTER_ALL_SERVERS or _selected_server_id.is_empty():
+		var connected_conns := _get_connected_connections()
+		var items: Array = []
+		for cc_var in connected_conns:
+			var cc: Dictionary = cc_var
+			for r_var in _get_rooms_for_conn(cc, state):
+				if typeof(r_var) == TYPE_DICTIONARY:
+					items.append({"conn": cc, "room": r_var})
+		_sel_srv_title.text = "所有 — 房间列表"
+		if connected_conns.is_empty():
+			_sel_srv_sub.text = "当前暂无已连接的服务器"
+			_refresh_rooms_btn.disabled = true
+			_create_room_btn.disabled = true
+			var hint := Label.new()
+			hint.text = "当前没有已连接的服务器。请在左侧点击「连接」或「启动本地服务器」。"
+			hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			hint.add_theme_font_size_override("font_size", 12)
+			hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+			_rooms_box.add_child(hint)
+			return
+		_sel_srv_sub.text = "已连接 %d 台服务器 · 共 %d 个房间" % [connected_conns.size(), items.size()]
+		_refresh_rooms_btn.disabled = false
+		_create_room_btn.disabled = false
+		if items.is_empty():
+			var hint := Label.new()
+			hint.text = "已连接的服务器暂无房间列表数据，点击「刷新房间」或「+ 新建房间」。"
+			hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			hint.add_theme_font_size_override("font_size", 12)
+			hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+			_rooms_box.add_child(hint)
+			return
+		for item_var in items:
+			var item: Dictionary = item_var
+			_add_room_card(item["conn"] as Dictionary, item["room"] as Dictionary, state, true)
+		return
 
 	var conn := _find_conn(_selected_server_id)
 	if conn.is_empty():
-		_sel_srv_title.text = "世界与房间浏览器"
-		_sel_srv_sub.text = "请在左侧添加、连接或新建一台服务器"
+		_sel_srv_title.text = "所有 — 房间列表"
+		_sel_srv_sub.text = "当前暂无已连接的服务器"
 		_refresh_rooms_btn.disabled = true
 		_create_room_btn.disabled = true
 		return
@@ -597,15 +712,7 @@ func _render_rooms() -> void:
 	_refresh_rooms_btn.disabled = false
 	_create_room_btn.disabled = false
 
-	var state := get_node_or_null("/root/AppState")
-	var rooms: Array = []
-	if state != null and state.server_rooms_by_id.has(sid):
-		var cached: Variant = state.server_rooms_by_id[sid]
-		if typeof(cached) == TYPE_ARRAY:
-			rooms = cached
-	elif typeof(conn.get("rooms", null)) == TYPE_ARRAY:
-		rooms = conn["rooms"]
-
+	var rooms := _get_rooms_for_conn(conn, state)
 	if rooms.is_empty():
 		var hint := Label.new()
 		if st_str != "connected":
@@ -621,62 +728,72 @@ func _render_rooms() -> void:
 	for r_var in rooms:
 		if typeof(r_var) != TYPE_DICTIONARY:
 			continue
-		var r: Dictionary = r_var
-		var rid := int(r.get("roomId", 0))
-		var rname := str(r.get("name", "Public Lobby" if rid == 0 else "Room #%d" % rid))
-		var pcount := int(r.get("playerCount", 0))
-		var max_p := int(r.get("maxPlayers", 7))
-		var layout_txt := "并排" if int(r.get("layoutType", 0)) == 1 else "圆桌"
-		var wt := int(r.get("worldType", 0))
-		var world_txt := "XR扫描" if wt == 1 else ("USD" if wt == 2 else "虚拟场景")
-		var is_current: bool = state != null and bool(state.session_connected) and state.active_server_id == sid and int(state.room_id) == rid
+		_add_room_card(conn, r_var as Dictionary, state, false)
 
-		var card := PanelContainer.new()
-		UiTheme.style_panel(card, UiTheme.COL_MENU_CARD_ACTIVE if is_current else UiTheme.COL_MENU_CARD, UiTheme.COL_ACCENT if is_current else UiTheme.COL_BORDER, 9, 12, 10)
-		_rooms_box.add_child(card)
 
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 10)
-		card.add_child(row)
+func _add_room_card(conn: Dictionary, r: Dictionary, state: Node, show_server_tag: bool) -> void:
+	var sid := str(conn.get("id", ""))
+	var rid := int(r.get("roomId", 0))
+	var rname := str(r.get("name", "Public Lobby" if rid == 0 else "Room #%d" % rid))
+	var pcount := int(r.get("playerCount", 0))
+	var max_p := int(r.get("maxPlayers", 7))
+	var layout_txt := "并排" if int(r.get("layoutType", 0)) == 1 else "圆桌"
+	var wt := int(r.get("worldType", 0))
+	var world_txt := "XR扫描" if wt == 1 else ("USD" if wt == 2 else "虚拟场景")
+	var is_current: bool = state != null and bool(state.session_connected) and state.active_server_id == sid and int(state.room_id) == rid
 
-		var info := VBoxContainer.new()
-		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		info.add_theme_constant_override("separation", 3)
-		row.add_child(info)
+	var card := PanelContainer.new()
+	UiTheme.style_panel(card, UiTheme.COL_MENU_CARD_ACTIVE if is_current else UiTheme.COL_MENU_CARD, UiTheme.COL_ACCENT if is_current else UiTheme.COL_BORDER, 9, 12, 10)
+	_rooms_box.add_child(card)
 
-		var title := Label.new()
-		title.text = "#%d · %s" % [rid, rname]
-		title.add_theme_font_size_override("font_size", 14)
-		title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		info.add_child(title)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	card.add_child(row)
 
-		var meta := Label.new()
+	var info := VBoxContainer.new()
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info.add_theme_constant_override("separation", 3)
+	row.add_child(info)
+
+	var title := Label.new()
+	title.text = "#%d · %s" % [rid, rname]
+	title.add_theme_font_size_override("font_size", 14)
+	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	info.add_child(title)
+
+	var meta := Label.new()
+	if show_server_tag:
+		var srv_prefix := "[本地] " if bool(conn.get("isEmbedded", false)) else ""
+		var srv_name := "%s%s" % [srv_prefix, str(conn.get("name", conn.get("addr", sid)))]
+		meta.text = "服务器: %s  ·  玩家 %d / %d  ·  布局: %s  ·  世界: %s" % [srv_name, pcount, max_p, layout_txt, world_txt]
+	else:
 		meta.text = "玩家 %d / %d  ·  布局: %s  ·  世界: %s" % [pcount, max_p, layout_txt, world_txt]
-		meta.add_theme_font_size_override("font_size", 11)
-		meta.add_theme_color_override("font_color", UiTheme.COL_MUTED)
-		info.add_child(meta)
+	meta.add_theme_font_size_override("font_size", 11)
+	meta.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	meta.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	info.add_child(meta)
 
-		var join_btn := Button.new()
-		join_btn.custom_minimum_size = Vector2(96, 32)
-		if is_current:
-			join_btn.text = "当前房间"
-			join_btn.disabled = true
-		else:
-			join_btn.text = "进入房间"
-			UiTheme.style_primary_button(join_btn)
-			var cap_rid := rid
-			var cap_conn := conn
-			join_btn.pressed.connect(func() -> void: await _join_room(cap_conn, cap_rid))
-		row.add_child(join_btn)
+	var join_btn := Button.new()
+	join_btn.custom_minimum_size = Vector2(96, 32)
+	if is_current:
+		join_btn.text = "当前房间"
+		join_btn.disabled = true
+	else:
+		join_btn.text = "进入房间"
+		UiTheme.style_primary_button(join_btn)
+		var cap_rid := rid
+		var cap_conn := conn
+		join_btn.pressed.connect(func() -> void: await _join_room(cap_conn, cap_rid))
+	row.add_child(join_btn)
 
 
 func _select_server(sid: String) -> void:
-	_selected_server_id = sid
+	_selected_server_id = FILTER_ALL_SERVERS if sid.is_empty() else sid
 	_render_servers()
 	_render_rooms()
 	var client := get_node_or_null("/root/BridgeClient")
-	if client != null and not sid.is_empty():
-		await client.get_server_rooms(sid)
+	if client != null:
+		await _refresh_rooms_for_selection(client)
 
 
 func _connect_server_item(c: Dictionary) -> void:
@@ -735,12 +852,10 @@ func _on_password_confirmed() -> void:
 
 
 func _on_refresh_selected_rooms() -> void:
-	if _selected_server_id.is_empty():
-		return
 	var client := get_node_or_null("/root/BridgeClient")
 	if client == null:
 		return
-	var resp: Dictionary = await client.get_server_rooms(_selected_server_id)
+	var resp: Dictionary = await _refresh_rooms_for_selection(client)
 	if not bool(resp.get("ok", false)):
 		status_feedback.emit("刷新房间失败: " + str(resp.get("error", "")), true)
 	else:
@@ -748,15 +863,48 @@ func _on_refresh_selected_rooms() -> void:
 
 
 func _open_create_room_dialog() -> void:
-	if _selected_server_id.is_empty():
+	if _room_server_opt == null:
 		return
+	_room_server_opt.clear()
+	var added_sids: Dictionary = {}
+	var preselect_idx := 0
+	for c_var in _get_connected_connections():
+		var c: Dictionary = c_var
+		var sid := str(c.get("id", ""))
+		if sid.is_empty() or added_sids.has(sid):
+			continue
+		added_sids[sid] = true
+		var prefix := "[本地] " if bool(c.get("isEmbedded", false)) else ""
+		var idx := _room_server_opt.item_count
+		_room_server_opt.add_item("%s%s (%s)" % [prefix, str(c.get("name", sid)), str(c.get("addr", ""))])
+		_room_server_opt.set_item_metadata(idx, sid)
+		if sid == _selected_server_id:
+			preselect_idx = idx
+	if _selected_server_id != FILTER_ALL_SERVERS and not _selected_server_id.is_empty() and not added_sids.has(_selected_server_id):
+		var sel_conn := _find_conn(_selected_server_id)
+		if not sel_conn.is_empty():
+			var idx := _room_server_opt.item_count
+			_room_server_opt.add_item("%s (%s)" % [str(sel_conn.get("name", _selected_server_id)), str(sel_conn.get("addr", ""))])
+			_room_server_opt.set_item_metadata(idx, _selected_server_id)
+			preselect_idx = idx
+	if _room_server_opt.item_count == 0:
+		status_feedback.emit("请先连接至少一台服务器后再创建房间", true)
+		return
+	_room_server_opt.select(preselect_idx)
 	_room_name_edit.text = "新房间"
-	_room_dlg.popup_centered(Vector2i(380, 310))
+	_room_dlg.popup_centered(Vector2i(380, 355))
 
 
 func _on_create_room_confirmed() -> void:
 	var client := get_node_or_null("/root/BridgeClient")
-	if client == null or _selected_server_id.is_empty():
+	if client == null:
+		return
+	var target_sid := ""
+	if _room_server_opt != null and _room_server_opt.selected >= 0 and _room_server_opt.selected < _room_server_opt.item_count:
+		target_sid = str(_room_server_opt.get_item_metadata(_room_server_opt.selected))
+	if target_sid.is_empty() and _selected_server_id != FILTER_ALL_SERVERS:
+		target_sid = _selected_server_id
+	if target_sid.is_empty():
 		return
 	var rname := _room_name_edit.text.strip_edges()
 	if rname.is_empty():
@@ -768,11 +916,12 @@ func _on_create_room_confirmed() -> void:
 		"roundRadius": float(_room_radius_spin.value),
 		"worldType": _room_world_opt.get_selected_id(),
 	}
-	var resp: Dictionary = await client.create_server_room(_selected_server_id, payload)
+	var resp: Dictionary = await client.create_server_room(target_sid, payload)
 	if not bool(resp.get("ok", false)):
 		status_feedback.emit("创建房间失败: " + str(resp.get("error", "")), true)
 	else:
 		status_feedback.emit("已创建房间「%s」" % rname, false)
+		_render_servers()
 		_render_rooms()
 
 
@@ -875,7 +1024,6 @@ func _on_toggle_embedded_pressed() -> void:
 		var resp: Dictionary = await client.start_embedded_server()
 		if bool(resp.get("ok", false)):
 			await client.get_connections()
-			_selected_server_id = "__embedded__"
 			_render_all()
 			status_feedback.emit("本地服务器已启动并自动接入", false)
 		else:
