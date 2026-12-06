@@ -1,0 +1,1083 @@
+class_name SettingsTab
+extends MarginContainer
+
+const UiTheme = preload("res://src/ui/UiTheme.gd")
+const VideoSettings = preload("res://src/ui/VideoSettings.gd")
+
+signal video_settings_changed(settings: Dictionary)
+signal status_feedback(msg: String, is_err: bool)
+
+var world_ctrl: Node = null
+
+var _nav_col: PanelContainer = null
+var _nav_btns: Dictionary = {} # section_id -> Button
+var _sections: Dictionary = {} # section_id -> VBoxContainer
+var _current_section: String = "profile"
+
+# 1. Profile & Camera
+var _profile_opt: OptionButton = null
+var _profile_name_edit: LineEdit = null
+var _profile_uuid_lbl: Label = null
+var _camera_opt: OptionButton = null
+
+# 2. Video Settings
+var _video_settings: Dictionary = VideoSettings.default_settings()
+var _suppress_video: bool = false
+var _win_mode_btns: Dictionary = {}
+var _fs_res_opt: OptionButton = null
+var _render_scale_slider: HSlider = null
+var _render_scale_lbl: Label = null
+var _aa_opt: OptionButton = null
+var _aniso_opt: OptionButton = null
+
+# 3. Audio & Voice
+var _mic_toggle_btn: Button = null
+var _mic_mute_btn: Button = null
+var _mic_device_opt: OptionButton = null
+var _voice_mode_opt: OptionButton = null
+var _loopback_chk: CheckBox = null
+var _out_mute_chk: CheckBox = null
+var _voice_status_lbl: Label = null
+var _voice_meter: ProgressBar = null
+
+# 4. Embedded Server
+var _emb_name_edit: LineEdit = null
+var _emb_port_spin: SpinBox = null
+var _emb_pwd_edit: LineEdit = null
+var _emb_max_spin: SpinBox = null
+var _emb_layout_opt: OptionButton = null
+var _emb_voice_dist_spin: SpinBox = null
+var _emb_lan_chk: CheckBox = null
+var _emb_status_lbl: Label = null
+var _emb_toggle_btn: Button = null
+
+# 5. Bot Mode
+var _bot_banner_lbl: Label = null
+var _bot_toggle_btn: Button = null
+var _bot_listen_edit: LineEdit = null
+var _bot_token_edit: LineEdit = null
+var _bot_vmc_mode_opt: OptionButton = null
+var _bot_vmc_udp_chk: CheckBox = null
+var _bot_vmc_addr_edit: LineEdit = null
+var _bot_mute_out_chk: CheckBox = null
+var _bot_low_power_chk: CheckBox = null
+var _bot_asr_chk: CheckBox = null
+var _bot_asr_bin_edit: LineEdit = null
+var _bot_asr_model_edit: LineEdit = null
+var _bot_asr_thresh_spin: SpinBox = null
+var _bot_asr_min_spin: SpinBox = null
+var _bot_asr_silence_spin: SpinBox = null
+var _bot_asr_threads_spin: SpinBox = null
+var _bot_asr_ws_edit: LineEdit = null
+var _bot_latest_status: Dictionary = {}
+
+# 6. Server Manager
+var _srv_box: VBoxContainer = null
+var _srv_add_dlg: AcceptDialog = null
+var _srv_edit_id: String = ""
+var _srv_name_edit: LineEdit = null
+var _srv_host_edit: LineEdit = null
+var _srv_port_spin: SpinBox = null
+var _srv_pwd_edit: LineEdit = null
+var _srv_auto_chk: CheckBox = null
+
+
+func _ready() -> void:
+	add_theme_constant_override("margin_left", 14)
+	add_theme_constant_override("margin_right", 14)
+	add_theme_constant_override("margin_top", 12)
+	add_theme_constant_override("margin_bottom", 12)
+	_build_ui()
+	_build_dialogs()
+	_bind_signals()
+	select_section("profile")
+	call_deferred("refresh")
+
+
+func bind_world(wc: Node) -> void:
+	world_ctrl = wc
+	if world_ctrl != null and world_ctrl.voice_engine != null:
+		var ve: Node = world_ctrl.voice_engine
+		if not ve.local_activity.is_connected(_on_voice_activity):
+			ve.local_activity.connect(_on_voice_activity)
+	_refresh_mic_devices()
+	_sync_audio_controls()
+
+
+func has_open_modal() -> bool:
+	return _srv_add_dlg != null and _srv_add_dlg.visible
+
+
+func select_section(section_id: String) -> void:
+	_current_section = section_id
+	for k in _nav_btns.keys():
+		UiTheme.style_nav_button(_nav_btns[k], str(k) == section_id)
+	for k in _sections.keys():
+		(_sections[k] as Control).visible = (str(k) == section_id)
+
+
+func set_video_settings(settings: Dictionary) -> void:
+	_video_settings = VideoSettings.normalize_settings(settings)
+	_sync_video_controls()
+
+
+func apply_bot_status(st: Dictionary, sync_inputs: bool = true) -> void:
+	if st.is_empty():
+		return
+	_bot_latest_status = st.duplicate(true)
+	var edition := str(st.get("edition", "sidecar"))
+	var active := bool(st.get("active", false))
+	var eff_addr := str(st.get("effectiveListenAddr", "127.0.0.1:25600"))
+	var cfg: Dictionary = st.get("config", {}) if typeof(st.get("config")) == TYPE_DICTIONARY else {}
+	if _bot_banner_lbl != null:
+		_bot_banner_lbl.text = ("● 当前为 AI Bot 托管模式 (%s)" % eff_addr) if active else "○ 当前为普通玩家模式 (关闭 Bot)"
+		_bot_banner_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE if active else UiTheme.COL_MUTED)
+	if _bot_toggle_btn != null:
+		_bot_toggle_btn.visible = (edition != "bot" and edition != "desktop")
+		_bot_toggle_btn.text = "关闭 Bot 模式" if active else "开启 Bot 模式"
+	if sync_inputs and _bot_listen_edit != null:
+		_bot_listen_edit.text = str(cfg.get("listenAddr", "127.0.0.1:25600"))
+		_bot_token_edit.text = str(cfg.get("authToken", ""))
+		var bmode := str(cfg.get("vmcBlendMode", "upper_body"))
+		_bot_vmc_mode_opt.select(1 if bmode == "full" else 0)
+		_bot_vmc_udp_chk.button_pressed = bool(cfg.get("vmcUdpEnabled", false))
+		_bot_vmc_addr_edit.text = str(cfg.get("vmcUdpAddr", "127.0.0.1:39539"))
+		_bot_mute_out_chk.button_pressed = bool(cfg.get("muteOutputAudio", true))
+		_bot_low_power_chk.button_pressed = bool(cfg.get("lowPowerRender", true))
+		_bot_asr_chk.button_pressed = bool(cfg.get("asrEnabled", false))
+		_bot_asr_bin_edit.text = str(cfg.get("asrBinPath", "assets/asr/sherpa-onnx-online-websocket-server.exe"))
+		_bot_asr_model_edit.text = str(cfg.get("asrModelDir", "assets/asr/streaming-zipformer-zh-en"))
+		_bot_asr_thresh_spin.value = float(cfg.get("asrVadThreshold", 0.020))
+		_bot_asr_min_spin.value = float(cfg.get("asrMinSpeechMs", 200))
+		_bot_asr_silence_spin.value = float(cfg.get("asrVadSilenceMs", 1000))
+		_bot_asr_threads_spin.value = float(cfg.get("asrNumThreads", 2))
+		_bot_asr_ws_edit.text = str(cfg.get("asrWsUrl", ""))
+
+
+func _build_ui() -> void:
+	var split := HBoxContainer.new()
+	split.add_theme_constant_override("separation", 12)
+	add_child(split)
+
+	_nav_col = PanelContainer.new()
+	_nav_col.custom_minimum_size = Vector2(180, 0)
+	_nav_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	UiTheme.style_panel(_nav_col, UiTheme.COL_MENU_SIDEBAR, UiTheme.COL_BORDER, 10, 8, 10)
+	split.add_child(_nav_col)
+
+	var nv := VBoxContainer.new()
+	nv.add_theme_constant_override("separation", 6)
+	_nav_col.add_child(nv)
+
+	var nav_defs := [
+		["profile", "角色配置"],
+		["video", "视频设置"],
+		["audio", "语音与音频"],
+		["embedded", "内置服务端"],
+		["bot", "Bot 模式"],
+		["servers", "服务器连接管理"],
+	]
+	for item in nav_defs:
+		var sid := str(item[0])
+		var btn := Button.new()
+		btn.text = str(item[1])
+		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn.custom_minimum_size = Vector2(0, 34)
+		btn.pressed.connect(func() -> void: select_section(sid))
+		nv.add_child(btn)
+		_nav_btns[sid] = btn
+
+	var detail_panel := PanelContainer.new()
+	detail_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	detail_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	UiTheme.style_panel(detail_panel, UiTheme.COL_MENU_SIDEBAR, UiTheme.COL_BORDER, 10, 14, 12)
+	split.add_child(detail_panel)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	detail_panel.add_child(scroll)
+
+	var content := VBoxContainer.new()
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.add_theme_constant_override("separation", 12)
+	scroll.add_child(content)
+
+	_build_profile_section(content)
+	_build_video_section(content)
+	_build_audio_section(content)
+	_build_embedded_section(content)
+	_build_bot_section(content)
+	_build_servers_section(content)
+
+
+func _new_section(parent: VBoxContainer, sec_id: String, title_txt: String) -> VBoxContainer:
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 10)
+	v.visible = false
+	parent.add_child(v)
+	var lbl := Label.new()
+	lbl.text = title_txt
+	lbl.add_theme_font_size_override("font_size", 16)
+	v.add_child(lbl)
+	v.add_child(HSeparator.new())
+	_sections[sec_id] = v
+	return v
+
+
+func _build_profile_section(parent: VBoxContainer) -> void:
+	var v := _new_section(parent, "profile", "角色档案与视角配置")
+	var row1 := HBoxContainer.new()
+	row1.add_theme_constant_override("separation", 8)
+	v.add_child(row1)
+	_profile_opt = OptionButton.new()
+	_profile_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_profile_opt.item_selected.connect(_on_profile_selected)
+	row1.add_child(_profile_opt)
+	var new_btn := Button.new()
+	new_btn.text = "+ 新建角色"
+	new_btn.pressed.connect(_on_create_profile)
+	row1.add_child(new_btn)
+	var del_btn := Button.new()
+	del_btn.text = "删除"
+	UiTheme.style_danger_button(del_btn)
+	del_btn.pressed.connect(_on_delete_profile)
+	row1.add_child(del_btn)
+
+	var row2 := HBoxContainer.new()
+	row2.add_theme_constant_override("separation", 8)
+	v.add_child(row2)
+	row2.add_child(_mk_lbl("玩家昵称:"))
+	_profile_name_edit = LineEdit.new()
+	_profile_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row2.add_child(_profile_name_edit)
+	var save_btn := Button.new()
+	save_btn.text = "保存昵称"
+	UiTheme.style_primary_button(save_btn)
+	save_btn.pressed.connect(_on_save_profile_name)
+	row2.add_child(save_btn)
+
+	_profile_uuid_lbl = Label.new()
+	_profile_uuid_lbl.text = "UUID: --"
+	_profile_uuid_lbl.add_theme_font_size_override("font_size", 11)
+	_profile_uuid_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	v.add_child(_profile_uuid_lbl)
+
+	var row3 := HBoxContainer.new()
+	row3.add_theme_constant_override("separation", 8)
+	v.add_child(row3)
+	row3.add_child(_mk_lbl("默认相机视角:"))
+	_camera_opt = OptionButton.new()
+	_camera_opt.add_item("第三人称 (Third-Person)", 0)
+	_camera_opt.set_item_metadata(0, "third")
+	_camera_opt.add_item("第一人称 (First-Person)", 1)
+	_camera_opt.set_item_metadata(1, "first")
+	_camera_opt.item_selected.connect(func(idx: int) -> void:
+		var m := str(_camera_opt.get_item_metadata(idx))
+		var client := get_node_or_null("/root/BridgeClient")
+		if client != null:
+			await client.save_camera_mode(m)
+	)
+	row3.add_child(_camera_opt)
+
+
+func _build_video_section(parent: VBoxContainer) -> void:
+	var v := _new_section(parent, "video", "视频与渲染设置")
+	v.add_child(_mk_lbl("窗口模式:"))
+	var seg := HBoxContainer.new()
+	seg.add_theme_constant_override("separation", 6)
+	v.add_child(seg)
+	for opt in VideoSettings.WINDOW_MODE_OPTIONS:
+		var mid := str(opt["id"])
+		var btn := Button.new()
+		btn.text = str(opt["label"])
+		btn.toggle_mode = true
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var cap_m := mid
+		btn.pressed.connect(func() -> void:
+			if _suppress_video:
+				return
+			_video_settings["window_mode"] = cap_m
+			_video_settings = VideoSettings.normalize_settings(_video_settings)
+			_sync_video_controls()
+			video_settings_changed.emit(_video_settings.duplicate(true))
+		)
+		seg.add_child(btn)
+		_win_mode_btns[mid] = btn
+
+	var fs_row := HBoxContainer.new()
+	fs_row.add_theme_constant_override("separation", 8)
+	v.add_child(fs_row)
+	fs_row.add_child(_mk_lbl("全屏分辨率:"))
+	_fs_res_opt = OptionButton.new()
+	_fs_res_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_fs_res_opt.item_selected.connect(func(idx: int) -> void:
+		if _suppress_video or idx < 0:
+			return
+		_video_settings["fullscreen_resolution"] = str(_fs_res_opt.get_item_metadata(idx))
+		_video_settings = VideoSettings.normalize_settings(_video_settings)
+		video_settings_changed.emit(_video_settings.duplicate(true))
+	)
+	fs_row.add_child(_fs_res_opt)
+
+	var rs_row := HBoxContainer.new()
+	rs_row.add_theme_constant_override("separation", 8)
+	v.add_child(rs_row)
+	rs_row.add_child(_mk_lbl("3D 渲染缩放:"))
+	_render_scale_slider = HSlider.new()
+	_render_scale_slider.min_value = 0.5
+	_render_scale_slider.max_value = 2.0
+	_render_scale_slider.step = 0.05
+	_render_scale_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_render_scale_slider.value_changed.connect(func(val: float) -> void:
+		if _suppress_video:
+			return
+		_video_settings["render_scale"] = snappedf(clampf(val, 0.5, 2.0), 0.05)
+		_render_scale_lbl.text = "%d%%" % roundi(float(_video_settings["render_scale"]) * 100.0)
+		video_settings_changed.emit(_video_settings.duplicate(true))
+	)
+	rs_row.add_child(_render_scale_slider)
+	_render_scale_lbl = Label.new()
+	_render_scale_lbl.text = "100%"
+	_render_scale_lbl.custom_minimum_size = Vector2(46, 0)
+	rs_row.add_child(_render_scale_lbl)
+
+	var aa_row := HBoxContainer.new()
+	aa_row.add_theme_constant_override("separation", 8)
+	v.add_child(aa_row)
+	aa_row.add_child(_mk_lbl("抗锯齿模式:"))
+	_aa_opt = OptionButton.new()
+	_aa_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for opt in VideoSettings.AA_OPTIONS:
+		_aa_opt.add_item(str(opt["label"]))
+		_aa_opt.set_item_metadata(_aa_opt.item_count - 1, str(opt["id"]))
+	_aa_opt.item_selected.connect(func(idx: int) -> void:
+		if _suppress_video or idx < 0:
+			return
+		_video_settings["aa_mode"] = str(_aa_opt.get_item_metadata(idx))
+		_video_settings = VideoSettings.normalize_settings(_video_settings)
+		video_settings_changed.emit(_video_settings.duplicate(true))
+	)
+	aa_row.add_child(_aa_opt)
+
+	var an_row := HBoxContainer.new()
+	an_row.add_theme_constant_override("separation", 8)
+	v.add_child(an_row)
+	an_row.add_child(_mk_lbl("各向异性过滤:"))
+	_aniso_opt = OptionButton.new()
+	_aniso_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for opt in VideoSettings.ANISOTROPY_OPTIONS:
+		_aniso_opt.add_item(str(opt["label"]), int(opt["id"]))
+	_aniso_opt.item_selected.connect(func(idx: int) -> void:
+		if _suppress_video or idx < 0:
+			return
+		_video_settings["anisotropy"] = _aniso_opt.get_item_id(idx)
+		_video_settings = VideoSettings.normalize_settings(_video_settings)
+		video_settings_changed.emit(_video_settings.duplicate(true))
+	)
+	an_row.add_child(_aniso_opt)
+
+	var rst_btn := Button.new()
+	rst_btn.text = "恢复默认视频设置"
+	rst_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	rst_btn.pressed.connect(func() -> void:
+		_video_settings = VideoSettings.default_settings()
+		_sync_video_controls()
+		video_settings_changed.emit(_video_settings.duplicate(true))
+	)
+	v.add_child(rst_btn)
+	_sync_video_controls()
+
+
+func _build_audio_section(parent: VBoxContainer) -> void:
+	var v := _new_section(parent, "audio", "语音与音频设置")
+	var r1 := HBoxContainer.new()
+	r1.add_theme_constant_override("separation", 8)
+	v.add_child(r1)
+	_mic_toggle_btn = Button.new()
+	_mic_toggle_btn.text = "开启麦克风"
+	UiTheme.style_primary_button(_mic_toggle_btn)
+	_mic_toggle_btn.pressed.connect(_on_toggle_mic)
+	r1.add_child(_mic_toggle_btn)
+
+	_mic_mute_btn = Button.new()
+	_mic_mute_btn.text = "静音"
+	_mic_mute_btn.disabled = true
+	_mic_mute_btn.pressed.connect(_on_toggle_mic_mute)
+	r1.add_child(_mic_mute_btn)
+
+	var r_dev := HBoxContainer.new()
+	r_dev.add_theme_constant_override("separation", 8)
+	v.add_child(r_dev)
+	r_dev.add_child(_mk_lbl("输入设备:"))
+	_mic_device_opt = OptionButton.new()
+	_mic_device_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_mic_device_opt.item_selected.connect(func(idx: int) -> void:
+		if world_ctrl != null and world_ctrl.voice_engine != null:
+			world_ctrl.voice_engine.set_input_device(_mic_device_opt.get_item_text(idx))
+	)
+	r_dev.add_child(_mic_device_opt)
+	var ref_btn := Button.new()
+	ref_btn.text = "刷新设备"
+	ref_btn.pressed.connect(_refresh_mic_devices)
+	r_dev.add_child(ref_btn)
+
+	var r_mode := HBoxContainer.new()
+	r_mode.add_theme_constant_override("separation", 8)
+	v.add_child(r_mode)
+	r_mode.add_child(_mk_lbl("收音模式:"))
+	_voice_mode_opt = OptionButton.new()
+	_voice_mode_opt.add_item("自由麦 (VAD 自动激活)", 0)
+	_voice_mode_opt.add_item("按键说话 (按住 V)", 1)
+	_voice_mode_opt.item_selected.connect(func(idx: int) -> void:
+		if world_ctrl != null and world_ctrl.voice_engine != null:
+			world_ctrl.voice_engine.set_mode("ptt" if idx == 1 else "vad")
+	)
+	r_mode.add_child(_voice_mode_opt)
+
+	var chk_row := HBoxContainer.new()
+	chk_row.add_theme_constant_override("separation", 16)
+	v.add_child(chk_row)
+	_loopback_chk = CheckBox.new()
+	_loopback_chk.text = "开启耳返自检"
+	_loopback_chk.toggled.connect(func(on: bool) -> void:
+		if world_ctrl != null and world_ctrl.voice_engine != null:
+			world_ctrl.voice_engine.set_loopback_test(on)
+	)
+	chk_row.add_child(_loopback_chk)
+	_out_mute_chk = CheckBox.new()
+	_out_mute_chk.text = "全局静音所有玩家输出"
+	_out_mute_chk.toggled.connect(func(on: bool) -> void:
+		if world_ctrl != null and world_ctrl.voice_engine != null:
+			world_ctrl.voice_engine.set_output_muted(on)
+	)
+	chk_row.add_child(_out_mute_chk)
+
+	_voice_status_lbl = Label.new()
+	_voice_status_lbl.text = "语音状态：未开启"
+	_voice_status_lbl.add_theme_font_size_override("font_size", 12)
+	v.add_child(_voice_status_lbl)
+
+	_voice_meter = ProgressBar.new()
+	_voice_meter.custom_minimum_size = Vector2(0, 10)
+	_voice_meter.show_percentage = false
+	v.add_child(_voice_meter)
+
+
+func _build_embedded_section(parent: VBoxContainer) -> void:
+	var v := _new_section(parent, "embedded", "本地内置服务端配置")
+	_emb_name_edit = _mk_edit_row(v, "服务器名称:", "VRMLan Embedded")
+	var pr := HBoxContainer.new()
+	pr.add_theme_constant_override("separation", 8)
+	v.add_child(pr)
+	pr.add_child(_mk_lbl("监听端口:"))
+	_emb_port_spin = SpinBox.new()
+	_emb_port_spin.min_value = 1024
+	_emb_port_spin.max_value = 65535
+	_emb_port_spin.value = 25545
+	pr.add_child(_emb_port_spin)
+	pr.add_child(_mk_lbl("大厅人数上限:"))
+	_emb_max_spin = SpinBox.new()
+	_emb_max_spin.min_value = 2
+	_emb_max_spin.max_value = 64
+	_emb_max_spin.value = 8
+	pr.add_child(_emb_max_spin)
+
+	_emb_pwd_edit = _mk_edit_row(v, "连接密码 (留空无密码):", "")
+	_emb_pwd_edit.secret = true
+
+	var lr := HBoxContainer.new()
+	lr.add_theme_constant_override("separation", 8)
+	v.add_child(lr)
+	lr.add_child(_mk_lbl("默认座位布局:"))
+	_emb_layout_opt = OptionButton.new()
+	_emb_layout_opt.add_item("Round (圆桌)", 0)
+	_emb_layout_opt.add_item("Side-by-Side (并排)", 1)
+	lr.add_child(_emb_layout_opt)
+	lr.add_child(_mk_lbl("语音衰减距离 (0=不限):"))
+	_emb_voice_dist_spin = SpinBox.new()
+	_emb_voice_dist_spin.min_value = 0
+	_emb_voice_dist_spin.max_value = 100
+	_emb_voice_dist_spin.step = 0.5
+	lr.add_child(_emb_voice_dist_spin)
+
+	_emb_lan_chk = CheckBox.new()
+	_emb_lan_chk.text = "启用 UDP 局域网广播发现"
+	_emb_lan_chk.button_pressed = true
+	v.add_child(_emb_lan_chk)
+
+	_emb_status_lbl = Label.new()
+	_emb_status_lbl.text = "状态：未启动"
+	_emb_status_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	v.add_child(_emb_status_lbl)
+
+	var br := HBoxContainer.new()
+	br.add_theme_constant_override("separation", 8)
+	v.add_child(br)
+	var save_btn := Button.new()
+	save_btn.text = "保存配置"
+	save_btn.pressed.connect(_on_save_embedded_cfg)
+	br.add_child(save_btn)
+	_emb_toggle_btn = Button.new()
+	_emb_toggle_btn.text = "启动内置服务器"
+	UiTheme.style_primary_button(_emb_toggle_btn)
+	_emb_toggle_btn.pressed.connect(_on_toggle_embedded_server)
+	br.add_child(_emb_toggle_btn)
+
+
+func _build_bot_section(parent: VBoxContainer) -> void:
+	var v := _new_section(parent, "bot", "AI Bot 自动化与 MCP / VMC / ASR 配置")
+	var banner := HBoxContainer.new()
+	banner.add_theme_constant_override("separation", 8)
+	v.add_child(banner)
+	_bot_banner_lbl = Label.new()
+	_bot_banner_lbl.text = "○ 当前为普通玩家模式"
+	_bot_banner_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	banner.add_child(_bot_banner_lbl)
+	_bot_toggle_btn = Button.new()
+	_bot_toggle_btn.text = "开启 Bot 模式"
+	UiTheme.style_primary_button(_bot_toggle_btn)
+	_bot_toggle_btn.pressed.connect(_on_toggle_bot)
+	banner.add_child(_bot_toggle_btn)
+	var mcp_btn := Button.new()
+	mcp_btn.text = "复制 MCP JSON"
+	mcp_btn.pressed.connect(_on_copy_mcp)
+	banner.add_child(mcp_btn)
+
+	_bot_listen_edit = _mk_edit_row(v, "Bot API / MCP 监听地址 (仅回环):", "127.0.0.1:25600")
+	var tr := HBoxContainer.new()
+	tr.add_theme_constant_override("separation", 6)
+	v.add_child(tr)
+	tr.add_child(_mk_lbl("Bearer Token:"))
+	_bot_token_edit = LineEdit.new()
+	_bot_token_edit.editable = false
+	_bot_token_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tr.add_child(_bot_token_edit)
+	var cpy := Button.new()
+	cpy.text = "复制"
+	cpy.pressed.connect(func() -> void: DisplayServer.clipboard_set(_bot_token_edit.text); status_feedback.emit("已复制 Token", false))
+	tr.add_child(cpy)
+	var reg := Button.new()
+	reg.text = "重置"
+	reg.pressed.connect(func() -> void:
+		var client := get_node_or_null("/root/BridgeClient")
+		if client != null:
+			var r: Dictionary = await client.save_bot_config({"regenerateToken": true})
+			if bool(r.get("ok", false)):
+				apply_bot_status(r.get("data", {}), true)
+	)
+	tr.add_child(reg)
+
+	var vmcr := HBoxContainer.new()
+	vmcr.add_theme_constant_override("separation", 8)
+	v.add_child(vmcr)
+	vmcr.add_child(_mk_lbl("外部 VMC 混合模式:"))
+	_bot_vmc_mode_opt = OptionButton.new()
+	_bot_vmc_mode_opt.add_item("upper_body (上半身)", 0)
+	_bot_vmc_mode_opt.add_item("full (全身)", 1)
+	vmcr.add_child(_bot_vmc_mode_opt)
+	_bot_vmc_udp_chk = CheckBox.new()
+	_bot_vmc_udp_chk.text = "接收外部 VMC UDP"
+	vmcr.add_child(_bot_vmc_udp_chk)
+	_bot_vmc_addr_edit = LineEdit.new()
+	_bot_vmc_addr_edit.placeholder_text = "127.0.0.1:39539"
+	_bot_vmc_addr_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vmcr.add_child(_bot_vmc_addr_edit)
+
+	var optr := HBoxContainer.new()
+	optr.add_theme_constant_override("separation", 16)
+	v.add_child(optr)
+	_bot_mute_out_chk = CheckBox.new()
+	_bot_mute_out_chk.text = "Bot 模式静音扬声器输出"
+	optr.add_child(_bot_mute_out_chk)
+	_bot_low_power_chk = CheckBox.new()
+	_bot_low_power_chk.text = "启用低功耗降帧渲染"
+	optr.add_child(_bot_low_power_chk)
+
+	_bot_asr_chk = CheckBox.new()
+	_bot_asr_chk.text = "启用流式语音识别 (ASR)"
+	v.add_child(_bot_asr_chk)
+	_bot_asr_bin_edit = _mk_edit_row(v, "ASR 可执行文件:", "assets/asr/sherpa-onnx-online-websocket-server.exe")
+	_bot_asr_model_edit = _mk_edit_row(v, "ASR 模型目录:", "assets/asr/streaming-zipformer-zh-en")
+	_bot_asr_ws_edit = _mk_edit_row(v, "外部 ASR WebSocket 地址 (可选):", "")
+
+	var asr_grid := HFlowContainer.new()
+	asr_grid.add_theme_constant_override("h_separation", 10)
+	asr_grid.add_theme_constant_override("v_separation", 6)
+	v.add_child(asr_grid)
+	_bot_asr_thresh_spin = _mk_spin(asr_grid, "VAD 阈值", 0.001, 0.5, 0.002, 0.020)
+	_bot_asr_min_spin = _mk_spin(asr_grid, "最小语音(ms)", 50, 2000, 50, 200)
+	_bot_asr_silence_spin = _mk_spin(asr_grid, "静音断句(ms)", 200, 5000, 50, 1000)
+	_bot_asr_threads_spin = _mk_spin(asr_grid, "ASR 线程数", 1, 16, 1, 2)
+
+	var save_bot := Button.new()
+	save_bot.text = "保存 Bot 配置"
+	save_bot.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	UiTheme.style_primary_button(save_bot)
+	save_bot.pressed.connect(_on_save_bot_cfg)
+	v.add_child(save_bot)
+
+
+func _build_servers_section(parent: VBoxContainer) -> void:
+	var v := _new_section(parent, "servers", "多服务端保存与自动连接设置")
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 8)
+	v.add_child(top)
+	var desc := Label.new()
+	desc.text = "启用「自动连接」后，客户端打开即在后台保持与服务端通信，随时接收私信与查询世界。"
+	desc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.add_theme_font_size_override("font_size", 12)
+	desc.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	top.add_child(desc)
+	var add_btn := Button.new()
+	add_btn.text = "+ 新增服务器"
+	UiTheme.style_primary_button(add_btn)
+	add_btn.pressed.connect(func() -> void: _open_srv_dlg({}))
+	top.add_child(add_btn)
+
+	_srv_box = VBoxContainer.new()
+	_srv_box.add_theme_constant_override("separation", 8)
+	v.add_child(_srv_box)
+
+
+func _build_dialogs() -> void:
+	_srv_add_dlg = AcceptDialog.new()
+	_srv_add_dlg.title = "编辑服务器配置"
+	_srv_add_dlg.ok_button_text = "保存"
+	_srv_add_dlg.confirmed.connect(_on_srv_dlg_confirmed)
+	add_child(_srv_add_dlg)
+	var dv := VBoxContainer.new()
+	dv.custom_minimum_size = Vector2(360, 0)
+	dv.add_theme_constant_override("separation", 8)
+	_srv_add_dlg.add_child(dv)
+	_srv_name_edit = _mk_edit_row(dv, "名称:", "本地服务器")
+	_srv_host_edit = _mk_edit_row(dv, "地址:", "127.0.0.1")
+	var pr := HBoxContainer.new()
+	dv.add_child(pr)
+	pr.add_child(_mk_lbl("端口:"))
+	_srv_port_spin = SpinBox.new()
+	_srv_port_spin.min_value = 1
+	_srv_port_spin.max_value = 65535
+	_srv_port_spin.value = 25545
+	pr.add_child(_srv_port_spin)
+	_srv_pwd_edit = _mk_edit_row(dv, "密码 (可选):", "")
+	_srv_pwd_edit.secret = true
+	_srv_auto_chk = CheckBox.new()
+	_srv_auto_chk.text = "打开客户端后自动连接"
+	_srv_auto_chk.button_pressed = true
+	dv.add_child(_srv_auto_chk)
+
+
+func _mk_lbl(t: String) -> Label:
+	var l := Label.new()
+	l.text = t
+	l.add_theme_font_size_override("font_size", 12)
+	return l
+
+
+func _mk_edit_row(parent: VBoxContainer, lbl_t: String, ph: String) -> LineEdit:
+	var r := HBoxContainer.new()
+	r.add_theme_constant_override("separation", 8)
+	parent.add_child(r)
+	var l := _mk_lbl(lbl_t)
+	l.custom_minimum_size = Vector2(140, 0)
+	r.add_child(l)
+	var le := LineEdit.new()
+	le.placeholder_text = ph
+	le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	r.add_child(le)
+	return le
+
+
+func _mk_spin(parent: Control, lbl_t: String, mn: float, mx: float, st: float, dv: float) -> SpinBox:
+	var box := HBoxContainer.new()
+	box.add_theme_constant_override("separation", 4)
+	parent.add_child(box)
+	box.add_child(_mk_lbl(lbl_t))
+	var sp := SpinBox.new()
+	sp.min_value = mn
+	sp.max_value = mx
+	sp.step = st
+	sp.value = dv
+	box.add_child(sp)
+	return sp
+
+
+func _bind_signals() -> void:
+	var state := get_node_or_null("/root/AppState")
+	if state == null:
+		return
+	state.profiles_updated.connect(func(_s: Dictionary) -> void: _sync_profile_and_servers())
+	state.embedded_status_updated.connect(func(_st: Dictionary) -> void: _sync_embedded())
+	state.bot_status_updated.connect(func(st: Dictionary) -> void: apply_bot_status(st, false))
+	state.server_connections_updated.connect(func(_c: Array) -> void: _render_servers_list())
+
+
+func refresh() -> void:
+	if not is_inside_tree():
+		return
+	_sync_profile_and_servers()
+	_sync_embedded()
+	_sync_audio_controls()
+	var state := get_node_or_null("/root/AppState")
+	if state != null and not state.bot_status.is_empty():
+		apply_bot_status(state.bot_status, true)
+
+
+func _sync_profile_and_servers() -> void:
+	if not is_inside_tree() or _profile_opt == null:
+		return
+	var state := get_node_or_null("/root/AppState")
+	if state == null:
+		return
+	_profile_opt.clear()
+	var plist: Variant = state.profile_store.get("profiles", [])
+	var active_uuid := str(state.profile_store.get("activeUuid", ""))
+	var sel_idx := 0
+	if typeof(plist) == TYPE_ARRAY:
+		for i in range((plist as Array).size()):
+			var p: Dictionary = (plist as Array)[i]
+			var u := str(p.get("uuid", ""))
+			_profile_opt.add_item(str(p.get("name", "Player")))
+			_profile_opt.set_item_metadata(i, u)
+			if u == active_uuid:
+				sel_idx = i
+	if _profile_opt.item_count > 0:
+		_profile_opt.select(sel_idx)
+	var active: Dictionary = state.get_active_profile()
+	_profile_name_edit.text = str(active.get("name", ""))
+	_profile_uuid_lbl.text = "当前玩家 UUID: " + str(active.get("uuid", ""))
+	_camera_opt.select(1 if str(state.camera_mode) == "first" else 0)
+	_render_servers_list()
+
+
+func _render_servers_list() -> void:
+	if not is_inside_tree() or _srv_box == null:
+		return
+	for ch in _srv_box.get_children():
+		ch.queue_free()
+	var state := get_node_or_null("/root/AppState")
+	if state == null:
+		return
+	var saved: Variant = state.profile_store.get("servers", [])
+	if typeof(saved) != TYPE_ARRAY or (saved as Array).is_empty():
+		_srv_box.add_child(_mk_lbl("暂无保存的服务端。"))
+		return
+	for s_var in saved:
+		if typeof(s_var) != TYPE_DICTIONARY:
+			continue
+		var s: Dictionary = s_var
+		var sid := str(s.get("id", ""))
+		var card := PanelContainer.new()
+		UiTheme.style_panel(card, UiTheme.COL_MENU_CARD, UiTheme.COL_BORDER, 8, 10, 8)
+		_srv_box.add_child(card)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		card.add_child(row)
+		var lbl := Label.new()
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var ac_txt := "自动连接: 开" if bool(s.get("autoConnect", true)) else "自动连接: 关"
+		var pw_txt := " · 已存密码" if not str(s.get("password", "")).is_empty() else ""
+		lbl.text = "%s (%s:%d)  ·  %s%s" % [str(s.get("name", "")), str(s.get("host", "")), int(s.get("port", 25545)), ac_txt, pw_txt]
+		row.add_child(lbl)
+
+		var ac_chk := CheckBox.new()
+		ac_chk.text = "自动连接"
+		ac_chk.button_pressed = bool(s.get("autoConnect", true))
+		var cap_s := s
+		ac_chk.toggled.connect(func(on: bool) -> void:
+			var client := get_node_or_null("/root/BridgeClient")
+			if client != null:
+				await client.update_server(sid, {
+					"name": str(cap_s.get("name", "")),
+					"host": str(cap_s.get("host", "127.0.0.1")),
+					"port": int(cap_s.get("port", 25545)),
+					"autoConnect": on,
+				})
+				await client.get_connections()
+		)
+		row.add_child(ac_chk)
+
+		var edit_btn := Button.new()
+		edit_btn.text = "编辑"
+		edit_btn.pressed.connect(func() -> void: _open_srv_dlg(cap_s))
+		row.add_child(edit_btn)
+
+		var del_btn := Button.new()
+		del_btn.text = "删除"
+		UiTheme.style_danger_button(del_btn)
+		del_btn.pressed.connect(func() -> void:
+			var client := get_node_or_null("/root/BridgeClient")
+			if client != null:
+				await client.delete_server(sid)
+				await client.get_connections()
+		)
+		row.add_child(del_btn)
+
+
+func _open_srv_dlg(s: Dictionary) -> void:
+	_srv_edit_id = str(s.get("id", ""))
+	_srv_name_edit.text = str(s.get("name", ""))
+	_srv_host_edit.text = str(s.get("host", "127.0.0.1"))
+	_srv_port_spin.value = float(s.get("port", 25545))
+	_srv_pwd_edit.text = ""
+	_srv_auto_chk.button_pressed = bool(s.get("autoConnect", true))
+	_srv_add_dlg.popup_centered(Vector2i(400, 310))
+
+
+func _on_srv_dlg_confirmed() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	if client == null:
+		return
+	var host := _srv_host_edit.text.strip_edges()
+	if host.is_empty():
+		return
+	var payload := {
+		"name": _srv_name_edit.text.strip_edges() if not _srv_name_edit.text.strip_edges().is_empty() else host,
+		"host": host,
+		"port": int(_srv_port_spin.value),
+		"autoConnect": _srv_auto_chk.button_pressed,
+	}
+	if not _srv_pwd_edit.text.is_empty() or _srv_edit_id.is_empty():
+		payload["password"] = _srv_pwd_edit.text
+	if _srv_edit_id.is_empty():
+		await client.add_server(payload)
+	else:
+		await client.update_server(_srv_edit_id, payload)
+	await client.get_connections()
+
+
+func _sync_video_controls() -> void:
+	if _fs_res_opt == null:
+		return
+	_suppress_video = true
+	var cur_mode := str(_video_settings["window_mode"])
+	for k in _win_mode_btns.keys():
+		var btn: Button = _win_mode_btns[k]
+		var active := str(k) == cur_mode
+		btn.set_pressed_no_signal(active)
+		UiTheme.style_seg_button(btn, active)
+	var presets := VideoSettings.build_resolution_presets(DisplayServer.screen_get_size(), str(_video_settings["fullscreen_resolution"]))
+	_fs_res_opt.clear()
+	var sel := 0
+	for i in range(presets.size()):
+		var p: Dictionary = presets[i]
+		_fs_res_opt.add_item(str(p["label"]))
+		_fs_res_opt.set_item_metadata(i, str(p["id"]))
+		if str(p["id"]) == str(_video_settings["fullscreen_resolution"]):
+			sel = i
+	if _fs_res_opt.item_count > 0:
+		_fs_res_opt.select(sel)
+	_fs_res_opt.disabled = (cur_mode != "exclusive_fullscreen")
+	var rs := float(_video_settings["render_scale"])
+	_render_scale_slider.set_value_no_signal(rs)
+	_render_scale_lbl.text = "%d%%" % roundi(rs * 100.0)
+	for i in range(_aa_opt.item_count):
+		if str(_aa_opt.get_item_metadata(i)) == str(_video_settings["aa_mode"]):
+			_aa_opt.select(i)
+			break
+	for i in range(_aniso_opt.item_count):
+		if _aniso_opt.get_item_id(i) == int(_video_settings["anisotropy"]):
+			_aniso_opt.select(i)
+			break
+	_suppress_video = false
+
+
+func _sync_embedded() -> void:
+	if not is_inside_tree() or _emb_name_edit == null:
+		return
+	var state := get_node_or_null("/root/AppState")
+	if state == null:
+		return
+	var st: Dictionary = state.embedded_status
+	var running := bool(st.get("running", false))
+	var cfg: Dictionary = st.get("config", {}) if typeof(st.get("config")) == TYPE_DICTIONARY else {}
+	if not cfg.is_empty():
+		_emb_name_edit.text = str(cfg.get("serverName", "VRMLan Embedded"))
+		_emb_port_spin.value = float(cfg.get("port", 25545))
+		_emb_pwd_edit.text = str(cfg.get("roomPassword", ""))
+		_emb_max_spin.value = float(cfg.get("maxPlayers", 7))
+		_emb_layout_opt.select(1 if int(cfg.get("defaultRoomLayout", 0)) == 1 else 0)
+		_emb_voice_dist_spin.value = float(cfg.get("voiceMaxDistance", 0.0))
+		_emb_lan_chk.button_pressed = bool(cfg.get("enableLanDiscovery", true))
+	_emb_status_lbl.text = ("● 运行中 (127.0.0.1:%d)" % int(st.get("port", 25545))) if running else "○ 未启动"
+	_emb_status_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE if running else UiTheme.COL_MUTED)
+	_emb_toggle_btn.text = "停止内置服务器" if running else "启动内置服务器"
+	if running:
+		UiTheme.style_danger_button(_emb_toggle_btn)
+	else:
+		UiTheme.style_primary_button(_emb_toggle_btn)
+
+
+func _on_profile_selected(idx: int) -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	if client != null and idx >= 0:
+		await client.select_profile(str(_profile_opt.get_item_metadata(idx)))
+
+
+func _on_create_profile() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	if client != null:
+		await client.create_profile("")
+
+
+func _on_save_profile_name() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	var state := get_node_or_null("/root/AppState")
+	if client == null or state == null:
+		return
+	var active: Dictionary = state.get_active_profile()
+	var n := _profile_name_edit.text.strip_edges()
+	if not n.is_empty():
+		await client.update_profile(str(active.get("uuid", "")), {"name": n})
+		status_feedback.emit("已更新角色昵称", false)
+
+
+func _on_delete_profile() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	var state := get_node_or_null("/root/AppState")
+	if client == null or state == null:
+		return
+	await client.delete_profile(str(state.get_active_profile().get("uuid", "")))
+
+
+func _collect_emb_cfg() -> Dictionary:
+	return {
+		"serverName": _emb_name_edit.text.strip_edges(),
+		"port": int(_emb_port_spin.value),
+		"roomPassword": _emb_pwd_edit.text,
+		"maxPlayers": int(_emb_max_spin.value),
+		"defaultRoomLayout": _emb_layout_opt.get_selected_id(),
+		"enableLanDiscovery": _emb_lan_chk.button_pressed,
+		"voiceMaxDistance": float(_emb_voice_dist_spin.value),
+	}
+
+
+func _on_save_embedded_cfg() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	if client != null:
+		await client.save_embedded_server_config(_collect_emb_cfg())
+		status_feedback.emit("已保存内置服务器配置", false)
+
+
+func _on_toggle_embedded_server() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	var state := get_node_or_null("/root/AppState")
+	if client == null:
+		return
+	var running := state != null and bool(state.embedded_status.get("running", false))
+	if running:
+		await client.stop_embedded_server()
+	else:
+		var r: Dictionary = await client.start_embedded_server(_collect_emb_cfg())
+		if bool(r.get("ok", false)):
+			await client.get_connections()
+
+
+func _collect_bot_patch() -> Dictionary:
+	return {
+		"listenAddr": _bot_listen_edit.text.strip_edges() if not _bot_listen_edit.text.strip_edges().is_empty() else "127.0.0.1:25600",
+		"vmcUdpEnabled": _bot_vmc_udp_chk.button_pressed,
+		"vmcUdpAddr": _bot_vmc_addr_edit.text.strip_edges() if not _bot_vmc_addr_edit.text.strip_edges().is_empty() else "127.0.0.1:39539",
+		"vmcBlendMode": "full" if _bot_vmc_mode_opt.selected == 1 else "upper_body",
+		"muteOutputAudio": _bot_mute_out_chk.button_pressed,
+		"lowPowerRender": _bot_low_power_chk.button_pressed,
+		"asrEnabled": _bot_asr_chk.button_pressed,
+		"asrBinPath": _bot_asr_bin_edit.text.strip_edges(),
+		"asrModelDir": _bot_asr_model_edit.text.strip_edges(),
+		"asrVadThreshold": float(_bot_asr_thresh_spin.value),
+		"asrMinSpeechMs": int(_bot_asr_min_spin.value),
+		"asrVadSilenceMs": int(_bot_asr_silence_spin.value),
+		"asrNumThreads": int(_bot_asr_threads_spin.value),
+		"asrWsUrl": _bot_asr_ws_edit.text.strip_edges(),
+	}
+
+
+func _on_save_bot_cfg() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	if client != null:
+		var r: Dictionary = await client.save_bot_config(_collect_bot_patch())
+		if bool(r.get("ok", false)):
+			apply_bot_status(r.get("data", {}), true)
+			status_feedback.emit("已保存 Bot 配置", false)
+
+
+func _on_toggle_bot() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	if client == null:
+		return
+	var cur := bool(_bot_latest_status.get("active", false))
+	if not cur:
+		await client.save_bot_config(_collect_bot_patch())
+	var r: Dictionary = await client.toggle_bot_mode(not cur)
+	if bool(r.get("ok", false)):
+		apply_bot_status(r.get("data", {}), true)
+
+
+func _on_copy_mcp() -> void:
+	var eff := str(_bot_latest_status.get("effectiveListenAddr", _bot_listen_edit.text.strip_edges()))
+	if eff.is_empty():
+		eff = "127.0.0.1:25600"
+	var snippet := {
+		"mcpServers": {
+			"vrm-bot": {
+				"type": "streamable-http",
+				"url": str(_bot_latest_status.get("mcpUrl", "http://%s/mcp" % eff)),
+				"headers": {"Authorization": "Bearer " + _bot_token_edit.text.strip_edges()},
+			}
+		}
+	}
+	DisplayServer.clipboard_set(JSON.stringify(snippet, "  "))
+	status_feedback.emit("已复制 MCP 配置 JSON", false)
+
+
+func _refresh_mic_devices() -> void:
+	if _mic_device_opt == null:
+		return
+	_mic_device_opt.clear()
+	var devs: PackedStringArray = AudioServer.get_input_device_list()
+	var cur := AudioServer.input_device
+	for i in range(devs.size()):
+		_mic_device_opt.add_item(devs[i], i)
+		if devs[i] == cur:
+			_mic_device_opt.select(i)
+
+
+func _sync_audio_controls() -> void:
+	if world_ctrl == null or world_ctrl.voice_engine == null or _mic_toggle_btn == null:
+		return
+	var ve: Node = world_ctrl.voice_engine
+	_mic_toggle_btn.text = "关闭麦克风" if ve.mic_active else "开启麦克风"
+	_mic_mute_btn.disabled = not ve.mic_active
+	_mic_mute_btn.text = "取消静音" if ve.muted else "静音"
+	_voice_status_lbl.text = "语音状态：%s" % ("已静音" if ve.muted else ("已开启" if ve.mic_active else "未开启"))
+
+
+func _on_toggle_mic() -> void:
+	if world_ctrl == null or world_ctrl.voice_engine == null:
+		return
+	var ve: Node = world_ctrl.voice_engine
+	if ve.mic_active:
+		ve.stop_mic()
+	else:
+		ve.start_mic()
+		ve.set_muted(false)
+	_sync_audio_controls()
+
+
+func _on_toggle_mic_mute() -> void:
+	if world_ctrl == null or world_ctrl.voice_engine == null or not world_ctrl.voice_engine.mic_active:
+		return
+	var ve: Node = world_ctrl.voice_engine
+	ve.set_muted(not ve.muted)
+	_sync_audio_controls()
+
+
+func _on_voice_activity(rms: float, transmitting: bool) -> void:
+	if _voice_meter != null:
+		_voice_meter.value = clampf(rms * 5.0, 0.0, 1.0) * 100.0
+	if _voice_status_lbl != null and world_ctrl != null and world_ctrl.voice_engine != null and world_ctrl.voice_engine.mic_active and not world_ctrl.voice_engine.muted:
+		_voice_status_lbl.text = "语音状态：正在发送音频..." if transmitting else "语音状态：已开启待机"

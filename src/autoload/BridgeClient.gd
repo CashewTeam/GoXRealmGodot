@@ -34,6 +34,14 @@ signal bot_voice_rms(rms: float, speaking: bool)
 signal bot_asr_transcript(tr: Dictionary)
 signal bot_asr_partial(p: Dictionary)
 signal bot_asr_rms(ev: Dictionary)
+signal server_connections_updated(connections: Array)
+signal server_rooms_updated(server_id: String, rooms: Array)
+signal friends_updated(friends: Array)
+signal presence_updated(presence: Dictionary)
+signal dm_message(payload: Dictionary)
+signal dm_ack(payload: Dictionary)
+signal dm_read(peer_uuid: String)
+signal room_left(reason: String)
 
 var transport: BridgeTransport = null
 var player_id: int = 0
@@ -255,6 +263,46 @@ func _on_ws_text_received(text: String) -> void:
 			if state != null:
 				state.bot_asr_rms_received.emit(data)
 			bot_asr_rms.emit(data)
+		"server_connections_updated":
+			if state != null:
+				state.apply_server_connections(data)
+			server_connections_updated.emit(data.get("connections", []))
+		"server_rooms_updated":
+			var sid := str(data.get("serverId", ""))
+			var rlist: Variant = data.get("rooms", [])
+			if state != null:
+				state.apply_server_rooms(sid, rlist)
+			server_rooms_updated.emit(sid, rlist if typeof(rlist) == TYPE_ARRAY else [])
+		"friends_updated":
+			if state != null:
+				state.apply_friends_payload(data)
+			var fl: Variant = data.get("friends", [])
+			friends_updated.emit(fl if typeof(fl) == TYPE_ARRAY else [])
+		"presence_updated":
+			var pmap: Variant = data.get("presence", {})
+			if state != null:
+				state.apply_presence_map(pmap)
+			presence_updated.emit(pmap if typeof(pmap) == TYPE_DICTIONARY else {})
+		"dm_message":
+			if state != null:
+				state.on_ws_dm_message(data)
+			dm_message.emit(data)
+			call_deferred("get_dm_conversations")
+		"dm_ack":
+			if state != null:
+				state.on_ws_dm_ack(data)
+			dm_ack.emit(data)
+		"dm_read":
+			var peer_u := str(data.get("peerUuid", ""))
+			if state != null:
+				state.on_ws_dm_read(peer_u)
+			dm_read.emit(peer_u)
+		"room_left":
+			var leave_reason := str(data.get("reason", "room_left"))
+			player_id = 0
+			if state != null:
+				state.on_ws_room_left(leave_reason)
+			room_left.emit(leave_reason)
 
 
 func _on_ws_binary_received(packet: PackedByteArray) -> void:
@@ -430,6 +478,162 @@ func ping_servers(targets: Array) -> Dictionary:
 
 func discover_lan_servers(port: int = 25545) -> Dictionary:
 	return await ensure_transport().request_json(HTTPClient.METHOD_GET, "/bridge/discover?port=%d" % port)
+
+
+# --- Multi-Server Connections, Friends & Direct Messages ---
+
+func get_connections() -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_GET, "/bridge/connections")
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_server_connections(resp.get("data"))
+	return resp
+
+
+func connect_server_conn(server_id: String, password: String = "") -> Dictionary:
+	var path := "/bridge/connections/%s/connect" % server_id.uri_encode()
+	var body: Dictionary = {}
+	if not password.is_empty():
+		body["password"] = password
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, path, body)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_server_connections(resp.get("data"))
+	return resp
+
+
+func disconnect_server_conn(server_id: String) -> Dictionary:
+	var path := "/bridge/connections/%s/disconnect" % server_id.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, path)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_server_connections(resp.get("data"))
+	return resp
+
+
+func get_server_rooms(server_id: String) -> Dictionary:
+	var path := "/bridge/servers/%s/rooms" % server_id.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_GET, path)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		var d: Variant = resp.get("data")
+		if typeof(d) == TYPE_DICTIONARY:
+			_app_state().apply_server_rooms(str((d as Dictionary).get("serverId", server_id)), (d as Dictionary).get("rooms", []))
+	return resp
+
+
+func create_server_room(server_id: String, payload: Dictionary) -> Dictionary:
+	var path := "/bridge/servers/%s/rooms" % server_id.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, path, payload)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		var d: Variant = resp.get("data")
+		if typeof(d) == TYPE_DICTIONARY and (d as Dictionary).has("rooms"):
+			_app_state().apply_server_rooms(str((d as Dictionary).get("serverId", server_id)), (d as Dictionary).get("rooms", []))
+	return resp
+
+
+func join_server_room(server_id: String, room_id: int, server_addr: String = "", password: String = "") -> Dictionary:
+	var payload: Dictionary = {"roomId": room_id}
+	if not server_id.is_empty():
+		payload["serverId"] = server_id
+	if not server_addr.is_empty():
+		payload["serverAddr"] = server_addr
+	if not password.is_empty():
+		payload["password"] = password
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/rooms/join", payload)
+	if bool(resp.get("ok", false)):
+		var welcome: Variant = resp.get("data")
+		if typeof(welcome) == TYPE_DICTIONARY:
+			var w: Dictionary = welcome
+			player_id = int(w.get("playerId", 0))
+			if _app_state() != null:
+				var prof: Dictionary = _app_state().get_active_profile()
+				_app_state().local_name = str(prof.get("name", _app_state().local_name))
+				_app_state().local_uuid = str(w.get("uuid", prof.get("uuid", _app_state().local_uuid)))
+				_app_state().local_client_type = int(w.get("clientType", _app_state().local_client_type))
+				_app_state().active_server_id = str(w.get("serverId", server_id))
+				_app_state().apply_welcome(w, str(w.get("serverAddr", server_addr)))
+	return resp
+
+
+func leave_room() -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/rooms/leave")
+	if bool(resp.get("ok", false)):
+		player_id = 0
+		if _app_state() != null:
+			_app_state().on_ws_room_left("client_leave")
+	return resp
+
+
+func get_friends() -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_GET, "/bridge/friends")
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_friends_payload(resp.get("data"))
+	return resp
+
+
+func add_friend(uuid: String, nickname: String, note: String = "", last_server_addr: String = "") -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/friends", {
+		"uuid": uuid,
+		"nickname": nickname,
+		"note": note,
+		"lastServerAddr": last_server_addr,
+	})
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_friends_payload(resp.get("data"))
+	return resp
+
+
+func remove_friend(uuid: String) -> Dictionary:
+	var path := "/bridge/friends/" + uuid.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_DELETE, path)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_friends_payload(resp.get("data"))
+	return resp
+
+
+func refresh_friends_presence() -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/friends/refresh")
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_friends_payload(resp.get("data"))
+	return resp
+
+
+func get_dm_conversations() -> Dictionary:
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_GET, "/bridge/dm/conversations")
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_dm_conversations(resp.get("data"))
+	return resp
+
+
+func get_dm_history(peer_uuid: String) -> Dictionary:
+	var path := "/bridge/dm/" + peer_uuid.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_GET, path)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		var d: Variant = resp.get("data")
+		if typeof(d) == TYPE_DICTIONARY:
+			_app_state().apply_dm_history(str((d as Dictionary).get("peerUuid", peer_uuid)), (d as Dictionary).get("messages", []))
+	return resp
+
+
+func send_dm(peer_uuid: String, text: String, server_id: String = "", peer_name: String = "") -> Dictionary:
+	var path := "/bridge/dm/" + peer_uuid.uri_encode()
+	var body: Dictionary = {"text": text}
+	if not server_id.is_empty():
+		body["serverId"] = server_id
+	if not peer_name.is_empty():
+		body["peerName"] = peer_name
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, path, body)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		var d: Variant = resp.get("data")
+		if typeof(d) == TYPE_DICTIONARY and (d as Dictionary).has("record"):
+			_app_state().on_ws_dm_message({"record": (d as Dictionary)["record"], "serverId": server_id})
+			call_deferred("get_dm_conversations")
+	return resp
+
+
+func mark_dm_read(peer_uuid: String) -> Dictionary:
+	var path := "/bridge/dm/%s/read" % peer_uuid.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, path)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().on_ws_dm_read(peer_uuid)
+	return resp
 
 
 func get_embedded_server_status() -> Dictionary:

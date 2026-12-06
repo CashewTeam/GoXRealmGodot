@@ -2,14 +2,14 @@ extends Node
 
 const WorldController = preload("res://src/world/WorldController.gd")
 const UiTheme = preload("res://src/ui/UiTheme.gd")
-const LobbyViewScript = preload("res://src/ui/lobby/LobbyView.gd")
+const MainMenuScript = preload("res://src/ui/menu/MainMenu.gd")
 const InWorldHudScript = preload("res://src/ui/hud/InWorldHud.gd")
 const VideoSettings = preload("res://src/ui/VideoSettings.gd")
 
 @onready var world_ctrl: WorldController = $WorldController
 
 var _ui_root: Control = null
-var _lobby_view: Control = null
+var _main_menu: MainMenuScript = null
 var _in_world_hud: Control = null
 var _last_screen_id: int = -1
 var _last_ui_scale: float = 1.0
@@ -88,6 +88,8 @@ func _apply_video_settings(settings: Dictionary, persist: bool = true) -> void:
 
 func _reapply_rendering_settings() -> void:
 	VideoSettings.apply_rendering_to_viewport(get_viewport(), _video_settings)
+	if _main_menu != null:
+		_main_menu.set_video_settings(_video_settings)
 	if _in_world_hud != null and _in_world_hud.has_method("set_video_settings"):
 		_in_world_hud.set_video_settings(_video_settings)
 
@@ -118,25 +120,62 @@ func _build_ui() -> void:
 	ui_layer.add_child(_ui_root)
 	_ui_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	_lobby_view = LobbyViewScript.new()
-	_lobby_view.local_vrm_selected.connect(_on_local_vrm_selected)
-	_ui_root.add_child(_lobby_view)
-	_lobby_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-
 	_in_world_hud = InWorldHudScript.new()
 	_in_world_hud.visible = false
 	_in_world_hud.bind_world(world_ctrl)
 	_in_world_hud.set_video_settings(_video_settings)
-	_in_world_hud.video_settings_changed.connect(func(s: Dictionary) -> void:
-		_apply_video_settings(s, true)
-	)
 	_in_world_hud.input_blocking_changed.connect(_sync_input_suppression)
-	_in_world_hud.open_models_library_requested.connect(func() -> void:
-		if _lobby_view != null:
-			_lobby_view.open_models_modal()
+	_in_world_hud.toggle_menu_requested.connect(_toggle_in_world_menu)
+	_in_world_hud.open_dm_requested.connect(func(peer_uuid: String, peer_name: String, server_id: String) -> void:
+		if _main_menu != null:
+			_main_menu.open_dm(peer_uuid, peer_name, server_id)
 	)
 	_ui_root.add_child(_in_world_hud)
 	_in_world_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	_main_menu = MainMenuScript.new()
+	_main_menu.bind_world(world_ctrl)
+	_main_menu.set_video_settings(_video_settings)
+	_main_menu.local_vrm_selected.connect(_on_local_vrm_selected)
+	_main_menu.video_settings_changed.connect(func(s: Dictionary) -> void:
+		_apply_video_settings(s, true)
+	)
+	_main_menu.menu_visibility_changed.connect(func(open: bool) -> void:
+		if _in_world_hud != null and _in_world_hud.has_method("set_menu_open"):
+			_in_world_hud.set_menu_open(open)
+		_sync_input_suppression()
+	)
+	_ui_root.add_child(_main_menu)
+	_main_menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+func _input(event: InputEvent) -> void:
+	if _main_menu == null or not _main_menu.is_menu_open():
+		return
+	var state := get_node_or_null("/root/AppState")
+	if state == null or not bool(state.session_connected):
+		return
+	if event is InputEventKey:
+		var k := event as InputEventKey
+		if k.pressed and not k.echo and k.keycode == KEY_ESCAPE:
+			if _main_menu.has_open_modal():
+				return
+			var f := get_viewport().gui_get_focus_owner()
+			if f is LineEdit or f is TextEdit:
+				f.release_focus()
+				get_viewport().set_input_as_handled()
+				return
+			_main_menu.close_menu()
+			get_viewport().set_input_as_handled()
+
+
+func _toggle_in_world_menu() -> void:
+	if _main_menu == null:
+		return
+	if _main_menu.is_menu_open():
+		_main_menu.close_menu()
+	else:
+		_main_menu.open_menu("")
 
 
 func _bind_signals() -> void:
@@ -144,12 +183,13 @@ func _bind_signals() -> void:
 	var client := get_node_or_null("/root/BridgeClient")
 	if state != null:
 		state.connected.connect(_on_state_connected)
+		state.room_left.connect(_on_state_room_left)
 		state.disconnected.connect(_on_state_disconnected)
 		state.bot_status_updated.connect(_on_bot_status_updated)
 	if client != null:
 		client.transport_error.connect(func(msg: String) -> void:
-			if _lobby_view != null:
-				_lobby_view.set_sidecar_status("Bridge error: " + msg, false)
+			if _main_menu != null:
+				_main_menu.set_sidecar_status("Bridge error: " + msg, false)
 		)
 
 
@@ -231,14 +271,14 @@ func _boot_sidecar() -> void:
 
 	var start_res: Dictionary = client.start_sidecar(opts)
 	if not bool(start_res.get("ok", false)):
-		_lobby_view.set_sidecar_status("Failed to start vrm-bridge: " + str(start_res.get("error", "unknown")), false)
+		_main_menu.set_sidecar_status("Failed to start vrm-bridge: " + str(start_res.get("error", "unknown")), false)
 		return
 
-	_lobby_view.set_sidecar_status(
+	_main_menu.set_sidecar_status(
 		"Sidecar ready (%s, PID %d)" % [str(start_res.get("addr", "")), int(start_res.get("pid", 0))],
 		true
 	)
-	await _lobby_view.refresh_all()
+	await _main_menu.refresh_all()
 
 	# Preload saved local VRM if active profile already has one
 	var state := get_node_or_null("/root/AppState")
@@ -277,7 +317,7 @@ func _on_local_vrm_selected(bytes: PackedByteArray, file_name: String) -> void:
 
 
 func _on_state_connected(_welcome: Dictionary) -> void:
-	_lobby_view.visible = false
+	_main_menu.visible = false
 	_in_world_hud.visible = true
 	_in_world_hud.reset_for_session()
 	_sync_input_suppression()
@@ -298,10 +338,21 @@ func _on_state_connected(_welcome: Dictionary) -> void:
 							world_ctrl.load_local_vrm_bytes(fetched["body"], str(prof.get("avatarFileName", "avatar.vrm")))
 
 
-func _on_state_disconnected(reason: String) -> void:
+func _on_state_room_left(reason: String) -> void:
+	if not is_inside_tree():
+		return
 	_in_world_hud.visible = false
-	_lobby_view.visible = true
-	_lobby_view.set_sidecar_status("Disconnected (%s)" % reason, true)
+	_main_menu.open_menu("worlds")
+	_main_menu.set_sidecar_status("已离开房间 (%s)" % reason, true)
+	_sync_input_suppression()
+
+
+func _on_state_disconnected(reason: String) -> void:
+	if not is_inside_tree():
+		return
+	_in_world_hud.visible = false
+	_main_menu.open_menu("worlds")
+	_main_menu.set_sidecar_status("Disconnected (%s)" % reason, true)
 	_sync_input_suppression()
 
 
@@ -312,8 +363,8 @@ func _sync_input_suppression(_blocked: bool = false) -> void:
 	var connected_now: bool = state != null and bool(state.get("session_connected"))
 	var bot_taking_input: bool = state != null and bool(state.bot_active) and not bool(state.bot_manual_takeover)
 	var hud_blocks: bool = _in_world_hud != null and bool(_in_world_hud.is_input_blocking())
-	var lobby_modal: bool = _lobby_view != null and _lobby_view.has_method("has_open_modal") and bool(_lobby_view.has_open_modal())
-	world_ctrl.local_player.user_input_suppressed = (not connected_now) or bot_taking_input or hud_blocks or lobby_modal
+	var menu_open: bool = _main_menu != null and _main_menu.is_menu_open()
+	world_ctrl.local_player.user_input_suppressed = (not connected_now) or bot_taking_input or hud_blocks or menu_open
 
 
 func _on_bot_status_updated(st: Dictionary) -> void:

@@ -34,8 +34,17 @@ signal bot_voice_rms_received(rms: float, speaking: bool)
 signal bot_asr_transcript_received(tr: Dictionary)
 signal bot_asr_partial_received(p: Dictionary)
 signal bot_asr_rms_received(ev: Dictionary)
+signal server_connections_updated(connections: Array)
+signal server_rooms_updated(server_id: String, rooms: Array)
+signal friends_updated(friends: Array)
+signal presence_updated(presence: Dictionary)
+signal dm_conversations_updated(conversations: Array, total_unread: int)
+signal dm_message_received(payload: Dictionary)
+signal dm_ack_received(payload: Dictionary)
+signal room_left(reason: String)
 
 var session_connected: bool = false
+var active_server_id: String = ""
 var server_addr: String = ""
 var local_player_id: int = 0
 var local_uuid: String = ""
@@ -66,6 +75,14 @@ var embedded_status: Dictionary = {}
 var rtt_ms: int = -1
 var camera_mode: String = "third"
 var avatar_bytes_cache: Dictionary = {} # String cache_key -> PackedByteArray
+
+var server_connections: Array = []
+var server_rooms_by_id: Dictionary = {} # String server_id -> Array[Dictionary]
+var friends: Array = []
+var presence_by_uuid: Dictionary = {} # String norm_uuid -> Dictionary presence
+var dm_conversations: Array = []
+var dm_messages_by_peer: Dictionary = {} # String norm_uuid -> Array[Dictionary]
+var dm_total_unread: int = 0
 
 var bot_status: Dictionary = {}
 var bot_edition: String = "sidecar"
@@ -167,6 +184,8 @@ func _apply_room_info(room_dict: Dictionary, fallback_src: Dictionary = {}) -> v
 
 func apply_welcome(welcome: Dictionary, addr: String = "") -> void:
 	session_connected = true
+	if welcome.has("serverId"):
+		active_server_id = str(welcome.get("serverId", active_server_id))
 	if not addr.is_empty():
 		server_addr = addr
 	local_player_id = int(welcome.get("playerId", 0))
@@ -222,9 +241,9 @@ func _ensure_local_player_in_map() -> void:
 	players[local_player_id] = entry
 
 
-func clear_session(reason: String = "disconnected") -> void:
-	var was_connected := session_connected
+func _reset_room_fields() -> void:
 	session_connected = false
+	active_server_id = ""
 	local_player_id = 0
 	local_is_admin = false
 	local_seat_index = 0
@@ -245,8 +264,18 @@ func clear_session(reason: String = "disconnected") -> void:
 	players.clear()
 	players_changed.emit()
 	xr_world_stats_updated.emit()
+
+
+func clear_session(reason: String = "disconnected") -> void:
+	var was_connected := session_connected
+	_reset_room_fields()
 	if was_connected or not reason.is_empty():
 		disconnected.emit(reason)
+
+
+func on_ws_room_left(reason: String = "room_left") -> void:
+	_reset_room_fields()
+	room_left.emit(reason)
 
 
 func get_active_profile() -> Dictionary:
@@ -447,3 +476,173 @@ func set_camera_mode_local(mode: String) -> void:
 	if camera_mode != norm:
 		camera_mode = norm
 		camera_mode_changed.emit(camera_mode)
+
+
+static func normalize_uuid_key(u: String) -> String:
+	return u.strip_edges().to_lower()
+
+
+func apply_server_connections(payload: Variant) -> void:
+	var list_val: Variant = []
+	if typeof(payload) == TYPE_DICTIONARY:
+		var d: Dictionary = payload
+		if d.has("activeRoomServerId"):
+			var aid := str(d.get("activeRoomServerId", ""))
+			if session_connected or not aid.is_empty():
+				active_server_id = aid
+		list_val = d.get("connections", [])
+	elif typeof(payload) == TYPE_ARRAY:
+		list_val = payload
+	if typeof(list_val) != TYPE_ARRAY:
+		return
+	server_connections = (list_val as Array).duplicate(true)
+	for c_var in server_connections:
+		if typeof(c_var) != TYPE_DICTIONARY:
+			continue
+		var c: Dictionary = c_var
+		var sid := str(c.get("id", ""))
+		var r_val: Variant = c.get("rooms", null)
+		if not sid.is_empty() and typeof(r_val) == TYPE_ARRAY:
+			server_rooms_by_id[sid] = (r_val as Array).duplicate(true)
+	server_connections_updated.emit(server_connections)
+
+
+func apply_server_rooms(server_id: String, raw_rooms: Variant) -> void:
+	if server_id.is_empty() or typeof(raw_rooms) != TYPE_ARRAY:
+		return
+	var dup := (raw_rooms as Array).duplicate(true)
+	server_rooms_by_id[server_id] = dup
+	if server_id == active_server_id:
+		rooms = dup.duplicate(true)
+		rooms_updated.emit(rooms)
+	server_rooms_updated.emit(server_id, dup)
+
+
+func apply_friends_payload(payload: Variant) -> void:
+	if typeof(payload) != TYPE_DICTIONARY:
+		return
+	var d: Dictionary = payload
+	var flist: Variant = d.get("friends", [])
+	if typeof(flist) == TYPE_ARRAY:
+		friends = (flist as Array).duplicate(true)
+		for fr_var in friends:
+			if typeof(fr_var) == TYPE_DICTIONARY:
+				var fr: Dictionary = fr_var
+				var key := normalize_uuid_key(str(fr.get("uuid", "")))
+				if not key.is_empty() and (fr.has("online") or fr.has("inRoom")):
+					presence_by_uuid[key] = fr.duplicate(true)
+		friends_updated.emit(friends)
+
+
+func apply_presence_map(raw_map: Variant) -> void:
+	if typeof(raw_map) != TYPE_DICTIONARY:
+		return
+	var d: Dictionary = raw_map
+	for k in d.keys():
+		var key := normalize_uuid_key(str(k))
+		if not key.is_empty() and typeof(d[k]) == TYPE_DICTIONARY:
+			presence_by_uuid[key] = (d[k] as Dictionary).duplicate(true)
+	presence_updated.emit(presence_by_uuid)
+
+
+func apply_dm_conversations(payload: Variant) -> void:
+	if typeof(payload) != TYPE_DICTIONARY:
+		return
+	var d: Dictionary = payload
+	var clist: Variant = d.get("conversations", [])
+	if typeof(clist) == TYPE_ARRAY:
+		dm_conversations = (clist as Array).duplicate(true)
+	if d.has("totalUnread"):
+		dm_total_unread = maxi(0, int(d.get("totalUnread", 0)))
+	else:
+		var tot := 0
+		for c_var in dm_conversations:
+			if typeof(c_var) == TYPE_DICTIONARY:
+				tot += maxi(0, int((c_var as Dictionary).get("unreadCount", 0)))
+		dm_total_unread = tot
+	dm_conversations_updated.emit(dm_conversations, dm_total_unread)
+
+
+func apply_dm_history(peer_uuid: String, raw_msgs: Variant) -> void:
+	var key := normalize_uuid_key(peer_uuid)
+	if key.is_empty() or typeof(raw_msgs) != TYPE_ARRAY:
+		return
+	dm_messages_by_peer[key] = (raw_msgs as Array).duplicate(true)
+
+
+func _upsert_dm_record_local(rec: Dictionary) -> void:
+	var peer_key := normalize_uuid_key(str(rec.get("peerUuid", "")))
+	if peer_key.is_empty():
+		return
+	var arr: Array = dm_messages_by_peer[peer_key] if (dm_messages_by_peer.has(peer_key) and typeof(dm_messages_by_peer[peer_key]) == TYPE_ARRAY) else []
+	var cmsg_id := str(rec.get("clientMsgId", ""))
+	var msg_id := str(rec.get("messageId", ""))
+	var replaced := false
+	for i in range(arr.size()):
+		if typeof(arr[i]) != TYPE_DICTIONARY:
+			continue
+		var cur: Dictionary = arr[i]
+		if (not cmsg_id.is_empty() and str(cur.get("clientMsgId", "")) == cmsg_id) or (not msg_id.is_empty() and str(cur.get("messageId", "")) == msg_id):
+			arr[i] = rec.duplicate(true)
+			replaced = true
+			break
+	if not replaced:
+		arr.append(rec.duplicate(true))
+	if arr.size() > 200:
+		arr = arr.slice(arr.size() - 200)
+	dm_messages_by_peer[peer_key] = arr
+
+
+func on_ws_dm_message(payload: Dictionary) -> void:
+	var rec_val: Variant = payload.get("record", null)
+	if typeof(rec_val) == TYPE_DICTIONARY:
+		_upsert_dm_record_local(rec_val as Dictionary)
+	dm_message_received.emit(payload)
+
+
+func on_ws_dm_ack(payload: Dictionary) -> void:
+	var rec_val: Variant = payload.get("record", null)
+	if typeof(rec_val) == TYPE_DICTIONARY and not str((rec_val as Dictionary).get("peerUuid", "")).is_empty():
+		_upsert_dm_record_local(rec_val as Dictionary)
+	dm_ack_received.emit(payload)
+
+
+func on_ws_dm_read(peer_uuid: String) -> void:
+	var key := normalize_uuid_key(peer_uuid)
+	if key.is_empty():
+		return
+	var tot := 0
+	for i in range(dm_conversations.size()):
+		if typeof(dm_conversations[i]) != TYPE_DICTIONARY:
+			continue
+		var c: Dictionary = (dm_conversations[i] as Dictionary).duplicate(true)
+		if normalize_uuid_key(str(c.get("peerUuid", ""))) == key:
+			c["unreadCount"] = 0
+		dm_conversations[i] = c
+		tot += maxi(0, int(c.get("unreadCount", 0)))
+	dm_total_unread = tot
+	dm_conversations_updated.emit(dm_conversations, dm_total_unread)
+
+
+func is_friend(uuid: String) -> bool:
+	return not get_friend(uuid).is_empty()
+
+
+func get_friend(uuid: String) -> Dictionary:
+	var key := normalize_uuid_key(uuid)
+	if key.is_empty():
+		return {}
+	for f_var in friends:
+		if typeof(f_var) == TYPE_DICTIONARY and normalize_uuid_key(str((f_var as Dictionary).get("uuid", ""))) == key:
+			return f_var as Dictionary
+	return {}
+
+
+func get_presence(uuid: String) -> Dictionary:
+	var key := normalize_uuid_key(uuid)
+	if key.is_empty():
+		return {}
+	var p: Variant = presence_by_uuid.get(key, null)
+	if typeof(p) == TYPE_DICTIONARY:
+		return p as Dictionary
+	return get_friend(key)

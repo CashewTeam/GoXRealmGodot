@@ -107,7 +107,7 @@ func _run_e2e() -> void:
 	main_node.add_child(wc)
 	root.add_child(main_node)
 	await process_frame
-	if not _assert_true(main_node._lobby_view != null and main_node._lobby_view._bot_modal != null, "BotSettingsModal must compile and attach"):
+	if not _assert_true(main_node._main_menu != null and main_node._main_menu._settings_tab != null, "MainMenu SettingsTab Bot controls must compile and attach"):
 		return
 	if not _assert_true(main_node._in_world_hud != null and main_node._in_world_hud._bot_bar != null and main_node._in_world_hud._asr_panel != null, "InWorldHud Bot overlays must attach"):
 		return

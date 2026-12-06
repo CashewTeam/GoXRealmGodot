@@ -24,6 +24,76 @@ const COL_GREEN := Color("#30d158")
 const COL_ORANGE := Color("#ff9f0a")
 const COL_DANGER := Color("#ff453a")
 
+# Unified main menu palette
+const COL_MENU_BG := Color(0.086, 0.090, 0.106, 0.96)
+const COL_MENU_TOPBAR := Color(0.118, 0.125, 0.145, 0.98)
+const COL_MENU_SIDEBAR := Color(0.106, 0.112, 0.129, 0.96)
+const COL_MENU_CARD := Color(0.145, 0.153, 0.176, 0.96)
+const COL_MENU_CARD_ACTIVE := Color(0.165, 0.215, 0.305, 0.96)
+const COL_STATUS_ONLINE := Color("#30d158")
+const COL_STATUS_IN_ROOM := Color("#0a84ff")
+const COL_STATUS_OFFLINE := Color("#6e6e73")
+const COL_STAR_ACTIVE := Color("#ffd60a")
+
+
+static func style_menu_tab_button(btn: Button, active: bool) -> void:
+	if btn == null:
+		return
+	if active:
+		var act := make_flat_box(COL_ACCENT, Color(1.0, 1.0, 1.0, 0.22), 8, 14, 6, 1)
+		_apply_button_boxes(btn, act, act, act)
+		btn.add_theme_color_override("font_color", Color.WHITE)
+		btn.add_theme_color_override("font_hover_color", Color.WHITE)
+		btn.add_theme_color_override("font_pressed_color", Color.WHITE)
+	else:
+		var norm := make_flat_box(Color(1.0, 1.0, 1.0, 0.05), COL_BORDER, 8, 14, 6, 1)
+		var hov := make_flat_box(Color(1.0, 1.0, 1.0, 0.11), COL_BORDER_STRONG, 8, 14, 6, 1)
+		_apply_button_boxes(btn, norm, hov, hov)
+		btn.add_theme_color_override("font_color", COL_MUTED)
+		btn.add_theme_color_override("font_hover_color", COL_TEXT)
+
+
+static func style_nav_button(btn: Button, active: bool) -> void:
+	if btn == null:
+		return
+	if active:
+		var act := make_flat_box(Color(0.039, 0.518, 1.0, 0.22), Color(0.039, 0.518, 1.0, 0.55), 7, 10, 6, 1)
+		_apply_button_boxes(btn, act, act, act)
+		btn.add_theme_color_override("font_color", Color.WHITE)
+		btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	else:
+		var norm := make_flat_box(Color.TRANSPARENT, Color.TRANSPARENT, 7, 10, 6, 0)
+		var hov := make_flat_box(Color(1.0, 1.0, 1.0, 0.06), COL_BORDER, 7, 10, 6, 1)
+		_apply_button_boxes(btn, norm, hov, hov)
+		btn.add_theme_color_override("font_color", COL_TEXT)
+		btn.add_theme_color_override("font_hover_color", Color.WHITE)
+
+
+static func style_star_button(btn: Button, favorited: bool) -> void:
+	if btn == null:
+		return
+	if favorited:
+		var norm := make_flat_box(Color(1.0, 0.839, 0.039, 0.16), Color(1.0, 0.839, 0.039, 0.55), 7, 10, 4, 1)
+		var hov := make_flat_box(Color(1.0, 0.839, 0.039, 0.26), Color(1.0, 0.839, 0.039, 0.78), 7, 10, 4, 1)
+		_apply_button_boxes(btn, norm, hov, hov)
+		btn.add_theme_color_override("font_color", Color("#ffe566"))
+		btn.add_theme_color_override("font_hover_color", Color("#fff099"))
+	else:
+		var norm := make_flat_box(COL_CONTROL, COL_BORDER, 7, 10, 4, 1)
+		var hov := make_flat_box(COL_CONTROL_HOVER, COL_BORDER_STRONG, 7, 10, 4, 1)
+		_apply_button_boxes(btn, norm, hov, hov)
+		btn.add_theme_color_override("font_color", COL_TEXT)
+		btn.add_theme_color_override("font_hover_color", Color.WHITE)
+
+
+static func make_status_dot(dot_size: int = 9, color: Color = COL_STATUS_OFFLINE) -> PanelContainer:
+	var dot := PanelContainer.new()
+	dot.custom_minimum_size = Vector2(dot_size, dot_size)
+	dot.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	style_panel(dot, color, Color.TRANSPARENT, ceili(float(dot_size) * 0.5), 0, 0)
+	return dot
+
 
 static func _composite_border(bg: Color, border: Color) -> Color:
 	if border.a <= 0.001:

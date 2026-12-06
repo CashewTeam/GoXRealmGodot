@@ -102,6 +102,9 @@ func _run_test() -> void:
 	})
 	if not _assert_true(bool(conn_a.get("ok", false)), "XR host connect failed: " + str(conn_a)):
 		return
+	var xr_host_pid := int(conn_a.get("data", {}).get("playerId", 0))
+	if not _assert_true(xr_host_pid > 0, "expected valid XRHost playerId, got " + str(conn_a)):
+		return
 
 	var wrld_resp: Dictionary = await _xr_transport.request_json(HTTPClient.METHOD_POST, "/bridge/rooms/world", {
 		"action": "takeover",
@@ -159,7 +162,7 @@ func _run_test() -> void:
 	var room_b: Dictionary = welcome_b.get("room", {})
 	if not _assert_true(int(room_b.get("worldType", 0)) == 1, "expected room.worldType=1 on late join, got " + str(room_b)):
 		return
-	if not _assert_true(int(room_b.get("worldOwnerPlayerId", 0)) == 1, "expected room.worldOwnerPlayerId=1 on late join, got " + str(room_b)):
+	if not _assert_true(int(room_b.get("worldOwnerPlayerId", 0)) == xr_host_pid, "expected room.worldOwnerPlayerId=%d on late join, got %s" % [xr_host_pid, str(room_b)]):
 		return
 
 	# Desktop client sends world_subscribe(true) just like WorldController._on_session_connected

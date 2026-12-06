@@ -2,7 +2,7 @@ extends SceneTree
 
 const VideoSettingsScript = preload("res://src/ui/VideoSettings.gd")
 const VideoSettingsPanelScript = preload("res://src/ui/hud/VideoSettingsPanel.gd")
-const InWorldHudScript = preload("res://src/ui/hud/InWorldHud.gd")
+const MainMenuScript = preload("res://src/ui/menu/MainMenu.gd")
 const UiTheme = preload("res://src/ui/UiTheme.gd")
 
 
@@ -190,43 +190,44 @@ func _test_esc_video_settings_ui() -> bool:
 	host.theme = UiTheme.build_dark_theme()
 	root.add_child(host)
 
-	var hud := InWorldHudScript.new()
-	host.add_child(hud)
+	# 1. Verify MainMenu -> SettingsTab -> 视频设置 integration
+	var menu := MainMenuScript.new()
+	host.add_child(menu)
 	await process_frame
 
-	# Verify "视频设置" button sits directly below "返回主页" in _esc_top_center
-	var top_children := hud._esc_top_center.get_children()
-	var disc_idx := -1
-	var video_idx := -1
-	for i in range(top_children.size()):
-		if top_children[i] is Button:
-			var b := top_children[i] as Button
-			if b.text == "返回主页":
-				disc_idx = i
-			elif b.text == "视频设置":
-				video_idx = i
-	if not _assert_true(disc_idx >= 0 and video_idx == disc_idx + 1, "视频设置 button should be right below 返回主页 (disc=%d video=%d)" % [disc_idx, video_idx]):
+	var menu_emitted: Array[Dictionary] = []
+	menu.video_settings_changed.connect(func(s: Dictionary) -> void:
+		menu_emitted.append(s)
+	)
+	menu.select_tab("settings")
+	menu._settings_tab.select_section("video")
+	await process_frame
+	var st_tab: Control = menu._settings_tab
+	if not _assert_true(st_tab != null and st_tab._win_mode_btns.has("exclusive_fullscreen"), "SettingsTab video controls missing"):
+		host.queue_free()
+		return false
+	(st_tab._win_mode_btns["exclusive_fullscreen"] as Button).pressed.emit()
+	if not _assert_true(not menu_emitted.is_empty() and str(menu_emitted[-1]["window_mode"]) == "exclusive_fullscreen", "SettingsTab should emit video_settings_changed via MainMenu"):
 		host.queue_free()
 		return false
 
+	# 2. Also verify VideoSettingsPanel standalone controls
+	var pnl := VideoSettingsPanelScript.new()
+	host.add_child(pnl)
 	var emitted: Array[Dictionary] = []
-	hud.video_settings_changed.connect(func(s: Dictionary) -> void:
+	pnl.settings_changed.connect(func(s: Dictionary) -> void:
 		emitted.append(s)
 	)
-
-	hud._set_esc_menu(true)
-	hud._video_settings_btn.pressed.emit()
+	pnl.open_panel(VideoSettingsScript.default_settings(), Vector2i(1920, 1080), Vector2i(1280, 800))
 	await process_frame
 
-	var pnl: VideoSettingsPanelScript = hud._video_settings_panel
-	if not _assert_true(pnl != null and pnl.visible and hud.is_input_blocking(), "VideoSettingsPanel should open and block input"):
+	if not _assert_true(pnl.visible, "VideoSettingsPanel should open"):
 		host.queue_free()
 		return false
 	if not _assert_true(pnl._fs_res_opt.disabled, "fullscreen resolution dropdown must be disabled in windowed mode"):
 		host.queue_free()
 		return false
 
-	# 1. Switch to exclusive fullscreen -> fullscreen resolution enables
 	(pnl._window_mode_btns["exclusive_fullscreen"] as Button).pressed.emit()
 	if not _assert_true(not pnl._fs_res_opt.disabled, "fullscreen resolution dropdown should enable in exclusive_fullscreen"):
 		host.queue_free()
@@ -235,7 +236,6 @@ func _test_esc_video_settings_ui() -> bool:
 		host.queue_free()
 		return false
 
-	# 2. Switch to borderless -> fullscreen resolution disables
 	(pnl._window_mode_btns["borderless"] as Button).pressed.emit()
 	if not _assert_true(pnl._fs_res_opt.disabled, "fullscreen resolution dropdown must disable in borderless"):
 		host.queue_free()
@@ -244,7 +244,6 @@ func _test_esc_video_settings_ui() -> bool:
 		host.queue_free()
 		return false
 
-	# 3. Switch back to exclusive fullscreen and pick non-native resolution if available
 	(pnl._window_mode_btns["exclusive_fullscreen"] as Button).pressed.emit()
 	if pnl._fs_res_opt.item_count > 1:
 		pnl._fs_res_opt.item_selected.emit(1)
@@ -252,32 +251,28 @@ func _test_esc_video_settings_ui() -> bool:
 			host.queue_free()
 			return false
 
-	# 4. Change render scale slider
 	pnl._render_scale_slider.value = 1.5
 	if not _assert_near(float(emitted[-1]["render_scale"]), 1.5, 1e-4, "expected render_scale=1.5 emit"):
 		host.queue_free()
 		return false
 
-	# 5. Change AA mode & anisotropy
-	pnl._aa_opt.item_selected.emit(pnl._aa_opt.item_count - 1) # msaa_4x_fxaa
+	pnl._aa_opt.item_selected.emit(pnl._aa_opt.item_count - 1)
 	if not _assert_true(str(emitted[-1]["aa_mode"]) == "msaa_4x_fxaa", "expected msaa_4x_fxaa emit"):
 		host.queue_free()
 		return false
-	pnl._aniso_opt.item_selected.emit(2) # id 2 -> 4x
+	pnl._aniso_opt.item_selected.emit(2)
 	if not _assert_true(int(emitted[-1]["anisotropy"]) == 2, "expected anisotropy=2 emit"):
 		host.queue_free()
 		return false
 
-	# 6. Reset defaults
 	pnl._reset_btn.pressed.emit()
 	var def := VideoSettingsScript.default_settings()
 	if not _assert_true(emitted[-1] == def, "reset button should emit default settings"):
 		host.queue_free()
 		return false
 
-	# 7. Close button hides VideoSettingsPanel while ESC menu remains open
 	pnl._close_btn.pressed.emit()
-	if not _assert_true(not pnl.visible and hud._esc_active, "closing video settings should keep ESC menu open"):
+	if not _assert_true(not pnl.visible, "closing video settings should hide panel"):
 		host.queue_free()
 		return false
 

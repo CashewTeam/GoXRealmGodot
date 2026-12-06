@@ -4,7 +4,7 @@ const AppStateScript = preload("res://src/autoload/AppState.gd")
 const OverheadHud3DScript = preload("res://src/world/OverheadHud3D.gd")
 const VoiceEngineScript = preload("res://src/audio/VoiceEngine.gd")
 const VrmAvatarControllerScript = preload("res://src/avatar/VrmAvatarController.gd")
-const LobbyViewScript = preload("res://src/ui/lobby/LobbyView.gd")
+const MainMenuScript = preload("res://src/ui/menu/MainMenu.gd")
 const InWorldHudScript = preload("res://src/ui/hud/InWorldHud.gd")
 const UiTheme = preload("res://src/ui/UiTheme.gd")
 const VrmLoaderScript = preload("res://src/avatar/VrmLoader.gd")
@@ -236,9 +236,9 @@ func _test_ui_layout_1280x800() -> bool:
 	host.theme = UiTheme.build_dark_theme()
 	root.add_child(host)
 
-	var lobby := LobbyViewScript.new()
-	host.add_child(lobby)
-	lobby.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var menu := MainMenuScript.new()
+	host.add_child(menu)
+	menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	var hud := InWorldHudScript.new()
 	host.add_child(hud)
@@ -247,23 +247,14 @@ func _test_ui_layout_1280x800() -> bool:
 	await process_frame
 	await process_frame
 
-	if not _assert_true(lobby.size == Vector2(1280, 800), "LobbyView size=%s expected (1280, 800)" % str(lobby.size)):
+	if not _assert_true(menu.size == Vector2(1280, 800), "MainMenu size=%s expected (1280, 800)" % str(menu.size)):
 		host.queue_free()
 		return false
-	var tb_rect: Rect2 = lobby._top_toolbar.get_rect()
-	var sb_rect: Rect2 = lobby._bottom_statusbar.get_rect()
-	if not _assert_near(tb_rect.position.y, 0.0, 1.0, "Lobby top toolbar y"):
-		host.queue_free()
-		return false
-	if not _assert_near(sb_rect.end.y, 800.0, 1.0, "Lobby bottom statusbar end.y"):
-		host.queue_free()
-		return false
-
 	if not _assert_true(hud.size == Vector2(1280, 800), "InWorldHud size=%s expected (1280, 800)" % str(hud.size)):
 		host.queue_free()
 		return false
 
-	# Check ESC closed layout (top-left stats, bottom-center pointer hint, bottom-left chat)
+	# Check lightweight HUD layout (top-left stats, bottom-center pointer hint, bottom-left chat)
 	var r_tl: Rect2 = hud._tl_box.get_rect()
 	var r_hint: Rect2 = hud._hint_panel.get_rect()
 	var r_chat: Rect2 = hud._chat_box.get_rect()
@@ -278,7 +269,7 @@ func _test_ui_layout_1280x800() -> bool:
 		host.queue_free()
 		return false
 
-	# Check solo welcome (empty server players[]) populates member list, Tab list, and 1-based seats without "自由"
+	# Check solo welcome populates Tab player list and menu WorldTab seats
 	var st: Node = root.get_node_or_null("AppState")
 	var created_st := false
 	if st == null:
@@ -302,88 +293,28 @@ func _test_ui_layout_1280x800() -> bool:
 		},
 		"players": [],
 	}, "127.0.0.1:25545")
-	hud._refresh_players_and_seats()
-	if not _assert_true(hud._members_list.item_count == 1 and hud._tab_players_list.item_count == 1, "solo member/tab list should show 1 player (local)"):
+	hud._refresh_all()
+	menu._worlds_tab._render_all()
+	if not _assert_true(hud._tab_players_list.item_count == 1, "solo tab list should show 1 player (local)"):
 		if created_st: st.queue_free()
 		host.queue_free()
 		return false
-	if not _assert_true(hud._seat_buttons.size() == 7, "seat grid count=%d expected 7" % hud._seat_buttons.size()):
+	if not _assert_true(menu._worlds_tab._seat_buttons.size() == 7, "seat grid count=%d expected 7" % menu._worlds_tab._seat_buttons.size()):
 		if created_st: st.queue_free()
 		host.queue_free()
 		return false
-	for b in hud._seat_buttons:
+	for b in menu._worlds_tab._seat_buttons:
 		if not _assert_true("自由" not in b.text, "seat button should not contain '自由', got: " + b.text):
 			if created_st: st.queue_free()
 			host.queue_free()
 			return false
-	if not _assert_true(hud._seat_radius_row.visible, "radius row should be visible for layoutType=0"):
+	if not _assert_true(menu._worlds_tab._radius_slider.visible, "radius slider should be visible for layoutType=0"):
 		if created_st: st.queue_free()
 		host.queue_free()
 		return false
 	st.on_ws_room_layout_updated({"roomId": 0, "layoutType": 1, "roundRadius": 1.125})
-	hud._refresh_seating_ui()
-	if not _assert_true(not hud._seat_radius_row.visible, "radius row should be hidden for layoutType=1"):
-		if created_st: st.queue_free()
-		host.queue_free()
-		return false
-
-	# Check ESC open + expr debug open with populated room & seats
-	st.apply_welcome({
-		"playerId": 1,
-		"uuid": "u1",
-		"isAdmin": true,
-		"seatIndex": 1,
-		"room": {
-			"roomId": 0,
-			"name": "Public Lobby Very Long Room Name",
-			"layoutType": 0,
-			"roundRadius": 1.125,
-			"worldType": 0,
-			"maxPlayers": 7,
-		},
-		"players": [
-			{"playerId": 2, "name": "RemotePlayer", "isAdmin": false, "seatIndex": 2, "clientType": 1},
-		],
-	}, "127.0.0.1:25545")
-	hud._on_rooms_updated([{"roomId": 0, "name": "Public Lobby Very Long Room Name", "playerCount": 2}])
-	hud._set_esc_menu(true)
-	hud._expr_panel.visible = true
-	await process_frame
-	await process_frame
-
-	r_tl = hud._tl_box.get_rect()
-	r_chat = hud._chat_box.get_rect()
-	var r_tc: Rect2 = hud._esc_top_center.get_rect()
-	var r_rs: Rect2 = hud._esc_right_scroll.get_rect()
-	var r_br: Rect2 = hud._esc_bottom_right.get_rect()
-	var r_ex: Rect2 = hud._expr_panel.get_rect()
-
-	for pair in [
-		[r_tl, "tl_box"], [r_chat, "chat_box"], [r_tc, "esc_top_center"],
-		[r_rs, "esc_right_scroll"], [r_br, "esc_bottom_right"], [r_ex, "expr_panel"]
-	]:
-		if not _assert_inside_viewport(pair[0], vp_rect, pair[1]):
-			if created_st: st.queue_free()
-			host.queue_free()
-			return false
-	if not _assert_true(r_rs.end.x <= 1280.0 and r_rs.position.x > 900.0 and r_rs.size.y > 500.0, "right sidebar geometry unexpected: %s" % str(r_rs)):
-		if created_st: st.queue_free()
-		host.queue_free()
-		return false
-	var r_vbox: Control = hud._esc_right_scroll.get_child(0) as Control
-	var rv_min_x: float = r_vbox.get_combined_minimum_size().x
-	if not _assert_true(rv_min_x <= 300.0, "right sidebar internal r_vbox min_x=%f exceeds 300px" % rv_min_x):
-		if created_st: st.queue_free()
-		host.queue_free()
-		return false
-	if not _assert_true(absf(r_br.get_center().x - 640.0) <= 20.0 and r_br.position.y > 700.0 and r_br.end.y <= 800.0, "controls card not bottom-centered: %s" % str(r_br)):
-		if created_st: st.queue_free()
-		host.queue_free()
-		return false
-	if not _assert_no_overlap(
-		[r_tl, r_chat, r_tc, r_rs, r_br, r_ex],
-		["tl_box", "chat_box", "esc_top_center", "esc_right_scroll", "esc_bottom_right", "expr_panel"]
-	):
+	menu._worlds_tab._render_active_room()
+	if not _assert_true(not menu._worlds_tab._radius_slider.visible, "radius slider should be hidden for layoutType=1"):
 		if created_st: st.queue_free()
 		host.queue_free()
 		return false
@@ -395,14 +326,12 @@ func _test_ui_layout_1280x800() -> bool:
 		await process_frame
 		await process_frame
 
-		if not _assert_true(lobby.size == target_sz and hud.size == target_sz, "UI failed to resize to %s (lobby=%s hud=%s)" % [str(target_sz), str(lobby.size), str(hud.size)]):
+		if not _assert_true(menu.size == target_sz and hud.size == target_sz, "UI failed to resize to %s (menu=%s hud=%s)" % [str(target_sz), str(menu.size), str(hud.size)]):
 			if created_st: st.queue_free()
 			host.queue_free()
 			return false
 
-		# ESC closed at resized viewport
-		hud._set_esc_menu(false)
-		hud._expr_panel.visible = false
+		hud.set_menu_open(false)
 		await process_frame
 		await process_frame
 		var c_tl: Rect2 = hud._tl_box.get_rect()
@@ -418,30 +347,8 @@ func _test_ui_layout_1280x800() -> bool:
 			host.queue_free()
 			return false
 
-		# ESC open + expr debug open at resized viewport
-		hud._set_esc_menu(true)
-		hud._expr_panel.visible = true
-		await process_frame
-		await process_frame
-		var o_tl: Rect2 = hud._tl_box.get_rect()
-		var o_chat: Rect2 = hud._chat_box.get_rect()
-		var o_tc: Rect2 = hud._esc_top_center.get_rect()
-		var o_rs: Rect2 = hud._esc_right_scroll.get_rect()
-		var o_br: Rect2 = hud._esc_bottom_right.get_rect()
-		var o_ex: Rect2 = hud._expr_panel.get_rect()
-		for pair in [
-			[o_tl, "tl_box@%s" % str(target_sz)], [o_chat, "chat_box@%s" % str(target_sz)],
-			[o_tc, "esc_top_center@%s" % str(target_sz)], [o_rs, "esc_right_scroll@%s" % str(target_sz)],
-			[o_br, "esc_bottom_right@%s" % str(target_sz)], [o_ex, "expr_panel@%s" % str(target_sz)]
-		]:
-			if not _assert_inside_viewport(pair[0], tvp, pair[1]):
-				if created_st: st.queue_free()
-				host.queue_free()
-				return false
-		if not _assert_no_overlap(
-			[o_tl, o_chat, o_tc, o_rs, o_br, o_ex],
-			["tl_box", "chat_box", "esc_top_center", "esc_right_scroll", "esc_bottom_right", "expr_panel"]
-		):
+		hud.set_menu_open(true)
+		if not _assert_true(hud.is_input_blocking(), "HUD should block input while menu is open"):
 			if created_st: st.queue_free()
 			host.queue_free()
 			return false
