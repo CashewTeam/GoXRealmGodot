@@ -166,7 +166,7 @@ func _test_xr_mesh_world_jolt_collider() -> bool:
 	var win_id := XrMeshCodecScript.xr_semantic_id("WINDOW")
 	var door_id := XrMeshCodecScript.xr_semantic_id("DOOR")
 
-	# 1 floor tri + 1 window tri + 1 door tri (9 verts, 9 indices -> door should be excluded from Jolt collider!)
+	# 1 floor tri + 1 window tri + 1 door tri (9 verts, 9 indices -> window & door excluded from Jolt collider!)
 	var verts_mm := PackedInt32Array([
 		-1000, 0, -1000, 1000, 0, -1000, 0, 0, 1000, # FLOOR
 		0, 500, 0, 1000, 500, 0, 500, 1500, 0, # WINDOW
@@ -196,8 +196,8 @@ func _test_xr_mesh_world_jolt_collider() -> bool:
 	var shape := chunk_entry.collision_shape.shape as ConcavePolygonShape3D
 	if not _assert_true(shape != null, "collision shape is not ConcavePolygonShape3D"):
 		return false
-	# 2 collidable triangles (FLOOR + WINDOW), DOOR excluded => 6 face vertices
-	if not _assert_true(shape.get_faces().size() == 6, "expected 6 collision face verts (door excluded), got %d" % shape.get_faces().size()):
+	# 1 collidable triangle (FLOOR only; WINDOW and DOOR excluded) => 3 face vertices
+	if not _assert_true(shape.get_faces().size() == 3, "expected 3 collision face verts (window & door excluded), got %d" % shape.get_faces().size()):
 		return false
 	if not _assert_true(world.get_cluster_label_count() >= 1, "expected >=1 cluster label created"):
 		return false

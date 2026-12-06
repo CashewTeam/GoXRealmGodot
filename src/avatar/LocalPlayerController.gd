@@ -22,11 +22,18 @@ const PRONE_SPEED := 1.0
 const JUMP_VELOCITY := 5.8
 const GRAVITY := 18.0
 const SYNC_INTERVAL := 0.04 # 25Hz
+const CAPSULE_RADIUS := 0.26
+const PRONE_CAPSULE_RADIUS := 0.22
+const STAND_HEIGHT := 1.65
+const CROUCH_HEIGHT := 1.05
+const PRONE_HEIGHT := 0.48
+const GLOBAL_ZERO_PREV_Y_EPS := -0.05
 
 var input_enabled: bool = false
 var user_input_suppressed: bool = false
 var xr_mode: bool = false
 var xr_has_mesh: bool = false
+var xr_mesh_world: Node = null
 var camera_mode: String = "third" # "third" or "first"
 var posture: String = "stand" # "stand" | "crouch" | "prone"
 
@@ -38,6 +45,8 @@ var _mouse_captured: bool = false
 var _right_dragging: bool = false
 var _sync_acc: float = 0.0
 var _was_grounded: bool = true
+var _virtual_grounded: bool = false
+var _capsule_posture: String = ""
 var _cam_height_factor: float = 1.0
 var _third_target_y: float = 1.35
 var _first_forward_offset: float = 0.12
@@ -61,14 +70,18 @@ func _ready() -> void:
 
 
 func _setup_nodes() -> void:
+	floor_max_angle = deg_to_rad(70.0)
+	floor_snap_length = 0.38
 	if _collision_shape == null:
 		_collision_shape = CollisionShape3D.new()
 		var cap := CapsuleShape3D.new()
-		cap.radius = 0.28
-		cap.height = 1.65
+		cap.radius = CAPSULE_RADIUS
+		cap.height = STAND_HEIGHT
 		_collision_shape.shape = cap
-		_collision_shape.position = Vector3(0.0, 0.825, 0.0)
+		_collision_shape.position = Vector3(0.0, STAND_HEIGHT * 0.5, 0.0)
 		add_child(_collision_shape)
+		_capsule_posture = posture
+		_sync_collision_capsule_to_posture()
 
 	if avatar_root == null:
 		avatar_root = Node3D.new()
@@ -133,6 +146,7 @@ func set_bot_action(p_posture: String, jump: bool) -> Dictionary:
 	var norm := p_posture.strip_edges().to_lower()
 	if norm == "stand" or norm == "crouch" or norm == "prone":
 		posture = norm
+		_sync_collision_capsule_to_posture()
 		_apply_camera_layers()
 	if jump:
 		_bot_pending_jump = true
@@ -162,7 +176,21 @@ func get_eye_height() -> float:
 
 
 func get_posture_height() -> float:
-	return 0.55 if posture == "prone" else (1.15 if posture == "crouch" else 1.65)
+	return PRONE_HEIGHT if posture == "prone" else (CROUCH_HEIGHT if posture == "crouch" else STAND_HEIGHT)
+
+
+func _sync_collision_capsule_to_posture() -> void:
+	if _collision_shape == null or not (_collision_shape.shape is CapsuleShape3D):
+		return
+	var cap := _collision_shape.shape as CapsuleShape3D
+	var target_h := get_posture_height()
+	var target_r := PRONE_CAPSULE_RADIUS if posture == "prone" else CAPSULE_RADIUS
+	if not is_equal_approx(cap.radius, target_r):
+		cap.radius = target_r
+	if not is_equal_approx(cap.height, target_h):
+		cap.height = target_h
+	_collision_shape.position = Vector3(0.0, target_h * 0.5, 0.0)
+	_capsule_posture = posture
 
 
 func set_camera_mode(mode: String) -> void:
@@ -204,6 +232,7 @@ func teleport_to(pos: Vector3, body_yaw: float, seat_camera_yaw: Variant = null)
 	global_position = pos
 	velocity = Vector3.ZERO
 	_was_grounded = true
+	_virtual_grounded = false
 	if avatar_root != null:
 		avatar_root.quaternion = Quaternion(Vector3.UP, body_yaw)
 	if seat_camera_yaw is float or seat_camera_yaw is int:
@@ -257,12 +286,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			camera_mode_toggled.emit(next_mode)
 		elif k.keycode == KEY_C:
 			posture = "stand" if posture == "crouch" else "crouch"
+			_sync_collision_capsule_to_posture()
 			_apply_camera_layers()
 		elif k.keycode == KEY_Z:
 			posture = "stand" if posture == "prone" else "prone"
+			_sync_collision_capsule_to_posture()
 			_apply_camera_layers()
 		elif k.keycode == KEY_R:
 			posture = "stand"
+			_sync_collision_capsule_to_posture()
 			_apply_camera_layers()
 			reset_seat_requested.emit()
 
@@ -288,6 +320,8 @@ func _physics_process(delta: float) -> void:
 
 
 func _step_movement(dt: float) -> Dictionary:
+	if posture != _capsule_posture:
+		_sync_collision_capsule_to_posture()
 	var is_moving := false
 	var is_sprinting := false
 	var active_speed := 0.0
@@ -387,20 +421,26 @@ func _step_movement(dt: float) -> Dictionary:
 		wants_jump = not user_input_suppressed and Input.is_key_pressed(KEY_SPACE)
 
 	var just_jumped := false
-	if wants_jump and is_on_floor():
+	var on_ground := is_on_floor() or _virtual_grounded
+	if wants_jump and on_ground:
 		if posture == "prone" or posture == "crouch":
 			posture = "stand"
+			_sync_collision_capsule_to_posture()
 			_apply_camera_layers()
 		else:
 			velocity.y = JUMP_VELOCITY
 			just_jumped = true
+			_virtual_grounded = false
+			on_ground = false
 
-	if not is_on_floor():
+	if not on_ground:
 		velocity.y -= GRAVITY * dt
 	elif velocity.y < 0.0:
 		velocity.y = 0.0
 
+	var prev_y := global_position.y
 	move_and_slide()
+	_virtual_grounded = false
 
 	if (not xr_mode) or (not xr_has_mesh):
 		# Safety floor clamp at y=0 in default flat world or before initial XR mesh arrives
@@ -408,11 +448,32 @@ func _step_movement(dt: float) -> Dictionary:
 			global_position.y = 0.0
 			if velocity.y < 0.0:
 				velocity.y = 0.0
-	elif global_position.y < -20.0:
-		# Safety respawn in XR multi-floor world if falling out of bounds
-		teleport_to(Vector3(0.0, 1.0, 0.0), 0.0)
+			_virtual_grounded = true
+	else:
+		var fallback_y := 0.0
+		var cleared_y0 := false
+		if xr_mesh_world != null and is_instance_valid(xr_mesh_world):
+			fallback_y = float(xr_mesh_world.get_fallback_floor_y())
+			cleared_y0 = bool(xr_mesh_world.is_cleared_by_stairway(global_position.x, 0.0, global_position.z, true))
 
-	var grounded := is_on_floor() or (((not xr_mode) or (not xr_has_mesh)) and global_position.y <= 0.001)
+		# Global one-way y=0 ground layer across XR mesh gaps (cleared only above descending stairways)
+		if prev_y >= GLOBAL_ZERO_PREV_Y_EPS and global_position.y < 0.0 and not cleared_y0:
+			global_position.y = 0.0
+			if velocity.y < 0.0:
+				velocity.y = 0.0
+			_virtual_grounded = true
+
+		# Dynamic -Y floor fallback (minWorldY < 0 ? minWorldY : 0)
+		if global_position.y < fallback_y:
+			global_position.y = fallback_y
+			if velocity.y < 0.0:
+				velocity.y = 0.0
+			_virtual_grounded = true
+		elif global_position.y < fallback_y - 20.0:
+			# Emergency out-of-bounds respawn relative to fallbackFloorY
+			teleport_to(Vector3(0.0, maxf(1.0, fallback_y + 1.0), 0.0), 0.0)
+
+	var grounded := is_on_floor() or _virtual_grounded
 	var just_landed := (not _was_grounded) and grounded
 	_was_grounded = grounded
 	coords_updated.emit(global_position)

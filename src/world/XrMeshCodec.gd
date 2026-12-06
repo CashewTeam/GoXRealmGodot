@@ -8,6 +8,7 @@ const XR_MESH_FLAG_HAS_SEMANTICS: int = 0x01
 const XR_MESH_FLAG_ZLIB: int = 0x02
 
 const SEMANTIC_ID_UNKNOWN: int = 0
+const SEMANTIC_ID_FLOOR: int = 1
 const SEMANTIC_ID_DOOR: int = 4
 const SEMANTIC_ID_WINDOW: int = 5
 const SEMANTIC_ID_OPENING: int = 6
@@ -491,7 +492,25 @@ static func build_chunk_geometry(decoded: Dictionary, xform: Transform3D, includ
 
 	var collision_faces := PackedVector3Array()
 	collision_faces.resize(vert_cap)
+	var collision_face_sem_ids := PackedByteArray()
+	collision_face_sem_ids.resize(tri_cap)
 	var col_used := 0
+	var col_tri_used := 0
+
+	var world_min := Vector3(INF, INF, INF)
+	var world_max := Vector3(-INF, -INF, -INF)
+	var has_world_verts := false
+	for pv in positions:
+		var wv: Vector3 = xform * pv
+		has_world_verts = true
+		world_min.x = minf(world_min.x, wv.x)
+		world_min.y = minf(world_min.y, wv.y)
+		world_min.z = minf(world_min.z, wv.z)
+		world_max.x = maxf(world_max.x, wv.x)
+		world_max.y = maxf(world_max.y, wv.y)
+		world_max.z = maxf(world_max.z, wv.z)
+
+	var stairway_world_tris: Array = []
 
 	var sem_ids := PackedByteArray()
 	var sem_areas := PackedFloat32Array()
@@ -523,30 +542,56 @@ static func build_chunk_geometry(decoded: Dictionary, xform: Transform3D, includ
 		var n := raw_cross / sqrt(raw_len_sq) if raw_len_sq > 1e-10 else Vector3.UP
 
 		var sem_id := 0
+		var wa := Vector3.ZERO
+		var wb := Vector3.ZERO
+		var wc := Vector3.ZERO
+		var w_normal := Vector3.ZERO
+		var w_area := 0.0
+		var has_world_tri := false
 		if has_sem:
 			sem_id = resolve_triangle_semantic_id(semantics[ia], semantics[ib], semantics[ic])
 			if sem_id != 0:
-				var wa: Vector3 = xform * va
-				var wb: Vector3 = xform * vb
-				var wc: Vector3 = xform * vc
+				wa = xform * va
+				wb = xform * vb
+				wc = xform * vc
 				var w_cross := (wb - wa).cross(wc - wa)
 				var w_len := w_cross.length()
-				var w_area := w_len * 0.5
+				w_area = w_len * 0.5
 				if w_area >= 1e-6:
+					has_world_tri = true
+					w_normal = w_cross / w_len
 					sem_ids[sem_used] = sem_id
 					sem_areas[sem_used] = w_area
 					sem_centroids[sem_used] = (wa + wb + wc) / 3.0
-					sem_normals[sem_used] = w_cross / w_len
+					sem_normals[sem_used] = w_normal
 					sem_mins[sem_used] = Vector3(minf(wa.x, minf(wb.x, wc.x)), minf(wa.y, minf(wb.y, wc.y)), minf(wa.z, minf(wb.z, wc.z)))
 					sem_maxs[sem_used] = Vector3(maxf(wa.x, maxf(wb.x, wc.x)), maxf(wa.y, maxf(wb.y, wc.y)), maxf(wa.z, maxf(wb.z, wc.z)))
 					sem_used += 1
 
-		# Doors and openings remain walkable (excluded from static collider)
-		if sem_id != SEMANTIC_ID_DOOR and sem_id != SEMANTIC_ID_OPENING:
+		if has_world_tri and sem_id == SEMANTIC_ID_STAIRWAY:
+			var ny_abs := absf(w_normal.y)
+			if ny_abs >= 0.08:
+				stairway_world_tris.append({
+					"a": wa,
+					"b": wb,
+					"c": wc,
+					"ny_abs": ny_abs,
+					"min_x": minf(wa.x, minf(wb.x, wc.x)),
+					"max_x": maxf(wa.x, maxf(wb.x, wc.x)),
+					"min_y": minf(wa.y, minf(wb.y, wc.y)),
+					"max_y": maxf(wa.y, maxf(wb.y, wc.y)),
+					"min_z": minf(wa.z, minf(wb.z, wc.z)),
+					"max_z": maxf(wa.z, maxf(wb.z, wc.z)),
+				})
+
+		# Doors, windows, and openings remain walkable/pass-through (excluded from static collider)
+		if sem_id != SEMANTIC_ID_DOOR and sem_id != SEMANTIC_ID_WINDOW and sem_id != SEMANTIC_ID_OPENING:
 			collision_faces[col_used] = va
 			collision_faces[col_used + 1] = vc
 			collision_faces[col_used + 2] = vb
+			collision_face_sem_ids[col_tri_used] = sem_id
 			col_used += 3
+			col_tri_used += 1
 
 		if sem_id == SEMANTIC_ID_WINDOW:
 			win_verts.append(va)
@@ -589,8 +634,17 @@ static func build_chunk_geometry(decoded: Dictionary, xform: Transform3D, includ
 	solid_normals.resize(solid_used)
 	solid_colors.resize(solid_used)
 	collision_faces.resize(col_used)
+	collision_face_sem_ids.resize(col_tri_used)
 	if include_wireframe:
 		wire_verts.resize(wire_used)
+
+	var world_aabb := AABB()
+	var min_world_y := 0.0
+	var max_world_y := 0.0
+	if has_world_verts:
+		min_world_y = world_min.y
+		max_world_y = world_max.y
+		world_aabb = AABB(world_min, (world_max - world_min).max(Vector3(1e-4, 1e-4, 1e-4)))
 
 	var sem_summary := {}
 	if has_sem and sem_used > 0:
@@ -619,7 +673,78 @@ static func build_chunk_geometry(decoded: Dictionary, xform: Transform3D, includ
 		"door_verts": door_verts,
 		"door_normals": door_normals,
 		"collision_faces": collision_faces,
+		"collision_face_sem_ids": collision_face_sem_ids,
+		"world_aabb": world_aabb,
+		"min_world_y": min_world_y,
+		"max_world_y": max_world_y,
+		"stairway_world_tris": stairway_world_tris,
 		"sem_summary": sem_summary,
+	}
+
+
+static func build_world_physics_bounds(decoded: Dictionary, xform: Transform3D) -> Dictionary:
+	var positions: PackedVector3Array = decoded.get("positions", PackedVector3Array())
+	var indices: PackedInt32Array = decoded.get("indices", PackedInt32Array())
+	var has_sem: bool = bool(decoded.get("has_semantics", false))
+	var semantics: PackedByteArray = decoded.get("semantics", PackedByteArray())
+	var world_min := Vector3(INF, INF, INF)
+	var world_max := Vector3(-INF, -INF, -INF)
+	var has_world_verts := false
+	for pv in positions:
+		var wv: Vector3 = xform * pv
+		has_world_verts = true
+		world_min.x = minf(world_min.x, wv.x)
+		world_min.y = minf(world_min.y, wv.y)
+		world_min.z = minf(world_min.z, wv.z)
+		world_max.x = maxf(world_max.x, wv.x)
+		world_max.y = maxf(world_max.y, wv.y)
+		world_max.z = maxf(world_max.z, wv.z)
+
+	var stairway_world_tris: Array = []
+	if has_sem:
+		var i := 0
+		while i + 2 < indices.size():
+			var ia := indices[i]
+			var ib := indices[i + 1]
+			var ic := indices[i + 2]
+			i += 3
+			var sem_id := resolve_triangle_semantic_id(semantics[ia], semantics[ib], semantics[ic])
+			if sem_id != SEMANTIC_ID_STAIRWAY:
+				continue
+			var wa: Vector3 = xform * positions[ia]
+			var wb: Vector3 = xform * positions[ib]
+			var wc: Vector3 = xform * positions[ic]
+			var w_cross := (wb - wa).cross(wc - wa)
+			var w_len := w_cross.length()
+			if w_len * 0.5 < 1e-6:
+				continue
+			var ny_abs := absf(w_cross.y) / w_len
+			if ny_abs >= 0.08:
+				stairway_world_tris.append({
+					"a": wa,
+					"b": wb,
+					"c": wc,
+					"ny_abs": ny_abs,
+					"min_x": minf(wa.x, minf(wb.x, wc.x)),
+					"max_x": maxf(wa.x, maxf(wb.x, wc.x)),
+					"min_y": minf(wa.y, minf(wb.y, wc.y)),
+					"max_y": maxf(wa.y, maxf(wb.y, wc.y)),
+					"min_z": minf(wa.z, minf(wb.z, wc.z)),
+					"max_z": maxf(wa.z, maxf(wb.z, wc.z)),
+				})
+
+	var world_aabb := AABB()
+	var min_world_y := 0.0
+	var max_world_y := 0.0
+	if has_world_verts:
+		min_world_y = world_min.y
+		max_world_y = world_max.y
+		world_aabb = AABB(world_min, (world_max - world_min).max(Vector3(1e-4, 1e-4, 1e-4)))
+	return {
+		"world_aabb": world_aabb,
+		"min_world_y": min_world_y,
+		"max_world_y": max_world_y,
+		"stairway_world_tris": stairway_world_tris,
 	}
 
 

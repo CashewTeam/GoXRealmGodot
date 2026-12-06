@@ -69,6 +69,7 @@ class JoltBotNavWorld:
 	const SEGMENT_STEP_M: float = 0.22
 
 	var _world_node: Node3D = null
+	var _xr_mesh_world: Node = null
 	var _exclude_rids: Array[RID] = []
 	var _geometry_version: int = 0
 	var _xr_mode: bool = false
@@ -79,6 +80,10 @@ class JoltBotNavWorld:
 		_exclude_rids = exclude_rids.duplicate()
 		_capsule.radius = PLAYER_RADIUS
 		_capsule.height = DEFAULT_PLAYER_HEIGHT
+
+	func set_xr_mesh_world(mesh_world: Node) -> void:
+		_xr_mesh_world = mesh_world
+		_geometry_version += 1
 
 	func set_geometry_version(ver: int) -> void:
 		_geometry_version = ver
@@ -108,19 +113,30 @@ class JoltBotNavWorld:
 	func probe_ground_y(x: float, ref_y: float, z: float, step_clearance: float = 0.45) -> float:
 		if not _xr_mode:
 			return 0.0
+		var fallback_y := 0.0
+		var cleared_y0 := false
+		if _xr_mesh_world != null and is_instance_valid(_xr_mesh_world):
+			fallback_y = float(_xr_mesh_world.get_fallback_floor_y())
+			if ref_y >= -0.05:
+				cleared_y0 = bool(_xr_mesh_world.is_cleared_by_stairway(x, 0.0, z, true))
+		var best_y := fallback_y
+		if ref_y >= -0.05 and not cleared_y0:
+			best_y = maxf(best_y, 0.0)
+
 		var space := _space_state()
 		if space == null:
-			return ref_y
+			return best_y
 		var q := PhysicsRayQueryParameters3D.create(
 			Vector3(x, ref_y + step_clearance, z),
-			Vector3(x, ref_y - 2.5, z)
+			Vector3(x, minf(ref_y - 2.5, fallback_y - 0.5), z)
 		)
 		q.exclude = _exclude_rids
 		var hit: Dictionary = space.intersect_ray(q)
-		if hit.is_empty():
-			return ref_y
-		var pos: Vector3 = hit.get("position", Vector3(x, ref_y, z))
-		return pos.y
+		if not hit.is_empty():
+			var pos: Vector3 = hit.get("position", Vector3(x, ref_y, z))
+			if pos.y <= ref_y + step_clearance:
+				best_y = maxf(best_y, pos.y)
+		return best_y
 
 	func is_position_blocked(
 		x: float,

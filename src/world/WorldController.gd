@@ -410,6 +410,8 @@ func _build_local_player() -> void:
 		local_player.hud_3d.visible = true
 		local_player.hud_3d.set_nametag_visible(false)
 	_bot_nav_world = BotPathfinder.JoltBotNavWorld.new(self, [local_player.get_rid()])
+	_bot_nav_world.set_xr_mesh_world(xr_mesh_world)
+	local_player.xr_mesh_world = xr_mesh_world
 	local_player.bot_nav_world = _bot_nav_world
 	local_player.get_remote_player_pos_cb = Callable(self, "_lookup_remote_player_pos")
 

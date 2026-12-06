@@ -2,6 +2,7 @@ class_name XrMeshWorld
 extends Node3D
 
 const XrMeshCodec = preload("res://src/world/XrMeshCodec.gd")
+const XrWorldCollisionRules = preload("res://src/world/XrWorldCollisionRules.gd")
 
 const DECODE_BATCH_SIZE: int = 4
 const COMMIT_BUDGET_USEC: int = 2500
@@ -25,8 +26,16 @@ class ChunkEntry:
 	var door_inst: MeshInstance3D = null
 	var collision_body: StaticBody3D = null
 	var collision_shape: CollisionShape3D = null
+	var raw_collision_faces: PackedVector3Array = PackedVector3Array()
+	var collision_face_sem_ids: PackedByteArray = PackedByteArray()
+	var world_aabb: AABB = AABB()
+	var min_world_y: float = 0.0
+	var max_world_y: float = 0.0
+	var stairway_world_tris: Array = []
+	var had_stairway_filter: bool = false
 
 var chunks: Dictionary = {} # String id -> ChunkEntry
+var collision_rules: XrWorldCollisionRules = XrWorldCollisionRules.new()
 var last_revision: int = 0
 var last_world_epoch: int = 0
 var expected_total_chunks: int = 0
@@ -111,6 +120,14 @@ func get_expected_chunk_count() -> int:
 
 func get_cluster_label_count() -> int:
 	return _active_label_count
+
+
+func get_fallback_floor_y() -> float:
+	return collision_rules.get_fallback_floor_y()
+
+
+func is_cleared_by_stairway(x: float, y: float, z: float, for_global_zero_floor: bool = false) -> bool:
+	return collision_rules.is_cleared_by_stairway(x, y, z, for_global_zero_floor)
 
 
 func has_pending_work() -> bool:
@@ -357,6 +374,7 @@ func clear() -> void:
 		if c.root != null and is_instance_valid(c.root):
 			c.root.queue_free()
 	chunks.clear()
+	collision_rules.clear()
 	_clear_cluster_labels()
 	_labels_dirty = false
 	_labels_rebuild_delay = 0.0
@@ -370,9 +388,14 @@ func _remove_chunk(id: String) -> bool:
 	if not chunks.has(id):
 		return false
 	var c: ChunkEntry = chunks[id]
+	var had_stairs := collision_rules.chunk_has_stairway(id)
+	var old_aabbs: Array[AABB] = collision_rules.get_stairway_headroom_aabbs() if had_stairs else ([] as Array[AABB])
 	chunks.erase(id)
+	collision_rules.remove_chunk(id)
 	if c.root != null and is_instance_valid(c.root):
 		c.root.queue_free()
+	if had_stairs:
+		_refresh_colliders_for_stairway_change(id, old_aabbs)
 	return true
 
 
@@ -423,13 +446,25 @@ func _try_fast_update_existing(id: String, md5_hash: String, tf_info: Dictionary
 	var rot: Quaternion = tf_info["rot"]
 	if c.pos.is_equal_approx(pos) and c.rot.is_equal_approx(rot):
 		return 1
+	var had_old_stairs := collision_rules.chunk_has_stairway(id)
+	var old_aabbs: Array[AABB] = collision_rules.get_stairway_headroom_aabbs() if had_old_stairs else ([] as Array[AABB])
 	c.pos = pos
 	c.rot = rot
 	c.raw = {"id": id, "transform": tf_info["tf_raw"]}
 	if c.root != null and is_instance_valid(c.root):
 		c.root.position = pos
 		c.root.quaternion = rot
-	c.sem_summary = XrMeshCodec.build_semantic_summary(c.decoded, tf_info["xform"])
+	var xform: Transform3D = tf_info["xform"]
+	c.sem_summary = XrMeshCodec.build_semantic_summary(c.decoded, xform)
+	var bounds := XrMeshCodec.build_world_physics_bounds(c.decoded, xform)
+	c.world_aabb = bounds.get("world_aabb", AABB())
+	c.min_world_y = float(bounds.get("min_world_y", 0.0))
+	c.max_world_y = float(bounds.get("max_world_y", 0.0))
+	c.stairway_world_tris = bounds.get("stairway_world_tris", [])
+	collision_rules.upsert_chunk(id, c.min_world_y, c.max_world_y, c.stairway_world_tris)
+	_rebuild_chunk_collider(c)
+	if had_old_stairs or not c.stairway_world_tris.is_empty():
+		_refresh_colliders_for_stairway_change(id, old_aabbs)
 	return 2
 
 
@@ -650,14 +685,25 @@ func _commit_decoded_chunk(item: Dictionary) -> bool:
 			entry.root = chunk_node
 			add_child(chunk_node)
 
+	var had_old_stairs := collision_rules.chunk_has_stairway(id)
+	var old_aabbs: Array[AABB] = collision_rules.get_stairway_headroom_aabbs() if had_old_stairs else ([] as Array[AABB])
+
 	entry.raw = {"id": id, "transform": item["tf_raw"]}
 	entry.decoded = decoded
 	entry.sem_summary = geom.get("sem_summary", {})
 	entry.payload_md5 = str(item.get("md5", ""))
 	entry.pos = pos
 	entry.rot = rot
+	entry.raw_collision_faces = geom["collision_faces"]
+	entry.collision_face_sem_ids = geom.get("collision_face_sem_ids", PackedByteArray())
+	entry.world_aabb = geom.get("world_aabb", AABB())
+	entry.min_world_y = float(geom.get("min_world_y", 0.0))
+	entry.max_world_y = float(geom.get("max_world_y", 0.0))
+	entry.stairway_world_tris = geom.get("stairway_world_tris", [])
 	entry.root.position = pos
 	entry.root.quaternion = rot
+
+	collision_rules.upsert_chunk(id, entry.min_world_y, entry.max_world_y, entry.stairway_world_tris)
 
 	var solid_verts: PackedVector3Array = geom["solid_verts"]
 	var solid_normals: PackedVector3Array = geom["solid_normals"]
@@ -721,12 +767,29 @@ func _commit_decoded_chunk(item: Dictionary) -> bool:
 		entry.door_inst.queue_free()
 		entry.door_inst = null
 
-	var collision_faces: PackedVector3Array = geom["collision_faces"]
-	if not collision_faces.is_empty():
+	_rebuild_chunk_collider(entry)
+	if had_old_stairs or not entry.stairway_world_tris.is_empty():
+		_refresh_colliders_for_stairway_change(id, old_aabbs)
+
+	return true
+
+
+func _rebuild_chunk_collider(entry: ChunkEntry) -> void:
+	if entry.root == null or not is_instance_valid(entry.root):
+		return
+	var filtered_faces := collision_rules.filter_chunk_collision_faces(
+		entry.raw_collision_faces,
+		entry.collision_face_sem_ids,
+		Transform3D(Basis(entry.rot), entry.pos),
+		entry.world_aabb
+	)
+	entry.had_stairway_filter = (filtered_faces.size() != entry.raw_collision_faces.size())
+
+	if not filtered_faces.is_empty():
 		if entry.collision_shape != null and is_instance_valid(entry.collision_shape) and entry.collision_shape.shape is ConcavePolygonShape3D:
 			var shape := entry.collision_shape.shape as ConcavePolygonShape3D
 			shape.backface_collision = true
-			shape.set_faces(collision_faces)
+			shape.set_faces(filtered_faces)
 			entry.collision_shape.disabled = not collision_enabled
 		else:
 			var body := StaticBody3D.new()
@@ -734,7 +797,7 @@ func _commit_decoded_chunk(item: Dictionary) -> bool:
 			var col := CollisionShape3D.new()
 			var shape := ConcavePolygonShape3D.new()
 			shape.backface_collision = true
-			shape.set_faces(collision_faces)
+			shape.set_faces(filtered_faces)
 			col.shape = shape
 			col.disabled = not collision_enabled
 			body.add_child(col)
@@ -746,7 +809,33 @@ func _commit_decoded_chunk(item: Dictionary) -> bool:
 		entry.collision_body = null
 		entry.collision_shape = null
 
-	return true
+
+func _refresh_colliders_for_stairway_change(changed_id: String, old_aabbs: Array[AABB]) -> void:
+	var dirty_aabbs: Array[AABB] = []
+	dirty_aabbs.append_array(old_aabbs)
+	dirty_aabbs.append_array(collision_rules.get_stairway_headroom_aabbs())
+	for c_var in chunks.values():
+		var other: ChunkEntry = c_var
+		if other.id == changed_id:
+			continue
+		if other.raw_collision_faces.is_empty():
+			continue
+		if other.had_stairway_filter or _aabb_intersects_any(other.world_aabb, dirty_aabbs):
+			_rebuild_chunk_collider(other)
+
+
+static func _aabb_intersects_any(box: AABB, aabbs: Array[AABB]) -> bool:
+	for other in aabbs:
+		if (
+			box.position.x <= other.end.x
+			and box.end.x >= other.position.x
+			and box.position.y <= other.end.y
+			and box.end.y >= other.position.y
+			and box.position.z <= other.end.z
+			and box.end.z >= other.position.z
+		):
+			return true
+	return false
 
 
 func _clear_cluster_labels() -> void:
