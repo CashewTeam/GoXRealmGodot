@@ -45,6 +45,8 @@ var _assigned_spawn_tf: Dictionary = {}
 var _vision_capture: VisionCapture = null
 var _bot_nav_world: BotPathfinder.JoltBotNavWorld = null
 var _bot_low_power_active: bool = false
+var _last_xr_world_owner_id: int = -1
+var _last_xr_world_epoch: int = -1
 
 
 func _ready() -> void:
@@ -558,7 +560,14 @@ func _on_room_switched(ev: Dictionary) -> void:
 	var local_pid: int = int(state.local_player_id) if state != null else 0
 	var layout_type: int = int(state.room_layout_type) if state != null else 0
 	var round_radius: float = float(state.room_round_radius) if state != null else SeatingMath.DEFAULT_ROUND_RADIUS
-	set_world_type(state.room_world_type if state != null else 0)
+	var wt: int = int(state.room_world_type) if state != null else 0
+	set_world_type(wt)
+	_last_xr_world_owner_id = int(state.room_world_owner_player_id) if (state != null and wt == 1) else -1
+	_last_xr_world_epoch = -1
+	if wt == 1:
+		var client := get_node_or_null("/root/BridgeClient")
+		if client != null and session_active:
+			client.set_world_subscribed(true)
 
 	_assigned_seat_index = int(state.local_seat_index) if state != null else 1
 	_assigned_spawn_tf = state.local_spawn_transform if state != null else {}
@@ -612,7 +621,25 @@ func _on_room_layout_updated(ev: Dictionary) -> void:
 
 
 func _on_room_world_updated(ev: Dictionary) -> void:
-	set_world_type(ev.get("worldType", 0))
+	var wt: int = int(ev.get("worldType", 0))
+	var owner_id: int = int(ev.get("worldOwnerPlayerId", ev.get("ownerPlayerId", 0)))
+	var epoch: int = int(ev.get("worldEpoch", 0))
+	var epoch_changed: bool = epoch > 0 and _last_xr_world_epoch > 0 and epoch != _last_xr_world_epoch
+	var owner_changed: bool = owner_id != _last_xr_world_owner_id
+	set_world_type(wt)
+	if wt == 1:
+		if epoch_changed and xr_mesh_world != null:
+			xr_mesh_world.clear()
+		if owner_changed or (epoch > 0 and epoch != _last_xr_world_epoch):
+			_last_xr_world_owner_id = owner_id
+			if epoch > 0:
+				_last_xr_world_epoch = epoch
+			var client := get_node_or_null("/root/BridgeClient")
+			if client != null and session_active:
+				client.set_world_subscribed(true)
+	else:
+		_last_xr_world_owner_id = -1
+		_last_xr_world_epoch = -1
 	_apply_seat_batch_to_world(ev.get("seats", null))
 	_refresh_seating_guides_from_state()
 

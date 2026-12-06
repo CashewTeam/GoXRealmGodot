@@ -15,6 +15,8 @@ class ChunkEntry:
 
 var chunks: Dictionary = {} # String id -> ChunkEntry
 var last_revision: int = 0
+var last_world_epoch: int = 0
+var expected_total_chunks: int = 0
 var wireframe_enabled: bool = false
 var labels_visible: bool = true
 
@@ -95,13 +97,20 @@ func set_collision_enabled(enabled: bool) -> void:
 func apply_sync(sync: Dictionary) -> int:
 	var do_reset := bool(sync.get("reset", false))
 	var rev := int(sync.get("revision", 0))
-	if do_reset:
+	var epoch := int(sync.get("worldEpoch", 0))
+	var total_chunks := int(sync.get("totalChunks", 0))
+	var epoch_changed := epoch > 0 and last_world_epoch > 0 and epoch != last_world_epoch
+	if do_reset or epoch_changed:
 		clear()
 		last_revision = rev
 	elif rev > 0 and last_revision > 0 and rev < last_revision:
 		return chunks.size()
 	elif rev > 0:
 		last_revision = rev
+	if epoch > 0:
+		last_world_epoch = epoch
+	if total_chunks > 0:
+		expected_total_chunks = total_chunks
 
 	var changed := false
 	var removed_val: Variant = sync.get("meshRemoved", null)
@@ -135,6 +144,8 @@ func clear() -> void:
 	chunks.clear()
 	_clear_cluster_labels()
 	last_revision = 0
+	last_world_epoch = 0
+	expected_total_chunks = 0
 
 
 func _remove_chunk(id: String) -> bool:
