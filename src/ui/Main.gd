@@ -144,8 +144,12 @@ func _build_ui() -> void:
 		if _in_world_hud != null and _in_world_hud.has_method("set_menu_open"):
 			_in_world_hud.set_menu_open(open)
 		_sync_input_suppression()
+		if not open:
+			_capture_world_mouse_if_ready()
+			call_deferred("_capture_world_mouse_if_ready")
 	)
 	_ui_root.add_child(_main_menu)
+	_main_menu.bind_world(world_ctrl)
 	_main_menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 
@@ -321,6 +325,7 @@ func _on_state_connected(_welcome: Dictionary) -> void:
 	_in_world_hud.visible = true
 	_in_world_hud.reset_for_session()
 	_sync_input_suppression()
+	call_deferred("_capture_world_mouse_if_ready")
 
 	# Restore/announce saved avatar to room automatically if profile has one and local controller doesn't yet
 	var client := get_node_or_null("/root/BridgeClient")
@@ -354,6 +359,21 @@ func _on_state_disconnected(reason: String) -> void:
 	_main_menu.open_menu("worlds")
 	_main_menu.set_sidecar_status("Disconnected (%s)" % reason, true)
 	_sync_input_suppression()
+
+
+func _capture_world_mouse_if_ready() -> void:
+	var state := get_node_or_null("/root/AppState")
+	if state == null or not bool(state.session_connected):
+		return
+	if _main_menu != null and _main_menu.is_menu_open():
+		return
+	if _in_world_hud != null and _in_world_hud.is_input_blocking():
+		return
+	if world_ctrl == null or world_ctrl.local_player == null:
+		return
+	if not world_ctrl.local_player.input_enabled or world_ctrl.local_player.user_input_suppressed or world_ctrl.local_player.bot_control_active:
+		return
+	world_ctrl.local_player.capture_mouse()
 
 
 func _sync_input_suppression(_blocked: bool = false) -> void:

@@ -254,18 +254,22 @@ func _test_ui_layout_1280x800() -> bool:
 		host.queue_free()
 		return false
 
-	# Check lightweight HUD layout (top-left stats, bottom-center pointer hint, bottom-left chat)
+	# Check lightweight HUD layout (top-left stats, top-right mic pill, bottom-left chat; bottom hint removed)
+	if not _assert_true(hud.get("_hint_panel") == null, "InWorldHud bottom _hint_panel should be removed"):
+		host.queue_free()
+		return false
 	var r_tl: Rect2 = hud._tl_box.get_rect()
-	var r_hint: Rect2 = hud._hint_panel.get_rect()
+	var r_tr: Rect2 = hud._tr_box.get_rect()
+	var r_mic: Rect2 = hud._mic_panel.get_global_rect()
 	var r_chat: Rect2 = hud._chat_box.get_rect()
-	for pair in [[r_tl, "tl_box"], [r_hint, "hint_panel"], [r_chat, "chat_box"]]:
+	for pair in [[r_tl, "tl_box"], [r_mic, "mic_panel"], [r_chat, "chat_box"]]:
 		if not _assert_inside_viewport(pair[0], vp_rect, pair[1]):
 			host.queue_free()
 			return false
-	if not _assert_true(r_hint.position.y > 700.0, "pointer hint should be bottom-center, got %s" % str(r_hint)):
+	if not _assert_true(r_mic.position.x > 800.0 and r_mic.position.y < 60.0, "mic pill should be top-right, got %s" % str(r_mic)):
 		host.queue_free()
 		return false
-	if not _assert_no_overlap([r_tl, r_hint, r_chat], ["tl_box", "hint_panel", "chat_box"]):
+	if not _assert_no_overlap([r_tl, r_tr, r_chat], ["tl_box", "tr_box", "chat_box"]):
 		host.queue_free()
 		return false
 
@@ -335,14 +339,14 @@ func _test_ui_layout_1280x800() -> bool:
 		await process_frame
 		await process_frame
 		var c_tl: Rect2 = hud._tl_box.get_rect()
-		var c_hint: Rect2 = hud._hint_panel.get_rect()
+		var c_mic: Rect2 = hud._mic_panel.get_global_rect()
 		var c_chat: Rect2 = hud._chat_box.get_rect()
-		for pair in [[c_tl, "tl_box@%s" % str(target_sz)], [c_hint, "hint@%s" % str(target_sz)], [c_chat, "chat@%s" % str(target_sz)]]:
+		for pair in [[c_tl, "tl_box@%s" % str(target_sz)], [c_mic, "mic@%s" % str(target_sz)], [c_chat, "chat@%s" % str(target_sz)]]:
 			if not _assert_inside_viewport(pair[0], tvp, pair[1]):
 				if created_st: st.queue_free()
 				host.queue_free()
 				return false
-		if not _assert_no_overlap([c_tl, c_hint, c_chat], ["tl_box", "hint_panel", "chat_box"]):
+		if not _assert_no_overlap([c_tl, c_mic, c_chat], ["tl_box", "mic_panel", "chat_box"]):
 			if created_st: st.queue_free()
 			host.queue_free()
 			return false

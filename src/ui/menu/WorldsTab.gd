@@ -65,12 +65,6 @@ var _pwd_prompt_lbl: Label = null
 var _pwd_input_edit: LineEdit = null
 var _pending_pwd_action: Dictionary = {}
 
-var _emb_quick_dlg: AcceptDialog = null
-var _emb_q_name: LineEdit = null
-var _emb_q_port: SpinBox = null
-var _emb_q_pwd: LineEdit = null
-var _emb_q_max: SpinBox = null
-
 
 func _ready() -> void:
 	add_theme_constant_override("margin_left", 14)
@@ -93,8 +87,7 @@ func has_open_modal() -> bool:
 	return (_srv_dlg != null and _srv_dlg.visible) \
 		or (_room_dlg != null and _room_dlg.visible) \
 		or (_lan_dlg != null and _lan_dlg.visible) \
-		or (_pwd_dlg != null and _pwd_dlg.visible) \
-		or (_emb_quick_dlg != null and _emb_quick_dlg.visible)
+		or (_pwd_dlg != null and _pwd_dlg.visible)
 
 
 func _apply_responsive() -> void:
@@ -181,22 +174,13 @@ func _build_ui() -> void:
 	_emb_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ev.add_child(_emb_status_lbl)
 
-	var eb_row := HBoxContainer.new()
-	eb_row.add_theme_constant_override("separation", 6)
-	ev.add_child(eb_row)
 	_emb_toggle_btn = Button.new()
-	_emb_toggle_btn.text = "新建本地服务器"
+	_emb_toggle_btn.text = "启动本地服务器"
 	_emb_toggle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_emb_toggle_btn.add_theme_font_size_override("font_size", 12)
 	UiTheme.style_primary_button(_emb_toggle_btn)
 	_emb_toggle_btn.pressed.connect(_on_toggle_embedded_pressed)
-	eb_row.add_child(_emb_toggle_btn)
-
-	var emb_custom_btn := Button.new()
-	emb_custom_btn.text = "快速创建"
-	emb_custom_btn.add_theme_font_size_override("font_size", 11)
-	emb_custom_btn.pressed.connect(_open_embedded_quick_dialog)
-	eb_row.add_child(emb_custom_btn)
+	ev.add_child(_emb_toggle_btn)
 
 	# --- Right Column: Active Room Controls + Server Room Browser ---
 	var right_panel := PanelContainer.new()
@@ -510,36 +494,6 @@ func _build_dialogs() -> void:
 	)
 	pv.add_child(_pwd_input_edit)
 
-	# Quick Embedded Server Create Dialog
-	_emb_quick_dlg = AcceptDialog.new()
-	_emb_quick_dlg.title = "新建本地服务器"
-	_emb_quick_dlg.ok_button_text = "保存并启动"
-	_emb_quick_dlg.confirmed.connect(_on_embedded_quick_confirmed)
-	add_child(_emb_quick_dlg)
-	var eqv := VBoxContainer.new()
-	eqv.custom_minimum_size = Vector2(350, 0)
-	eqv.add_theme_constant_override("separation", 8)
-	_emb_quick_dlg.add_child(eqv)
-	_emb_q_name = _add_labeled_edit(eqv, "服务器名称:", "VRMLan 本地房间")
-	var eql := Label.new()
-	eql.text = "监听端口:"
-	eqv.add_child(eql)
-	_emb_q_port = SpinBox.new()
-	_emb_q_port.min_value = 1024
-	_emb_q_port.max_value = 65535
-	_emb_q_port.value = 25545
-	eqv.add_child(_emb_q_port)
-	_emb_q_pwd = _add_labeled_edit(eqv, "访问密码 (留空无密码):", "")
-	_emb_q_pwd.secret = true
-	var eqm := Label.new()
-	eqm.text = "大厅人数上限:"
-	eqv.add_child(eqm)
-	_emb_q_max = SpinBox.new()
-	_emb_q_max.min_value = 2
-	_emb_q_max.max_value = 32
-	_emb_q_max.value = 8
-	eqv.add_child(_emb_q_max)
-
 
 func _add_labeled_edit(parent: VBoxContainer, lbl_text: String, placeholder: String) -> LineEdit:
 	var l := Label.new()
@@ -662,20 +616,22 @@ func _render_embedded_status() -> void:
 		return
 	var st: Dictionary = state.embedded_status
 	var running := bool(st.get("running", false))
+	var cfg: Dictionary = st.get("config", {}) if typeof(st.get("config")) == TYPE_DICTIONARY else {}
 	if running:
 		var port := int(st.get("port", 25545))
-		var cfg: Dictionary = st.get("config", {}) if typeof(st.get("config")) == TYPE_DICTIONARY else {}
 		var sname := str(cfg.get("serverName", "本地服务器"))
 		_emb_status_lbl.text = "● 运行中: %s (:%d)" % [sname, port]
 		_emb_status_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
-		_emb_toggle_btn.text = "停止本地服"
+		_emb_status_lbl.tooltip_text = ""
+		_emb_toggle_btn.text = "停止本地服务器"
 		UiTheme.style_danger_button(_emb_toggle_btn)
 	else:
-		var cfg: Dictionary = st.get("config", {}) if typeof(st.get("config")) == TYPE_DICTIONARY else {}
 		var port := int(cfg.get("port", 25545))
-		_emb_status_lbl.text = "未启动 · 默认端口 :%d" % port
+		var auto_txt := " · 自动开启" if bool(cfg.get("autoStart", false)) else ""
+		_emb_status_lbl.text = "未启动 · 端口 :%d%s" % [port, auto_txt]
 		_emb_status_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
-		_emb_toggle_btn.text = "新建本地服务器"
+		_emb_status_lbl.tooltip_text = str(st.get("lastError", ""))
+		_emb_toggle_btn.text = "启动本地服务器"
 		UiTheme.style_primary_button(_emb_toggle_btn)
 
 
@@ -688,7 +644,7 @@ func _render_servers() -> void:
 	var conns := _get_effective_connections()
 	if conns.is_empty():
 		var empty_lbl := Label.new()
-		empty_lbl.text = "暂无已保存服务器。\n点击「+ 添加」或「新建本地服务器」。"
+		empty_lbl.text = "暂无已保存服务器。\n点击「+ 添加」或「启动本地服务器」。"
 		empty_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		empty_lbl.add_theme_font_size_override("font_size", 12)
 		empty_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
@@ -1129,51 +1085,22 @@ func _on_toggle_embedded_pressed() -> void:
 	var running := state != null and bool(state.embedded_status.get("running", false))
 	_emb_toggle_btn.disabled = true
 	if running:
-		await client.stop_embedded_server()
-		status_feedback.emit("已停止本地内置服务器", false)
+		var stop_resp: Dictionary = await client.stop_embedded_server()
+		await client.get_connections()
+		if bool(stop_resp.get("ok", false)):
+			status_feedback.emit("已停止本地服务器", false)
+		else:
+			status_feedback.emit("停止本地服务器失败: " + str(stop_resp.get("error", "")), true)
 	else:
-		var cfg: Dictionary = state.embedded_status.get("config", {}) if (state != null and typeof(state.embedded_status.get("config")) == TYPE_DICTIONARY) else {}
-		var resp: Dictionary = await client.start_embedded_server(cfg)
+		var resp: Dictionary = await client.start_embedded_server()
 		if bool(resp.get("ok", false)):
 			await client.get_connections()
 			_selected_server_id = "__embedded__"
+			_render_all()
 			status_feedback.emit("本地服务器已启动并自动接入", false)
 		else:
 			status_feedback.emit("启动本地服务器失败: " + str(resp.get("error", "")), true)
 	_emb_toggle_btn.disabled = false
-
-
-func _open_embedded_quick_dialog() -> void:
-	var state := get_node_or_null("/root/AppState")
-	var cfg: Dictionary = {}
-	if state != null and typeof(state.embedded_status.get("config")) == TYPE_DICTIONARY:
-		cfg = state.embedded_status["config"]
-	_emb_q_name.text = str(cfg.get("serverName", "VRMLan 本地房间"))
-	_emb_q_port.value = float(cfg.get("port", 25545))
-	_emb_q_pwd.text = str(cfg.get("roomPassword", ""))
-	_emb_q_max.value = float(cfg.get("maxPlayers", 8))
-	_emb_quick_dlg.popup_centered(Vector2i(390, 290))
-
-
-func _on_embedded_quick_confirmed() -> void:
-	var client := get_node_or_null("/root/BridgeClient")
-	if client == null:
-		return
-	var cfg := {
-		"serverName": _emb_q_name.text.strip_edges() if not _emb_q_name.text.strip_edges().is_empty() else "VRMLan 本地房间",
-		"port": int(_emb_q_port.value),
-		"roomPassword": _emb_q_pwd.text,
-		"maxPlayers": int(_emb_q_max.value),
-		"enableLanDiscovery": true,
-	}
-	var resp: Dictionary = await client.start_embedded_server(cfg)
-	if bool(resp.get("ok", false)):
-		await client.get_connections()
-		_selected_server_id = "__embedded__"
-		_render_all()
-		status_feedback.emit("已创建并启动本地服务器", false)
-	else:
-		status_feedback.emit("启动本地服务器失败: " + str(resp.get("error", "")), true)
 
 
 func _on_leave_room_pressed() -> void:

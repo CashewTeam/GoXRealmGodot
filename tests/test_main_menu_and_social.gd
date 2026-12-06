@@ -97,6 +97,18 @@ func _test_menu_layout_and_social_ui() -> bool:
 		{"peerUuid": "f-alice", "fromName": "Alice", "text": "See you in Lounge!", "outgoing": false, "delivered": true},
 	])
 
+	st.apply_embedded_status({
+		"running": false,
+		"port": 25545,
+		"config": {
+			"serverName": "LocalTest",
+			"port": 25545.0,
+			"maxPlayers": 7.0,
+			"defaultRoomLayout": 0.0,
+			"enableLanDiscovery": true,
+			"autoStart": false,
+		},
+	})
 	var host := Control.new()
 	host.size = Vector2(1280, 800)
 	host.theme = UiTheme.build_dark_theme()
@@ -154,6 +166,35 @@ func _test_menu_layout_and_social_ui() -> bool:
 			if created_st: st.queue_free()
 			return false
 
+	# Verify WorldsTab & SettingsTab embedded server toggle symmetry + no "快速创建" + autoStart checkbox
+	var worlds_btns := _collect_button_text(menu._worlds_tab)
+	if not _assert_true(not ("快速创建" in worlds_btns), "WorldsTab should not contain 快速创建 button"):
+		host.queue_free()
+		if created_st: st.queue_free()
+		return false
+	if not _assert_true(menu._worlds_tab._emb_toggle_btn.text == "启动本地服务器" and menu._settings_tab._emb_toggle_btn.text == "启动本地服务器", "WorldsTab and SettingsTab toggle buttons must match when stopped"):
+		host.queue_free()
+		if created_st: st.queue_free()
+		return false
+	if not _assert_true(menu._settings_tab._emb_autostart_chk != null and not menu._settings_tab._emb_autostart_chk.button_pressed, "SettingsTab should expose autoStart checkbox"):
+		host.queue_free()
+		if created_st: st.queue_free()
+		return false
+	st.apply_embedded_status({
+		"running": true,
+		"port": 25545,
+		"config": {
+			"serverName": "LocalTest",
+			"port": 25545.0,
+			"autoStart": true,
+		},
+	})
+	await process_frame
+	if not _assert_true(menu._worlds_tab._emb_toggle_btn.text == "停止本地服务器" and menu._settings_tab._emb_toggle_btn.text == "停止本地服务器" and menu._settings_tab._emb_autostart_chk.button_pressed, "WorldsTab and SettingsTab should sync toggle text and autoStart"):
+		host.queue_free()
+		if created_st: st.queue_free()
+		return false
+
 	host.queue_free()
 	if created_st:
 		st.queue_free()
@@ -166,6 +207,15 @@ func _collect_label_text(node: Node) -> String:
 		acc += (node as Label).text + "\n"
 	for ch in node.get_children():
 		acc += _collect_label_text(ch)
+	return acc
+
+
+func _collect_button_text(node: Node) -> Array[String]:
+	var acc: Array[String] = []
+	if node is Button:
+		acc.append((node as Button).text)
+	for ch in node.get_children():
+		acc.append_array(_collect_button_text(ch))
 	return acc
 
 
@@ -215,14 +265,30 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 		main_node.queue_free()
 		return false
 
-	# Start embedded server on isolated port 26588
-	var emb_resp: Dictionary = await _bridge_client.start_embedded_server({
+	# Save embedded config with autoStart=true on isolated port 26588, then start using float-valued config dict + WorldsTab toggle
+	var cfg_resp: Dictionary = await _bridge_client.save_embedded_server_config({
 		"serverName": "GodotMenuTestSrv",
 		"port": 26588,
 		"enableLanDiscovery": false,
+		"autoStart": true,
 		"avatarCacheTtlDays": 1,
 	})
-	if not _assert_true(bool(emb_resp.get("ok", false)), "start embedded server failed: " + str(emb_resp)):
+	if not _assert_true(bool(cfg_resp.get("ok", false)) and bool((st.embedded_status.get("config", {}) as Dictionary).get("autoStart", false)), "save_embedded_server_config autoStart failed: " + str(cfg_resp)):
+		main_node.queue_free()
+		return false
+
+	# Start embedded server via WorldsTab toggle (uses empty body -> saved config)
+	await main_node._main_menu._worlds_tab._on_toggle_embedded_pressed()
+	await process_frame
+	if not _assert_true(bool(st.embedded_status.get("running", false)) and main_node._main_menu._worlds_tab._emb_toggle_btn.text == "停止本地服务器" and main_node._main_menu._settings_tab._emb_toggle_btn.text == "停止本地服务器", "WorldsTab toggle failed to start embedded server"):
+		main_node.queue_free()
+		return false
+
+	# Stop and test start_embedded_server with raw float-valued Dictionary from embedded_status.config (invalid body regression guard)
+	await _bridge_client.stop_embedded_server()
+	var float_cfg: Dictionary = (st.embedded_status.get("config", {}) as Dictionary).duplicate(true)
+	var emb_resp: Dictionary = await _bridge_client.start_embedded_server(float_cfg)
+	if not _assert_true(bool(emb_resp.get("ok", false)), "start embedded server with float config dict failed: " + str(emb_resp)):
 		main_node.queue_free()
 		return false
 
@@ -267,17 +333,46 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 		await _bridge_client.stop_embedded_server()
 		main_node.queue_free()
 		return false
+	if not _assert_true(main_node._in_world_hud.get("_hint_panel") == null, "InWorldHud bottom _hint_panel should be removed"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	if not _assert_true(wc.local_player._mouse_captured, "Entering room should auto-capture camera look mouse"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
 
-	# Toggle MainMenu in-world (ESC behavior)
+	# Verify SettingsTab mic device list populated (MainMenu.bind_world fix)
+	var mic_opt: OptionButton = main_node._main_menu._settings_tab._mic_device_opt
+	if not _assert_true(mic_opt != null and mic_opt.item_count >= 1 and mic_opt.selected >= 0, "SettingsTab mic device OptionButton should not be empty"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	# Verify pressing V toggles mic in-world & updates top-right HUD reminder + SettingsTab sync
+	wc.local_player.ptt_changed.emit(true)
+	await process_frame
+	if not _assert_true(wc.voice_engine.mic_active and main_node._in_world_hud._mic_lbl.text.contains("已开启") and main_node._main_menu._settings_tab._mic_toggle_btn.text == "关闭麦克风", "Pressing V should turn mic ON and show top-right reminder, got: " + main_node._in_world_hud._mic_lbl.text):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	wc.local_player.ptt_changed.emit(true)
+	await process_frame
+	if not _assert_true((not wc.voice_engine.mic_active) and main_node._in_world_hud._mic_lbl.text.contains("已关闭") and main_node._main_menu._settings_tab._mic_toggle_btn.text == "开启麦克风", "Second V press should turn mic OFF and show top-right reminder, got: " + main_node._in_world_hud._mic_lbl.text):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	# Toggle MainMenu in-world (ESC behavior) -> release mouse on open, auto-recapture on close
 	main_node._toggle_in_world_menu()
 	await process_frame
-	if not _assert_true(main_node._main_menu.is_menu_open() and main_node._in_world_hud.is_input_blocking(), "ESC toggle should open MainMenu and block movement"):
+	if not _assert_true(main_node._main_menu.is_menu_open() and main_node._in_world_hud.is_input_blocking() and (not wc.local_player._mouse_captured), "ESC toggle should open MainMenu, block movement, and release mouse"):
 		await _bridge_client.stop_embedded_server()
 		main_node.queue_free()
 		return false
 	main_node._toggle_in_world_menu()
 	await process_frame
-	if not _assert_true(not main_node._main_menu.is_menu_open(), "Second toggle should close MainMenu"):
+	if not _assert_true((not main_node._main_menu.is_menu_open()) and wc.local_player._mouse_captured, "Closing MainMenu via ESC should auto-restore camera look capture"):
 		await _bridge_client.stop_embedded_server()
 		main_node.queue_free()
 		return false
@@ -324,4 +419,20 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 
 	await _bridge_client.stop_embedded_server()
 	main_node.queue_free()
+	await process_frame
+
+	# Restart sidecar with the same cfg_path (autoStart=true, port 26588) and verify auto-start works
+	_bridge_client.stop_sidecar()
+	var restart_res: Dictionary = _bridge_client.start_sidecar({
+		"config_path": cfg_path,
+		"bot_config_path": bot_cfg_path,
+		"edition": "desktop",
+	})
+	if not _assert_true(bool(restart_res.get("ok", false)), "sidecar restart failed: " + str(restart_res)):
+		return false
+	var status_after_boot: Dictionary = await _bridge_client.get_embedded_server_status()
+	if not _assert_true(bool(status_after_boot.get("ok", false)) and bool((status_after_boot.get("data", {}) as Dictionary).get("running", false)) and int((status_after_boot.get("data", {}) as Dictionary).get("port", 0)) == 26588, "Embedded server should auto-start on sidecar boot when autoStart=true: " + str(status_after_boot)):
+		await _bridge_client.stop_embedded_server()
+		return false
+	await _bridge_client.stop_embedded_server()
 	return true

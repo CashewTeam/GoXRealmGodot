@@ -267,6 +267,9 @@ func _on_ws_text_received(text: String) -> void:
 			if state != null:
 				state.apply_server_connections(data)
 			server_connections_updated.emit(data.get("connections", []))
+		"embedded_status_updated":
+			if state != null:
+				state.apply_embedded_status(data)
 		"server_rooms_updated":
 			var sid := str(data.get("serverId", ""))
 			var rlist: Variant = data.get("rooms", [])
@@ -636,6 +639,29 @@ func mark_dm_read(peer_uuid: String) -> Dictionary:
 	return resp
 
 
+static func _sanitize_embedded_cfg(cfg: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	if cfg.has("serverName"):
+		out["serverName"] = str(cfg["serverName"])
+	if cfg.has("port"):
+		out["port"] = int(cfg["port"])
+	if cfg.has("maxPlayers"):
+		out["maxPlayers"] = int(cfg["maxPlayers"])
+	if cfg.has("defaultRoomLayout"):
+		out["defaultRoomLayout"] = int(cfg["defaultRoomLayout"])
+	if cfg.has("roomPassword"):
+		out["roomPassword"] = str(cfg["roomPassword"])
+	if cfg.has("voiceMaxDistance"):
+		out["voiceMaxDistance"] = float(cfg["voiceMaxDistance"])
+	if cfg.has("enableLanDiscovery"):
+		out["enableLanDiscovery"] = bool(cfg["enableLanDiscovery"])
+	if cfg.has("autoStart"):
+		out["autoStart"] = bool(cfg["autoStart"])
+	if cfg.has("avatarCacheTtlDays"):
+		out["avatarCacheTtlDays"] = int(cfg["avatarCacheTtlDays"])
+	return out
+
+
 func get_embedded_server_status() -> Dictionary:
 	var resp := await ensure_transport().request_json(HTTPClient.METHOD_GET, "/bridge/embedded-server/status")
 	if bool(resp.get("ok", false)) and _app_state() != null:
@@ -644,14 +670,17 @@ func get_embedded_server_status() -> Dictionary:
 
 
 func save_embedded_server_config(cfg: Dictionary) -> Dictionary:
-	var resp := await ensure_transport().request_json(HTTPClient.METHOD_PUT, "/bridge/embedded-server/config", cfg)
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_PUT, "/bridge/embedded-server/config", _sanitize_embedded_cfg(cfg))
 	if bool(resp.get("ok", false)) and _app_state() != null:
 		_app_state().apply_embedded_status(resp.get("data"))
 	return resp
 
 
-func start_embedded_server(cfg: Dictionary) -> Dictionary:
-	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/embedded-server/start", cfg)
+func start_embedded_server(cfg: Variant = null) -> Dictionary:
+	var body: Variant = null
+	if typeof(cfg) == TYPE_DICTIONARY and not (cfg as Dictionary).is_empty():
+		body = _sanitize_embedded_cfg(cfg as Dictionary)
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/embedded-server/start", body)
 	if bool(resp.get("ok", false)) and _app_state() != null:
 		_app_state().apply_embedded_status(resp.get("data"))
 	return resp

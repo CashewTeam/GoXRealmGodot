@@ -48,8 +48,10 @@ var _emb_max_spin: SpinBox = null
 var _emb_layout_opt: OptionButton = null
 var _emb_voice_dist_spin: SpinBox = null
 var _emb_lan_chk: CheckBox = null
+var _emb_autostart_chk: CheckBox = null
 var _emb_status_lbl: Label = null
 var _emb_toggle_btn: Button = null
+var _suppress_emb_sync: bool = false
 
 # 5. Bot Mode
 var _bot_banner_lbl: Label = null
@@ -90,6 +92,7 @@ func _ready() -> void:
 	_build_ui()
 	_build_dialogs()
 	_bind_signals()
+	_refresh_mic_devices()
 	select_section("profile")
 	call_deferred("refresh")
 
@@ -100,6 +103,8 @@ func bind_world(wc: Node) -> void:
 		var ve: Node = world_ctrl.voice_engine
 		if not ve.local_activity.is_connected(_on_voice_activity):
 			ve.local_activity.connect(_on_voice_activity)
+		if ve.has_signal("mic_state_changed") and not ve.mic_state_changed.is_connected(_on_voice_state_changed):
+			ve.mic_state_changed.connect(_on_voice_state_changed)
 	_refresh_mic_devices()
 	_sync_audio_controls()
 
@@ -114,6 +119,9 @@ func select_section(section_id: String) -> void:
 		UiTheme.style_nav_button(_nav_btns[k], str(k) == section_id)
 	for k in _sections.keys():
 		(_sections[k] as Control).visible = (str(k) == section_id)
+	if section_id == "audio":
+		_refresh_mic_devices()
+		_sync_audio_controls()
 
 
 func set_video_settings(settings: Dictionary) -> void:
@@ -429,7 +437,7 @@ func _build_audio_section(parent: VBoxContainer) -> void:
 	v.add_child(r_mode)
 	r_mode.add_child(_mk_lbl("收音模式:"))
 	_voice_mode_opt = OptionButton.new()
-	_voice_mode_opt.add_item("自由麦 (VAD 自动激活)", 0)
+	_voice_mode_opt.add_item("自由麦 (VAD · 按 V 开关)", 0)
 	_voice_mode_opt.add_item("按键说话 (按住 V)", 1)
 	_voice_mode_opt.item_selected.connect(func(idx: int) -> void:
 		if world_ctrl != null and world_ctrl.voice_engine != null:
@@ -508,8 +516,14 @@ func _build_embedded_section(parent: VBoxContainer) -> void:
 	_emb_lan_chk.button_pressed = true
 	v.add_child(_emb_lan_chk)
 
+	_emb_autostart_chk = CheckBox.new()
+	_emb_autostart_chk.text = "启动客户端时自动开启本地服务器"
+	_emb_autostart_chk.button_pressed = false
+	_emb_autostart_chk.toggled.connect(_on_emb_autostart_toggled)
+	v.add_child(_emb_autostart_chk)
+
 	_emb_status_lbl = Label.new()
-	_emb_status_lbl.text = "状态：未启动"
+	_emb_status_lbl.text = "○ 未启动"
 	_emb_status_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	v.add_child(_emb_status_lbl)
 
@@ -521,7 +535,7 @@ func _build_embedded_section(parent: VBoxContainer) -> void:
 	save_btn.pressed.connect(_on_save_embedded_cfg)
 	br.add_child(save_btn)
 	_emb_toggle_btn = Button.new()
-	_emb_toggle_btn.text = "启动内置服务器"
+	_emb_toggle_btn.text = "启动本地服务器"
 	UiTheme.style_primary_button(_emb_toggle_btn)
 	_emb_toggle_btn.pressed.connect(_on_toggle_embedded_server)
 	br.add_child(_emb_toggle_btn)
@@ -721,6 +735,7 @@ func refresh() -> void:
 		return
 	_sync_profile_and_servers()
 	_sync_embedded()
+	_refresh_mic_devices()
 	_sync_audio_controls()
 	var state := get_node_or_null("/root/AppState")
 	if state != null and not state.bot_status.is_empty():
@@ -892,6 +907,7 @@ func _sync_embedded() -> void:
 	var state := get_node_or_null("/root/AppState")
 	if state == null:
 		return
+	_suppress_emb_sync = true
 	var st: Dictionary = state.embedded_status
 	var running := bool(st.get("running", false))
 	var cfg: Dictionary = st.get("config", {}) if typeof(st.get("config")) == TYPE_DICTIONARY else {}
@@ -902,14 +918,25 @@ func _sync_embedded() -> void:
 		_emb_max_spin.value = float(cfg.get("maxPlayers", 7))
 		_emb_layout_opt.select(1 if int(cfg.get("defaultRoomLayout", 0)) == 1 else 0)
 		_emb_voice_dist_spin.value = float(cfg.get("voiceMaxDistance", 0.0))
-		_emb_lan_chk.button_pressed = bool(cfg.get("enableLanDiscovery", true))
-	_emb_status_lbl.text = ("● 运行中 (127.0.0.1:%d)" % int(st.get("port", 25545))) if running else "○ 未启动"
-	_emb_status_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE if running else UiTheme.COL_MUTED)
-	_emb_toggle_btn.text = "停止内置服务器" if running else "启动内置服务器"
+		_emb_lan_chk.set_pressed_no_signal(bool(cfg.get("enableLanDiscovery", true)))
+		if _emb_autostart_chk != null:
+			_emb_autostart_chk.set_pressed_no_signal(bool(cfg.get("autoStart", false)))
+	var last_err := str(st.get("lastError", ""))
+	if running:
+		_emb_status_lbl.text = "● 运行中 (127.0.0.1:%d)" % int(st.get("port", 25545))
+		_emb_status_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
+	elif not last_err.is_empty():
+		_emb_status_lbl.text = "○ 未启动 (%s)" % last_err
+		_emb_status_lbl.add_theme_color_override("font_color", UiTheme.COL_DANGER)
+	else:
+		_emb_status_lbl.text = "○ 未启动"
+		_emb_status_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	_emb_toggle_btn.text = "停止本地服务器" if running else "启动本地服务器"
 	if running:
 		UiTheme.style_danger_button(_emb_toggle_btn)
 	else:
 		UiTheme.style_primary_button(_emb_toggle_btn)
+	_suppress_emb_sync = false
 
 
 func _on_profile_selected(idx: int) -> void:
@@ -952,15 +979,33 @@ func _collect_emb_cfg() -> Dictionary:
 		"maxPlayers": int(_emb_max_spin.value),
 		"defaultRoomLayout": _emb_layout_opt.get_selected_id(),
 		"enableLanDiscovery": _emb_lan_chk.button_pressed,
+		"autoStart": _emb_autostart_chk.button_pressed if _emb_autostart_chk != null else false,
 		"voiceMaxDistance": float(_emb_voice_dist_spin.value),
 	}
 
 
+func _on_emb_autostart_toggled(on: bool) -> void:
+	if _suppress_emb_sync:
+		return
+	var client := get_node_or_null("/root/BridgeClient")
+	if client == null:
+		return
+	var r: Dictionary = await client.save_embedded_server_config(_collect_emb_cfg())
+	if bool(r.get("ok", false)):
+		status_feedback.emit("已开启自动启动本地服务器" if on else "已关闭自动启动本地服务器", false)
+	else:
+		status_feedback.emit("保存本地服务器配置失败: " + str(r.get("error", "")), true)
+
+
 func _on_save_embedded_cfg() -> void:
 	var client := get_node_or_null("/root/BridgeClient")
-	if client != null:
-		await client.save_embedded_server_config(_collect_emb_cfg())
+	if client == null:
+		return
+	var r: Dictionary = await client.save_embedded_server_config(_collect_emb_cfg())
+	if bool(r.get("ok", false)):
 		status_feedback.emit("已保存内置服务器配置", false)
+	else:
+		status_feedback.emit("保存内置服务器配置失败: " + str(r.get("error", "")), true)
 
 
 func _on_toggle_embedded_server() -> void:
@@ -969,12 +1014,22 @@ func _on_toggle_embedded_server() -> void:
 	if client == null:
 		return
 	var running := state != null and bool(state.embedded_status.get("running", false))
+	_emb_toggle_btn.disabled = true
 	if running:
-		await client.stop_embedded_server()
+		var r: Dictionary = await client.stop_embedded_server()
+		await client.get_connections()
+		if bool(r.get("ok", false)):
+			status_feedback.emit("已停止本地服务器", false)
+		else:
+			status_feedback.emit("停止本地服务器失败: " + str(r.get("error", "")), true)
 	else:
 		var r: Dictionary = await client.start_embedded_server(_collect_emb_cfg())
 		if bool(r.get("ok", false)):
 			await client.get_connections()
+			status_feedback.emit("本地服务器已启动", false)
+		else:
+			status_feedback.emit("启动本地服务器失败: " + str(r.get("error", "")), true)
+	_emb_toggle_btn.disabled = false
 
 
 func _collect_bot_patch() -> Dictionary:
@@ -1038,12 +1093,29 @@ func _refresh_mic_devices() -> void:
 	if _mic_device_opt == null:
 		return
 	_mic_device_opt.clear()
-	var devs: PackedStringArray = AudioServer.get_input_device_list()
-	var cur := AudioServer.input_device
+	var devs: PackedStringArray
+	if world_ctrl != null and world_ctrl.voice_engine != null:
+		devs = world_ctrl.voice_engine.get_input_devices()
+	else:
+		devs = AudioServer.get_input_device_list()
+	if devs.is_empty():
+		devs = PackedStringArray(["Default"])
+	var cur := ""
+	if not OS.has_feature("headless") and AudioServer.get_driver_name() != "Dummy":
+		cur = str(AudioServer.input_device)
+	if cur.is_empty() and world_ctrl != null and world_ctrl.voice_engine != null:
+		cur = str(world_ctrl.voice_engine.selected_input_device)
+	var sel_idx := 0
 	for i in range(devs.size()):
 		_mic_device_opt.add_item(devs[i], i)
 		if devs[i] == cur:
-			_mic_device_opt.select(i)
+			sel_idx = i
+	if _mic_device_opt.item_count > 0:
+		_mic_device_opt.select(sel_idx)
+
+
+func _on_voice_state_changed(_active: bool, _is_muted: bool, _vmode: String) -> void:
+	_sync_audio_controls()
 
 
 func _sync_audio_controls() -> void:
@@ -1054,6 +1126,14 @@ func _sync_audio_controls() -> void:
 	_mic_mute_btn.disabled = not ve.mic_active
 	_mic_mute_btn.text = "取消静音" if ve.muted else "静音"
 	_voice_status_lbl.text = "语音状态：%s" % ("已静音" if ve.muted else ("已开启" if ve.mic_active else "未开启"))
+	if _voice_mode_opt != null:
+		_voice_mode_opt.select(1 if str(ve.mode) == "ptt" else 0)
+	if _loopback_chk != null:
+		_loopback_chk.set_pressed_no_signal(bool(ve.loopback_test))
+	if _out_mute_chk != null:
+		_out_mute_chk.set_pressed_no_signal(bool(ve.output_muted))
+	if _voice_meter != null and (not ve.mic_active or ve.muted):
+		_voice_meter.value = 0.0
 
 
 func _on_toggle_mic() -> void:

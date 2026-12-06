@@ -17,7 +17,6 @@ var _coords_lbl: Label = null
 var _room_lbl: Label = null
 var _online_lbl: Label = null
 var _rtt_lbl: Label = null
-var _hint_panel: PanelContainer = null
 var _crosshair: ColorRect = null
 var _chat_box: VBoxContainer = null
 var _chat_log: RichTextLabel = null
@@ -30,7 +29,15 @@ var _tab_title_lbl: Label = null
 var _tab_sub_lbl: Label = null
 var _tab_players_list: ItemList = null
 
-# Incoming DM Toast (Top-Right)
+# Top-Right Mic Indicator & Incoming DM Toast
+var _tr_box: VBoxContainer = null
+var _mic_panel: PanelContainer = null
+var _mic_dot: PanelContainer = null
+var _mic_lbl: Label = null
+var _mic_flash_expire_msec: int = 0
+var _mic_flash_text: String = ""
+var _mic_transmitting: bool = false
+
 var _dm_toast_panel: PanelContainer = null
 var _dm_toast_title: Label = null
 var _dm_toast_body: Label = null
@@ -68,11 +75,12 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_build_ui()
 	_bind_signals()
+	_refresh_mic_hud()
 	resized.connect(_apply_responsive_layout)
 	call_deferred("_apply_responsive_layout")
 
 
-func bind_world(wc: WorldController) -> void:
+func bind_world(wc: Node) -> void:
 	world_ctrl = wc
 	if world_ctrl == null:
 		return
@@ -85,6 +93,13 @@ func bind_world(wc: WorldController) -> void:
 			_mouse_captured = captured
 			_sync_crosshair()
 		)
+	if world_ctrl.voice_engine != null:
+		var ve: Node = world_ctrl.voice_engine
+		if ve.has_signal("mic_state_changed") and not ve.mic_state_changed.is_connected(_on_mic_state_changed):
+			ve.mic_state_changed.connect(_on_mic_state_changed)
+		if not ve.local_activity.is_connected(_on_local_voice_activity):
+			ve.local_activity.connect(_on_local_voice_activity)
+	_refresh_mic_hud()
 
 
 func reset_for_session() -> void:
@@ -93,8 +108,14 @@ func reset_for_session() -> void:
 	_tab_panel.visible = false
 	_dm_toast_panel.visible = false
 	_menu_open = false
+	_mic_flash_expire_msec = 0
+	_mic_flash_text = ""
+	_mic_transmitting = false
+	if _tr_box != null:
+		_tr_box.visible = true
 	append_chat("[系统] 已进入房间。")
 	_refresh_all()
+	_refresh_mic_hud()
 	_emit_blocking()
 
 
@@ -102,8 +123,10 @@ func set_menu_open(open: bool) -> void:
 	_menu_open = open
 	if not is_inside_tree():
 		return
-	if _hint_panel != null:
-		_hint_panel.visible = not open
+	if _tr_box != null:
+		_tr_box.visible = not open
+	if not open:
+		_refresh_mic_hud()
 	if open and _tab_panel != null:
 		_tab_panel.visible = false
 	var state := get_node_or_null("/root/AppState")
@@ -158,23 +181,6 @@ func _apply_responsive_layout() -> void:
 	if _chat_box != null:
 		_chat_box.offset_right = 264.0 if compact else 354.0
 		_chat_box.offset_top = -196.0 if h < 700.0 else -220.0
-	if _hint_panel != null:
-		if not compact:
-			_hint_panel.anchor_left = 0.5
-			_hint_panel.anchor_right = 0.5
-			_hint_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
-			_hint_panel.offset_left = -255.0
-			_hint_panel.offset_right = 255.0
-		else:
-			var left_edge: float = (_chat_box.offset_right if _chat_box != null else 264.0) + 12.0
-			var avail: float = maxf(220.0, (w - 14.0) - left_edge)
-			var hint_w: float = minf(510.0, avail)
-			var x0: float = left_edge + (avail - hint_w) * 0.5
-			_hint_panel.anchor_left = 0.0
-			_hint_panel.anchor_right = 0.0
-			_hint_panel.grow_horizontal = Control.GROW_DIRECTION_END
-			_hint_panel.offset_left = x0
-			_hint_panel.offset_right = x0 + hint_w
 
 
 func _build_ui() -> void:
@@ -236,29 +242,7 @@ func _build_ui() -> void:
 	_rtt_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	c2h.add_child(_rtt_lbl)
 
-	# 2. Bottom-Center Pointer Hint
-	_hint_panel = PanelContainer.new()
-	_hint_panel.anchor_left = 0.5
-	_hint_panel.anchor_right = 0.5
-	_hint_panel.anchor_top = 1.0
-	_hint_panel.anchor_bottom = 1.0
-	_hint_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	_hint_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_hint_panel.offset_left = -255
-	_hint_panel.offset_right = 255
-	_hint_panel.offset_top = -42
-	_hint_panel.offset_bottom = -14
-	_hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	UiTheme.style_panel(_hint_panel, UiTheme.COL_HUD, UiTheme.COL_BORDER, 14, 12, 4)
-	add_child(_hint_panel)
-	var h_lbl := Label.new()
-	h_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	h_lbl.add_theme_font_size_override("font_size", 11)
-	h_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
-	h_lbl.text = "按 ESC 打开主菜单 · 按 Tab 玩家列表 · 按 T 聊天 · 点击锁定视角 · F5 切换视角"
-	_hint_panel.add_child(h_lbl)
-
-	# 3. Crosshair
+	# 2. Crosshair
 	_crosshair = ColorRect.new()
 	_crosshair.anchor_left = 0.5
 	_crosshair.anchor_right = 0.5
@@ -344,19 +328,43 @@ func _build_ui() -> void:
 	_tab_players_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	tv.add_child(_tab_players_list)
 
-	# 6. Top-Right Incoming DM Toast
+	# 6. Top-Right Mic Status & Incoming DM Toast
+	_tr_box = VBoxContainer.new()
+	_tr_box.anchor_left = 1.0
+	_tr_box.anchor_right = 1.0
+	_tr_box.anchor_top = 0.0
+	_tr_box.anchor_bottom = 0.0
+	_tr_box.offset_left = -310
+	_tr_box.offset_right = -14
+	_tr_box.offset_top = 14
+	_tr_box.offset_bottom = 170
+	_tr_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tr_box.add_theme_constant_override("separation", 6)
+	add_child(_tr_box)
+
+	_mic_panel = PanelContainer.new()
+	_mic_panel.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_mic_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UiTheme.style_panel(_mic_panel, UiTheme.COL_HUD, UiTheme.COL_BORDER, 8, 11, 5)
+	_tr_box.add_child(_mic_panel)
+	var mh := HBoxContainer.new()
+	mh.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mh.add_theme_constant_override("separation", 7)
+	_mic_panel.add_child(mh)
+	_mic_dot = UiTheme.make_status_dot(8, UiTheme.COL_STATUS_OFFLINE)
+	_mic_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mh.add_child(_mic_dot)
+	_mic_lbl = Label.new()
+	_mic_lbl.text = "麦克风已关 [V]"
+	_mic_lbl.add_theme_font_size_override("font_size", 11)
+	_mic_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	mh.add_child(_mic_lbl)
+
 	_dm_toast_panel = PanelContainer.new()
-	_dm_toast_panel.anchor_left = 1.0
-	_dm_toast_panel.anchor_right = 1.0
-	_dm_toast_panel.anchor_top = 0.0
-	_dm_toast_panel.anchor_bottom = 0.0
-	_dm_toast_panel.offset_left = -310
-	_dm_toast_panel.offset_right = -14
-	_dm_toast_panel.offset_top = 14
-	_dm_toast_panel.offset_bottom = 96
+	_dm_toast_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_dm_toast_panel.visible = false
 	UiTheme.style_panel(_dm_toast_panel, UiTheme.COL_HUD, UiTheme.COL_ACCENT, 10, 12, 8)
-	add_child(_dm_toast_panel)
+	_tr_box.add_child(_dm_toast_panel)
 	var dtv := VBoxContainer.new()
 	dtv.add_theme_constant_override("separation", 4)
 	_dm_toast_panel.add_child(dtv)
@@ -529,9 +537,85 @@ func _bind_signals() -> void:
 
 
 func _process(_delta: float) -> void:
+	var now_ms := Time.get_ticks_msec()
 	if _dm_toast_panel != null and _dm_toast_panel.visible and _dm_toast_expire_msec > 0:
-		if Time.get_ticks_msec() >= _dm_toast_expire_msec:
+		if now_ms >= _dm_toast_expire_msec:
 			_dm_toast_panel.visible = false
+	if _mic_flash_expire_msec > 0 and now_ms >= _mic_flash_expire_msec:
+		_mic_flash_expire_msec = 0
+		_mic_flash_text = ""
+		_refresh_mic_hud()
+
+
+func _on_mic_state_changed(active: bool, is_muted: bool, vmode: String) -> void:
+	if not active or is_muted:
+		_mic_transmitting = false
+	if visible and not _menu_open:
+		_mic_flash_expire_msec = Time.get_ticks_msec() + 2200
+		if vmode == "ptt":
+			var ptt_on := world_ctrl != null and world_ctrl.voice_engine != null and bool(world_ctrl.voice_engine.ptt_pressed)
+			_mic_flash_text = "正在说话 [V]" if (active and not is_muted and ptt_on) else "按键说话 [按住 V]"
+		elif active and is_muted:
+			_mic_flash_text = "麦克风已静音 [V]"
+		elif active:
+			_mic_flash_text = "麦克风已开启 [V]"
+		else:
+			_mic_flash_text = "麦克风已关闭 [V]"
+	_refresh_mic_hud()
+
+
+func _on_local_voice_activity(_rms: float, transmitting: bool) -> void:
+	if _mic_transmitting != transmitting:
+		_mic_transmitting = transmitting
+		_refresh_mic_hud()
+
+
+func _refresh_mic_hud() -> void:
+	if _mic_panel == null or _mic_lbl == null or _mic_dot == null:
+		return
+	var ve: Node = world_ctrl.voice_engine if (world_ctrl != null and world_ctrl.voice_engine != null) else null
+	var active := ve != null and bool(ve.mic_active)
+	var is_muted := ve != null and bool(ve.muted)
+	var vmode := str(ve.mode) if ve != null else "vad"
+	var ptt_on := ve != null and bool(ve.ptt_pressed)
+	var flashing := _mic_flash_expire_msec > Time.get_ticks_msec() and not _mic_flash_text.is_empty()
+
+	var dot_col := UiTheme.COL_STATUS_OFFLINE
+	var border_col := UiTheme.COL_BORDER
+	var lbl_col := UiTheme.COL_MUTED
+	var text := "麦克风已关 [V]"
+
+	if active and not is_muted and (_mic_transmitting or (vmode == "ptt" and ptt_on)):
+		dot_col = UiTheme.COL_GREEN
+		border_col = Color(0.188, 0.820, 0.345, 0.65)
+		lbl_col = Color("#b8ffca")
+		text = "正在说话 [V]"
+	elif active and not is_muted:
+		if vmode == "ptt":
+			dot_col = UiTheme.COL_ORANGE
+			border_col = UiTheme.COL_BORDER_STRONG if flashing else UiTheme.COL_BORDER
+			lbl_col = UiTheme.COL_TEXT if flashing else UiTheme.COL_MUTED
+			text = _mic_flash_text if flashing else "按住 [V] 说话"
+		else:
+			dot_col = UiTheme.COL_STATUS_ONLINE
+			border_col = Color(0.188, 0.820, 0.345, 0.55) if flashing else UiTheme.COL_BORDER_STRONG
+			lbl_col = UiTheme.COL_TEXT
+			text = _mic_flash_text if flashing else "麦克风已开 [V]"
+	elif active and is_muted:
+		dot_col = UiTheme.COL_ORANGE
+		border_col = Color(1.0, 0.624, 0.039, 0.55) if flashing else UiTheme.COL_BORDER
+		lbl_col = Color("#ffd599") if flashing else UiTheme.COL_MUTED
+		text = _mic_flash_text if flashing else "麦克风已静音 [V]"
+	else:
+		dot_col = UiTheme.COL_STATUS_OFFLINE
+		border_col = Color(1.0, 0.271, 0.227, 0.42) if flashing else UiTheme.COL_BORDER
+		lbl_col = UiTheme.COL_TEXT if flashing else UiTheme.COL_MUTED
+		text = _mic_flash_text if flashing else "麦克风已关 [V]"
+
+	UiTheme.style_panel(_mic_dot, dot_col, Color.TRANSPARENT, 4, 0, 0)
+	UiTheme.style_panel(_mic_panel, UiTheme.COL_HUD, border_col, 8, 11, 5)
+	_mic_lbl.text = text
+	_mic_lbl.add_theme_color_override("font_color", lbl_col)
 
 
 func _is_text_input_focused() -> bool:

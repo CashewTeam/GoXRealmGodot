@@ -15,6 +15,7 @@ const MIC_BUS_NAME: String = "VRMMicCapture"
 signal voice_frame_ready(codec_flag: int, pcm_bytes: PackedByteArray)
 signal local_activity(rms: float, transmitting: bool)
 signal remote_activity(player_id: int, rms: float, speaking: bool)
+signal mic_state_changed(active: bool, muted: bool, mode: String)
 
 var mic_active: bool = false
 var muted: bool = false
@@ -104,6 +105,7 @@ func set_muted(m: bool) -> void:
 	if muted:
 		_vad_hangover_remaining = 0
 		local_activity.emit(0.0, false)
+	mic_state_changed.emit(mic_active, muted, mode)
 
 
 func set_output_muted(m: bool) -> void:
@@ -120,10 +122,14 @@ func set_output_muted(m: bool) -> void:
 func set_mode(new_mode: String) -> void:
 	mode = "ptt" if new_mode == "ptt" else "vad"
 	_vad_hangover_remaining = 0
+	mic_state_changed.emit(mic_active, muted, mode)
 
 
 func set_ptt_pressed(pressed: bool) -> void:
+	if ptt_pressed == pressed:
+		return
 	ptt_pressed = pressed
+	mic_state_changed.emit(mic_active, muted, mode)
 
 
 func set_vad_threshold(threshold: float) -> void:
@@ -141,7 +147,10 @@ func get_vad_hangover_remaining() -> int:
 func get_input_devices() -> PackedStringArray:
 	if OS.has_feature("headless") or AudioServer.get_driver_name() == "Dummy":
 		return PackedStringArray(["Default"])
-	return AudioServer.get_input_device_list()
+	var list := AudioServer.get_input_device_list()
+	if list.is_empty():
+		return PackedStringArray(["Default"])
+	return list
 
 
 func set_input_device(device_name: String) -> void:
@@ -165,6 +174,7 @@ func start_mic() -> bool:
 		_resample_read_pos = 0.0
 		_capture_buf.clear()
 		_vad_hangover_remaining = 0
+		mic_state_changed.emit(mic_active, muted, mode)
 		return true
 
 	_mic_bus_idx = AudioServer.get_bus_index(MIC_BUS_NAME)
@@ -198,10 +208,12 @@ func start_mic() -> bool:
 	_capture_buf.clear()
 	_vad_hangover_remaining = 0
 	mic_active = true
+	mic_state_changed.emit(mic_active, muted, mode)
 	return true
 
 
 func stop_mic() -> void:
+	var was_active := mic_active
 	mic_active = false
 	last_raw_rms = 0.0
 	_vad_hangover_remaining = 0
@@ -212,6 +224,8 @@ func stop_mic() -> void:
 	if _capture_effect != null:
 		_capture_effect.clear_buffer()
 	local_activity.emit(0.0, false)
+	if was_active:
+		mic_state_changed.emit(mic_active, muted, mode)
 
 
 func push_capture_frames(frames: PackedVector2Array, input_rate: float = 48000.0) -> int:

@@ -26,6 +26,7 @@ var _back_world_btn: Button = null
 var _leave_room_btn: Button = null
 var _status_lbl: Label = null
 var _sidecar_status_lbl: Label = null
+var _world_ctrl: Node = null
 
 
 func _ready() -> void:
@@ -33,11 +34,14 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_build_ui()
 	_bind_signals()
+	if _world_ctrl != null:
+		bind_world(_world_ctrl)
 	select_tab("worlds")
 	_refresh_topbar_summary()
 
 
 func bind_world(wc: Node) -> void:
+	_world_ctrl = wc
 	if _worlds_tab != null:
 		_worlds_tab.bind_world(wc)
 	if _avatars_tab != null:

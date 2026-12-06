@@ -403,8 +403,19 @@ func _build_local_player() -> void:
 	local_player.camera_mode_toggled.connect(_on_local_camera_mode_toggled)
 	local_player.reset_seat_requested.connect(reset_local_to_assigned_seat)
 	local_player.ptt_changed.connect(func(pressed: bool) -> void:
-		if voice_engine != null:
+		if voice_engine == null:
+			return
+		if voice_engine.mode == "ptt":
+			if pressed and not voice_engine.mic_active:
+				voice_engine.start_mic()
+				voice_engine.set_muted(false)
 			voice_engine.set_ptt_pressed(pressed)
+		elif pressed:
+			if voice_engine.mic_active and not voice_engine.muted:
+				voice_engine.stop_mic()
+			else:
+				voice_engine.start_mic()
+				voice_engine.set_muted(false)
 	)
 	if local_player.hud_3d != null:
 		local_player.hud_3d.visible = true

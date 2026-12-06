@@ -214,14 +214,15 @@ func _apply_camera_layers() -> void:
 func capture_mouse() -> void:
 	if not input_enabled or user_input_suppressed:
 		return
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if not _mouse_captured:
 		_mouse_captured = true
 		mouse_capture_changed.emit(true)
 
 
 func release_mouse() -> void:
-	if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+	if DisplayServer.get_name() != "headless" and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if _mouse_captured:
 		_mouse_captured = false
