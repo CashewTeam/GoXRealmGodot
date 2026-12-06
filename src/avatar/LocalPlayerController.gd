@@ -26,6 +26,7 @@ const SYNC_INTERVAL := 0.04 # 25Hz
 var input_enabled: bool = false
 var user_input_suppressed: bool = false
 var xr_mode: bool = false
+var xr_has_mesh: bool = false
 var camera_mode: String = "third" # "third" or "first"
 var posture: String = "stand" # "stand" | "crouch" | "prone"
 
@@ -401,8 +402,8 @@ func _step_movement(dt: float) -> Dictionary:
 
 	move_and_slide()
 
-	if not xr_mode:
-		# Safety floor clamp at y=0 in default flat world
+	if (not xr_mode) or (not xr_has_mesh):
+		# Safety floor clamp at y=0 in default flat world or before initial XR mesh arrives
 		if global_position.y < 0.0:
 			global_position.y = 0.0
 			if velocity.y < 0.0:
@@ -411,7 +412,7 @@ func _step_movement(dt: float) -> Dictionary:
 		# Safety respawn in XR multi-floor world if falling out of bounds
 		teleport_to(Vector3(0.0, 1.0, 0.0), 0.0)
 
-	var grounded := is_on_floor() or (not xr_mode and global_position.y <= 0.001)
+	var grounded := is_on_floor() or (((not xr_mode) or (not xr_has_mesh)) and global_position.y <= 0.001)
 	var just_landed := (not _was_grounded) and grounded
 	_was_grounded = grounded
 	coords_updated.emit(global_position)

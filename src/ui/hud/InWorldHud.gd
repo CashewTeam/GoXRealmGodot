@@ -85,6 +85,7 @@ var _world_status_lbl: Label = null
 var _sub_world_chk: CheckBox = null
 var _xr_labels_chk: CheckBox = null
 var _xr_wire_chk: CheckBox = null
+var _xr_refresh_btn: Button = null
 
 # Members Controls
 var _members_count_lbl: Label = null
@@ -889,6 +890,13 @@ func _build_sidebar_world(parent: VBoxContainer) -> void:
 	_sub_world_chk.add_theme_font_size_override("font_size", 11)
 	_sub_world_chk.button_pressed = true
 	_sub_world_chk.toggled.connect(func(on: bool) -> void:
+		var s := get_node_or_null("/root/AppState")
+		if s != null and s.has_method("set_world_subscribed_state"):
+			s.set_world_subscribed_state(on)
+		if not on and world_ctrl != null and world_ctrl.xr_mesh_world != null:
+			world_ctrl.xr_mesh_world.clear()
+			if world_ctrl.has_method("_sync_xr_stats_to_state"):
+				world_ctrl._sync_xr_stats_to_state()
 		var c := get_node_or_null("/root/BridgeClient")
 		if c != null:
 			await c.set_world_subscribed(on)
@@ -913,6 +921,15 @@ func _build_sidebar_world(parent: VBoxContainer) -> void:
 			world_ctrl.xr_mesh_world.set_wireframe_enabled(on)
 	)
 	tr.add_child(_xr_wire_chk)
+
+	_xr_refresh_btn = Button.new()
+	_xr_refresh_btn.text = "刷新网格"
+	_xr_refresh_btn.add_theme_font_size_override("font_size", 11)
+	_xr_refresh_btn.pressed.connect(func() -> void:
+		if world_ctrl != null and world_ctrl.has_method("refresh_xr_world_snapshot"):
+			world_ctrl.refresh_xr_world_snapshot()
+	)
+	tr.add_child(_xr_refresh_btn)
 
 
 func _build_sidebar_members(parent: VBoxContainer) -> void:
@@ -1307,6 +1324,7 @@ func _bind_signals() -> void:
 	state.room_switched.connect(func(_e: Dictionary) -> void: _refresh_all())
 	state.room_layout_updated.connect(func(_e: Dictionary) -> void: _refresh_seating_ui())
 	state.room_world_updated.connect(func(_e: Dictionary) -> void: _refresh_world_ui())
+	state.xr_world_stats_updated.connect(_refresh_world_ui)
 	state.pong_received.connect(func(_r: int) -> void: _refresh_top_stats())
 	state.chat_received.connect(func(msg: Dictionary) -> void:
 		append_chat("%s: %s" % [str(msg.get("name", msg.get("playerName", "Player"))), str(msg.get("text", ""))])
@@ -1780,9 +1798,25 @@ func _refresh_world_ui() -> void:
 	_world_default_btn.disabled = not is_admin
 	_world_xr_btn.disabled = not is_admin
 	_world_usd_btn.disabled = not is_admin
+	if _sub_world_chk != null:
+		_sub_world_chk.set_pressed_no_signal(bool(state.world_subscribed))
+	if _xr_refresh_btn != null:
+		_xr_refresh_btn.visible = (wt == 1)
+		_xr_refresh_btn.disabled = not bool(state.session_connected)
 	if wt == 1:
 		var owner := str(state.room_world_owner_name)
-		_world_status_lbl.text = "XR 实景扫描" + ("（接管者: %s）" % owner if not owner.is_empty() else "")
+		var have := int(state.xr_mesh_chunk_count)
+		var exp := int(state.xr_mesh_expected_count)
+		var suffix := ""
+		if not bool(state.world_subscribed):
+			suffix = " · 已暂停订阅"
+		elif exp > 0:
+			suffix = " · 网格 %d/%d 块" % [have, exp]
+		elif have > 0:
+			suffix = " · 网格 %d 块" % have
+		else:
+			suffix = " · 等待网格同步..."
+		_world_status_lbl.text = "XR 实景扫描" + ("（接管者: %s）" % owner if not owner.is_empty() else "") + suffix
 	elif wt == 2:
 		_world_status_lbl.text = "USD 场景（预留）"
 	else:

@@ -3,6 +3,8 @@ extends Node3D
 
 const XrMeshCodec = preload("res://src/world/XrMeshCodec.gd")
 
+signal chunks_changed(chunk_count: int, expected_count: int)
+
 class ChunkEntry:
 	extends RefCounted
 	var id: String = ""
@@ -19,7 +21,10 @@ var last_world_epoch: int = 0
 var expected_total_chunks: int = 0
 var wireframe_enabled: bool = false
 var labels_visible: bool = true
+var collision_enabled: bool = true
 
+var _labels_dirty: bool = false
+var _labels_rebuild_delay: float = 0.0
 var _labels_root: Node3D = null
 var _solid_mat: StandardMaterial3D = null
 var _wireframe_mat: StandardMaterial3D = null
@@ -69,8 +74,27 @@ func get_chunk_count() -> int:
 	return chunks.size()
 
 
+func get_expected_chunk_count() -> int:
+	return expected_total_chunks
+
+
 func get_cluster_label_count() -> int:
 	return _labels_root.get_child_count() if _labels_root != null else 0
+
+
+func flush_pending_labels() -> void:
+	if _labels_dirty:
+		_labels_dirty = false
+		_labels_rebuild_delay = 0.0
+		_rebuild_cluster_labels()
+
+
+func _process(delta: float) -> void:
+	if not _labels_dirty:
+		return
+	_labels_rebuild_delay -= delta
+	if _labels_rebuild_delay <= 0.0:
+		flush_pending_labels()
 
 
 func set_wireframe_enabled(enabled: bool) -> void:
@@ -88,6 +112,7 @@ func set_labels_visible(vis: bool) -> void:
 
 
 func set_collision_enabled(enabled: bool) -> void:
+	collision_enabled = enabled
 	for c_var in chunks.values():
 		var c: ChunkEntry = c_var
 		if c.collision_shape != null and is_instance_valid(c.collision_shape):
@@ -99,6 +124,8 @@ func apply_sync(sync: Dictionary) -> int:
 	var rev := int(sync.get("revision", 0))
 	var epoch := int(sync.get("worldEpoch", 0))
 	var total_chunks := int(sync.get("totalChunks", 0))
+	var batch_index := int(sync.get("batchIndex", 0))
+	var batch_count := int(sync.get("batchCount", 0))
 	var epoch_changed := epoch > 0 and last_world_epoch > 0 and epoch != last_world_epoch
 	if do_reset or epoch_changed:
 		clear()
@@ -131,8 +158,15 @@ func apply_sync(sync: Dictionary) -> int:
 				changed = true
 
 	if changed or do_reset:
-		_rebuild_cluster_labels()
+		if batch_count > 1 and batch_index < batch_count - 1 and is_inside_tree():
+			_labels_dirty = true
+			_labels_rebuild_delay = 0.25
+		else:
+			_labels_dirty = false
+			_labels_rebuild_delay = 0.0
+			_rebuild_cluster_labels()
 
+	chunks_changed.emit(chunks.size(), expected_total_chunks)
 	return chunks.size()
 
 
@@ -143,9 +177,12 @@ func clear() -> void:
 			c.root.queue_free()
 	chunks.clear()
 	_clear_cluster_labels()
+	_labels_dirty = false
+	_labels_rebuild_delay = 0.0
 	last_revision = 0
 	last_world_epoch = 0
 	expected_total_chunks = 0
+	chunks_changed.emit(0, 0)
 
 
 func _remove_chunk(id: String) -> bool:
@@ -243,7 +280,7 @@ func _upsert_chunk(chunk: Dictionary) -> bool:
 			wire_verts.append(va)
 
 	var chunk_node := Node3D.new()
-	chunk_node.name = "XRMesh_" + id
+	chunk_node.name = "XRMesh_" + id.replace("#", "_").replace("/", "_").replace(":", "_")
 	var tf_val: Variant = chunk.get("transform", {})
 	if typeof(tf_val) == TYPE_DICTIONARY:
 		var p_arr: Variant = tf_val.get("pos", null)
@@ -319,6 +356,7 @@ func _upsert_chunk(chunk: Dictionary) -> bool:
 		shape.backface_collision = true
 		shape.set_faces(collision_faces)
 		col.shape = shape
+		col.disabled = not collision_enabled
 		body.add_child(col)
 		chunk_node.add_child(body)
 		entry.collision_body = body

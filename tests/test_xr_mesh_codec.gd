@@ -32,6 +32,8 @@ func _init() -> void:
 		return
 	if not _test_xr_mesh_world_jolt_collider():
 		return
+	if not _test_xr_mesh_world_multibatch_and_epoch_reset():
+		return
 	print("ALL XrMeshCodec & XrMeshWorld TESTS PASSED")
 	quit(0)
 
@@ -203,6 +205,90 @@ func _test_xr_mesh_world_jolt_collider() -> bool:
 	world.set_labels_visible(false)
 	world.apply_sync({"revision": 2, "meshRemoved": ["room_chunk_1"]})
 	if not _assert_true(world.get_chunk_count() == 0, "expected 0 chunks after meshRemoved"):
+		return false
+
+	world.queue_free()
+	return true
+
+
+func _test_xr_mesh_world_multibatch_and_epoch_reset() -> bool:
+	var floor_id := XrMeshCodecScript.xr_semantic_id("FLOOR")
+	var wall_id := XrMeshCodecScript.xr_semantic_id("WALL")
+
+	var p_floor := XrMeshCodecScript.encode_payload(
+		PackedInt32Array([-1500, 0, -1500, 1500, 0, -1500, 1500, 0, 1500, -1500, 0, 1500]),
+		PackedInt32Array([0, 1, 2, 0, 2, 3]),
+		PackedByteArray([floor_id, floor_id, floor_id, floor_id]),
+		true
+	)
+	var p_wall := XrMeshCodecScript.encode_payload(
+		PackedInt32Array([-1000, 0, -1500, 1000, 0, -1500, 1000, 2000, -1500, -1000, 2000, -1500]),
+		PackedInt32Array([0, 1, 2, 0, 2, 3]),
+		PackedByteArray([wall_id, wall_id, wall_id, wall_id]),
+		true
+	)
+
+	var world := XrMeshWorldScript.new()
+	root.add_child(world)
+
+	# Batch 0 of 2 (deferred label rebuild because is_inside_tree() && batch_count > 1)
+	var c0 := world.apply_sync({
+		"revision": 1,
+		"worldEpoch": 1,
+		"batchIndex": 0,
+		"batchCount": 2,
+		"totalChunks": 2,
+		"reset": true,
+		"meshUpserts": [{
+			"id": "anchor-1#0",
+			"transform": {"pos": [0, 0, 0], "rot": [0, 0, 0, 1]},
+			"payloadB64": p_floor,
+		}],
+	})
+	if not _assert_true(c0 == 1 and world.get_expected_chunk_count() == 2, "expected batch 0 count=1 expected=2"):
+		world.queue_free()
+		return false
+
+	# Batch 1 of 2 (final batch rebuilds labels immediately)
+	var c1 := world.apply_sync({
+		"revision": 1,
+		"worldEpoch": 1,
+		"batchIndex": 1,
+		"batchCount": 2,
+		"totalChunks": 2,
+		"reset": false,
+		"meshUpserts": [{
+			"id": "anchor-1#1",
+			"transform": {"pos": [0, 0, 0], "rot": [0, 0, 0, 1]},
+			"payloadB64": p_wall,
+		}],
+	})
+	if not _assert_true(c1 == 2 and world.get_expected_chunk_count() == 2, "expected batch 1 count=2 expected=2"):
+		world.queue_free()
+		return false
+	if not _assert_true(world.get_cluster_label_count() >= 1, "expected semantic labels rebuilt on final batch"):
+		world.queue_free()
+		return false
+
+	# Epoch bump from 1 -> 2 with same revision=1 and reset=false must still clear epoch 1 chunks
+	var c2 := world.apply_sync({
+		"revision": 1,
+		"worldEpoch": 2,
+		"batchIndex": 0,
+		"batchCount": 1,
+		"totalChunks": 1,
+		"reset": false,
+		"meshUpserts": [{
+			"id": "anchor-2#0",
+			"transform": {"pos": [0, 0, 0], "rot": [0, 0, 0, 1]},
+			"payloadB64": p_floor,
+		}],
+	})
+	if not _assert_true(c2 == 1 and world.chunks.has("anchor-2#0") and not world.chunks.has("anchor-1#0"), "epoch bump should clear stale chunks"):
+		world.queue_free()
+		return false
+	if not _assert_true(world.last_world_epoch == 2 and world.get_expected_chunk_count() == 1, "expected epoch=2 and expected_total=1"):
+		world.queue_free()
 		return false
 
 	world.queue_free()

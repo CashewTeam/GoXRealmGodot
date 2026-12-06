@@ -7,6 +7,7 @@ const VrmAvatarController = preload("res://src/avatar/VrmAvatarController.gd")
 const OverheadHud3D = preload("res://src/world/OverheadHud3D.gd")
 const XrMeshWorld = preload("res://src/world/XrMeshWorld.gd")
 const VoiceEngine = preload("res://src/audio/VoiceEngine.gd")
+const AppStateScript = preload("res://src/autoload/AppState.gd")
 const BotPathfinder = preload("res://src/bot/BotPathfinder.gd")
 const VisionCapture = preload("res://src/bot/VisionCapture.gd")
 
@@ -47,6 +48,8 @@ var _bot_nav_world: BotPathfinder.JoltBotNavWorld = null
 var _bot_low_power_active: bool = false
 var _last_xr_world_owner_id: int = -1
 var _last_xr_world_epoch: int = -1
+var _last_xr_sync_msec: int = 0
+var _last_xr_recovery_msec: int = 0
 
 
 func _ready() -> void:
@@ -430,9 +433,19 @@ func _connect_bridge_signals() -> void:
 		state.bot_move_input_received.connect(_on_bot_move_input_received)
 		state.bot_voice_rms_received.connect(_on_bot_voice_rms_received)
 	if client != null:
+		client.ws_connected.connect(_on_bridge_ws_connected)
 		client.transform_received.connect(_on_remote_transform)
 		client.vmc_received.connect(_on_remote_vmc)
 		client.voice_received.connect(_on_remote_voice)
+
+
+func _on_bridge_ws_connected() -> void:
+	if not session_active:
+		return
+	var state := get_node_or_null("/root/AppState")
+	var client := get_node_or_null("/root/BridgeClient")
+	if client != null and (state == null or bool(state.world_subscribed)):
+		client.set_world_subscribed(true)
 
 
 func _process(delta: float) -> void:
@@ -451,6 +464,16 @@ func _process(delta: float) -> void:
 			r.root.quaternion = r.root.quaternion.slerp(r.target_quat, alpha)
 		if r.avatar_ctrl != null and is_instance_valid(r.avatar_ctrl):
 			r.avatar_ctrl.update_remote(dt)
+
+	if xr_mesh_world != null and xr_world_root != null and xr_world_root.visible:
+		var state := get_node_or_null("/root/AppState")
+		if state != null and bool(state.world_subscribed):
+			var expected := xr_mesh_world.get_expected_chunk_count()
+			var have := xr_mesh_world.get_chunk_count()
+			if expected > 0 and have < expected and _last_xr_sync_msec > 0:
+				var now := Time.get_ticks_msec()
+				if now - _last_xr_sync_msec >= 3500 and now - _last_xr_recovery_msec >= 6000:
+					refresh_xr_world_snapshot()
 
 
 func _on_local_transform_sample(pos: Vector3, rot: Quaternion) -> void:
@@ -491,7 +514,18 @@ func _on_session_connected(welcome: Dictionary) -> void:
 	var world_type_val: Variant = state.room_world_type if state != null else 0
 	var local_pid: int = int(state.local_player_id) if state != null else int(welcome.get("playerId", 0))
 	var local_seat: int = int(state.local_seat_index) if state != null else int(welcome.get("seatIndex", 1))
-	set_world_type(world_type_val)
+	var wt: int = AppStateScript.normalize_world_type(world_type_val)
+	set_world_type(wt)
+	_last_xr_world_owner_id = int(state.room_world_owner_player_id) if (state != null and wt == 1) else -1
+	_last_xr_world_epoch = int(state.room_world_epoch) if (state != null and wt == 1 and int(state.room_world_epoch) > 0) else -1
+	_last_xr_sync_msec = 0
+	_last_xr_recovery_msec = 0
+	_sync_xr_stats_to_state()
+
+	var client := get_node_or_null("/root/BridgeClient")
+	if client != null:
+		var want_sub := bool(state.world_subscribed) if state != null else true
+		client.set_world_subscribed(want_sub)
 
 	if state != null:
 		local_player.set_camera_mode(state.camera_mode)
@@ -517,7 +551,12 @@ func _on_session_disconnected(_reason: String) -> void:
 	_clear_remotes()
 	if voice_engine != null:
 		voice_engine.stop_mic()
+	_last_xr_world_owner_id = -1
+	_last_xr_world_epoch = -1
+	_last_xr_sync_msec = 0
+	_last_xr_recovery_msec = 0
 	set_world_type(0)
+	_sync_xr_stats_to_state()
 	if local_player != null:
 		local_player.set_active(false)
 	if idle_camera != null:
@@ -561,10 +600,15 @@ func _on_room_switched(ev: Dictionary) -> void:
 	var layout_type: int = int(state.room_layout_type) if state != null else 0
 	var round_radius: float = float(state.room_round_radius) if state != null else SeatingMath.DEFAULT_ROUND_RADIUS
 	var wt: int = int(state.room_world_type) if state != null else 0
+	if xr_mesh_world != null:
+		xr_mesh_world.clear()
 	set_world_type(wt)
 	_last_xr_world_owner_id = int(state.room_world_owner_player_id) if (state != null and wt == 1) else -1
-	_last_xr_world_epoch = -1
-	if wt == 1:
+	_last_xr_world_epoch = int(state.room_world_epoch) if (state != null and wt == 1 and int(state.room_world_epoch) > 0) else -1
+	_last_xr_sync_msec = 0
+	_last_xr_recovery_msec = 0
+	_sync_xr_stats_to_state()
+	if wt == 1 and (state == null or bool(state.world_subscribed)):
 		var client := get_node_or_null("/root/BridgeClient")
 		if client != null and session_active:
 			client.set_world_subscribed(true)
@@ -621,25 +665,31 @@ func _on_room_layout_updated(ev: Dictionary) -> void:
 
 
 func _on_room_world_updated(ev: Dictionary) -> void:
-	var wt: int = int(ev.get("worldType", 0))
+	var wt: int = AppStateScript.normalize_world_type(ev.get("worldType", 0))
 	var owner_id: int = int(ev.get("worldOwnerPlayerId", ev.get("ownerPlayerId", 0)))
 	var epoch: int = int(ev.get("worldEpoch", 0))
+	var was_xr_visible := xr_world_root != null and xr_world_root.visible
 	var epoch_changed: bool = epoch > 0 and _last_xr_world_epoch > 0 and epoch != _last_xr_world_epoch
 	var owner_changed: bool = owner_id != _last_xr_world_owner_id
 	set_world_type(wt)
+	var state := get_node_or_null("/root/AppState")
+	var want_sub := bool(state.world_subscribed) if state != null else true
 	if wt == 1:
-		if epoch_changed and xr_mesh_world != null:
+		if (epoch_changed or owner_changed) and xr_mesh_world != null:
 			xr_mesh_world.clear()
-		if owner_changed or (epoch > 0 and epoch != _last_xr_world_epoch):
+			_last_xr_sync_msec = 0
+		if (not was_xr_visible) or owner_changed or (epoch > 0 and epoch != _last_xr_world_epoch):
 			_last_xr_world_owner_id = owner_id
 			if epoch > 0:
 				_last_xr_world_epoch = epoch
 			var client := get_node_or_null("/root/BridgeClient")
-			if client != null and session_active:
+			if want_sub and client != null and session_active:
 				client.set_world_subscribed(true)
 	else:
 		_last_xr_world_owner_id = -1
 		_last_xr_world_epoch = -1
+		_last_xr_sync_msec = 0
+	_sync_xr_stats_to_state()
 	_apply_seat_batch_to_world(ev.get("seats", null))
 	_refresh_seating_guides_from_state()
 
@@ -683,10 +733,44 @@ func _apply_seat_batch_to_world(seats_val: Variant) -> void:
 
 
 func _on_xr_world_sync_received(ev: Dictionary) -> void:
+	var state := get_node_or_null("/root/AppState")
+	if state != null and not bool(state.world_subscribed):
+		return
+	var ev_rid := int(ev.get("roomId", 0))
+	if state != null and ev_rid > 0 and int(state.room_id) > 0 and ev_rid != int(state.room_id):
+		return
+	if xr_world_root != null and not xr_world_root.visible and state != null and int(state.room_world_type) == 1:
+		set_world_type(1)
 	if xr_mesh_world != null:
 		xr_mesh_world.apply_sync(ev)
+		_last_xr_sync_msec = Time.get_ticks_msec()
+	_sync_xr_stats_to_state()
 	if _bot_nav_world != null:
 		_bot_nav_world.bump_geometry_version()
+
+
+func refresh_xr_world_snapshot() -> void:
+	if xr_mesh_world != null:
+		xr_mesh_world.clear()
+	_last_xr_sync_msec = 0
+	_last_xr_recovery_msec = Time.get_ticks_msec()
+	var state := get_node_or_null("/root/AppState")
+	if state != null and state.has_method("set_world_subscribed_state"):
+		state.set_world_subscribed_state(true)
+	_sync_xr_stats_to_state()
+	var client := get_node_or_null("/root/BridgeClient")
+	if client != null and session_active:
+		client.set_world_subscribed(true)
+
+
+func _sync_xr_stats_to_state() -> void:
+	var chunk_cnt := xr_mesh_world.get_chunk_count() if xr_mesh_world != null else 0
+	var expected_cnt := xr_mesh_world.get_expected_chunk_count() if xr_mesh_world != null else 0
+	if local_player != null:
+		local_player.xr_has_mesh = (chunk_cnt > 0)
+	var state := get_node_or_null("/root/AppState")
+	if state != null and state.has_method("set_xr_world_stats"):
+		state.set_xr_world_stats(chunk_cnt, expected_cnt)
 
 
 func set_world_type(world_type: Variant) -> void:

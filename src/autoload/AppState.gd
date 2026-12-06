@@ -18,6 +18,7 @@ signal seat_updated(ev: Dictionary)
 signal room_layout_updated(ev: Dictionary)
 signal room_world_updated(ev: Dictionary)
 signal xr_world_sync_received(ev: Dictionary)
+signal xr_world_stats_updated()
 signal player_role_updated(ev: Dictionary)
 signal chat_received(msg: Dictionary)
 signal player_photo_received(photo: Dictionary)
@@ -52,6 +53,10 @@ var room_world_type: int = WORLD_TYPE_DEFAULT
 var room_world_asset_hash: String = ""
 var room_world_owner_player_id: int = 0
 var room_world_owner_name: String = ""
+var room_world_epoch: int = 0
+var world_subscribed: bool = true
+var xr_mesh_chunk_count: int = 0
+var xr_mesh_expected_count: int = 0
 var room_max_players: int = 7
 
 var players: Dictionary = {} # int player_id -> Dictionary PlayerState
@@ -156,6 +161,7 @@ func _apply_room_info(room_dict: Dictionary, fallback_src: Dictionary = {}) -> v
 	room_world_asset_hash = str(room_dict.get("worldAssetHash", fallback_src.get("roomWorldAssetHash", "")))
 	room_world_owner_player_id = int(room_dict.get("worldOwnerPlayerId", fallback_src.get("roomWorldOwnerPlayerId", 0)))
 	room_world_owner_name = str(room_dict.get("worldOwnerName", fallback_src.get("roomWorldOwnerName", "")))
+	room_world_epoch = int(room_dict.get("worldEpoch", fallback_src.get("worldEpoch", 0)))
 	room_max_players = maxi(1, int(room_dict.get("maxPlayers", 7)))
 
 
@@ -231,10 +237,14 @@ func clear_session(reason: String = "disconnected") -> void:
 	room_world_asset_hash = ""
 	room_world_owner_player_id = 0
 	room_world_owner_name = ""
+	room_world_epoch = 0
+	xr_mesh_chunk_count = 0
+	xr_mesh_expected_count = 0
 	room_max_players = 7
 	rtt_ms = -1
 	players.clear()
 	players_changed.emit()
+	xr_world_stats_updated.emit()
 	if was_connected or not reason.is_empty():
 		disconnected.emit(reason)
 
@@ -324,8 +334,11 @@ func on_ws_room_switched(ev: Dictionary) -> void:
 						local_seat_index = int(p.get("seatIndex", local_seat_index))
 						local_is_admin = bool(p.get("isAdmin", local_is_admin))
 	_ensure_local_player_in_map()
+	xr_mesh_chunk_count = 0
+	xr_mesh_expected_count = 0
 	room_switched.emit(ev)
 	players_changed.emit()
+	xr_world_stats_updated.emit()
 
 
 func _apply_seat_assignments(seats_val: Variant) -> void:
@@ -390,9 +403,29 @@ func on_ws_room_world_updated(ev: Dictionary) -> void:
 		room_world_asset_hash = str(ev.get("worldAssetHash", room_world_asset_hash))
 		room_world_owner_player_id = int(ev.get("worldOwnerPlayerId", ev.get("ownerPlayerId", 0)))
 		room_world_owner_name = str(ev.get("worldOwnerName", ev.get("ownerName", "")))
+		room_world_epoch = int(ev.get("worldEpoch", room_world_epoch))
+		if room_world_type != WORLD_TYPE_XR:
+			xr_mesh_chunk_count = 0
+			xr_mesh_expected_count = 0
 		_apply_seat_assignments(ev.get("seats", null))
 	room_world_updated.emit(ev)
 	players_changed.emit()
+	xr_world_stats_updated.emit()
+
+
+func set_xr_world_stats(chunk_count: int, expected_count: int) -> void:
+	var c := maxi(0, chunk_count)
+	var e := maxi(0, expected_count)
+	if xr_mesh_chunk_count != c or xr_mesh_expected_count != e:
+		xr_mesh_chunk_count = c
+		xr_mesh_expected_count = e
+		xr_world_stats_updated.emit()
+
+
+func set_world_subscribed_state(subscribed: bool) -> void:
+	if world_subscribed != subscribed:
+		world_subscribed = subscribed
+		xr_world_stats_updated.emit()
 
 
 func on_ws_player_role_updated(ev: Dictionary) -> void:
