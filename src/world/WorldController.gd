@@ -162,6 +162,8 @@ func _build_default_world() -> void:
 	xr_world_root.add_child(xr_fallback_grid)
 
 	xr_mesh_world = XrMeshWorld.new()
+	xr_mesh_world.async_streaming_enabled = true
+	xr_mesh_world.chunks_changed.connect(_on_xr_chunks_changed)
 	xr_world_root.add_child(xr_mesh_world)
 
 
@@ -470,7 +472,7 @@ func _process(delta: float) -> void:
 		if state != null and bool(state.world_subscribed):
 			var expected := xr_mesh_world.get_expected_chunk_count()
 			var have := xr_mesh_world.get_chunk_count()
-			if expected > 0 and have < expected and _last_xr_sync_msec > 0:
+			if expected > 0 and have < expected and not xr_mesh_world.has_pending_work() and _last_xr_sync_msec > 0:
 				var now := Time.get_ticks_msec()
 				if now - _last_xr_sync_msec >= 3500 and now - _last_xr_recovery_msec >= 6000:
 					refresh_xr_world_snapshot()
@@ -732,6 +734,13 @@ func _apply_seat_batch_to_world(seats_val: Variant) -> void:
 				r.avatar_ctrl.reset_spring_bones()
 
 
+func _on_xr_chunks_changed(_chunk_count: int, _expected_count: int) -> void:
+	_last_xr_sync_msec = Time.get_ticks_msec()
+	_sync_xr_stats_to_state()
+	if _bot_nav_world != null:
+		_bot_nav_world.bump_geometry_version()
+
+
 func _on_xr_world_sync_received(ev: Dictionary) -> void:
 	var state := get_node_or_null("/root/AppState")
 	if state != null and not bool(state.world_subscribed):
@@ -742,11 +751,9 @@ func _on_xr_world_sync_received(ev: Dictionary) -> void:
 	if xr_world_root != null and not xr_world_root.visible and state != null and int(state.room_world_type) == 1:
 		set_world_type(1)
 	if xr_mesh_world != null:
-		xr_mesh_world.apply_sync(ev)
 		_last_xr_sync_msec = Time.get_ticks_msec()
+		xr_mesh_world.apply_sync(ev)
 	_sync_xr_stats_to_state()
-	if _bot_nav_world != null:
-		_bot_nav_world.bump_geometry_version()
 
 
 func refresh_xr_world_snapshot() -> void:
@@ -768,6 +775,8 @@ func _sync_xr_stats_to_state() -> void:
 	var expected_cnt := xr_mesh_world.get_expected_chunk_count() if xr_mesh_world != null else 0
 	if local_player != null:
 		local_player.xr_has_mesh = (chunk_cnt > 0)
+	if not is_inside_tree():
+		return
 	var state := get_node_or_null("/root/AppState")
 	if state != null and state.has_method("set_xr_world_stats"):
 		state.set_xr_world_stats(chunk_cnt, expected_cnt)

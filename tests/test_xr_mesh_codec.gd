@@ -34,6 +34,9 @@ func _init() -> void:
 		return
 	if not _test_xr_mesh_world_multibatch_and_epoch_reset():
 		return
+	if not _test_xr_mesh_world_async_dedupe_lazy_wireframe_and_pool():
+		return
+	_benchmark_xr_mesh_pipeline()
 	print("ALL XrMeshCodec & XrMeshWorld TESTS PASSED")
 	quit(0)
 
@@ -293,3 +296,164 @@ func _test_xr_mesh_world_multibatch_and_epoch_reset() -> bool:
 
 	world.queue_free()
 	return true
+
+
+func _test_xr_mesh_world_async_dedupe_lazy_wireframe_and_pool() -> bool:
+	var floor_id := XrMeshCodecScript.xr_semantic_id("FLOOR")
+	var wall_id := XrMeshCodecScript.xr_semantic_id("WALL")
+	var table_id := XrMeshCodecScript.xr_semantic_id("TABLE")
+
+	var p_floor := XrMeshCodecScript.encode_payload(
+		PackedInt32Array([-1500, 0, -1500, 1500, 0, -1500, 1500, 0, 1500, -1500, 0, 1500]),
+		PackedInt32Array([0, 1, 2, 0, 2, 3]),
+		PackedByteArray([floor_id, floor_id, floor_id, floor_id]),
+		true
+	)
+	var p_wall := XrMeshCodecScript.encode_payload(
+		PackedInt32Array([-1000, 0, -1500, 1000, 0, -1500, 1000, 2000, -1500, -1000, 2000, -1500]),
+		PackedInt32Array([0, 1, 2, 0, 2, 3]),
+		PackedByteArray([wall_id, wall_id, wall_id, wall_id]),
+		true
+	)
+	var p_table := XrMeshCodecScript.encode_payload(
+		PackedInt32Array([-600, 0, -400, 600, 0, -400, 600, 0, 400, -600, 0, 400]),
+		PackedInt32Array([0, 1, 2, 0, 2, 3]),
+		PackedByteArray([table_id, table_id, table_id, table_id]),
+		true
+	)
+
+	var world := XrMeshWorldScript.new()
+	world.async_streaming_enabled = true
+	root.add_child(world)
+
+	# 1. Enqueue 2 chunks asynchronously; apply_sync returns immediately without blocking main thread
+	var sync_cnt := world.apply_sync({
+		"revision": 1,
+		"worldEpoch": 1,
+		"totalChunks": 2,
+		"reset": true,
+		"meshUpserts": [
+			{"id": "c-floor", "transform": {"pos": [0, 0, 0], "rot": [0, 0, 0, 1]}, "payloadB64": p_floor},
+			{"id": "c-wall", "transform": {"pos": [0, 0, 0], "rot": [0, 0, 0, 1]}, "payloadB64": p_wall},
+		],
+	})
+	if not _assert_true(sync_cnt == 0 and world.has_pending_work(), "async apply_sync should defer decode/commit"):
+		world.queue_free()
+		return false
+
+	world.flush_async_work()
+	if not _assert_true(world.get_chunk_count() == 2 and not world.has_pending_work(), "flush_async_work should commit 2 chunks"):
+		world.queue_free()
+		return false
+
+	# Lazy wireframe: disabled by default, so wireframe_inst is not built until toggled on
+	var floor_entry: Variant = world.chunks.get("c-floor", null)
+	if not _assert_true(floor_entry != null and floor_entry.wireframe_inst == null, "wireframe should not be built when disabled"):
+		world.queue_free()
+		return false
+	world.set_wireframe_enabled(true)
+	if not _assert_true(floor_entry.wireframe_inst != null and floor_entry.wireframe_inst.visible, "wireframe should build lazily on toggle"):
+		world.queue_free()
+		return false
+	world.set_wireframe_enabled(false)
+
+	# 2. Identical upsert should be skipped with zero queued work
+	world.apply_sync({
+		"revision": 2,
+		"worldEpoch": 1,
+		"meshUpserts": [
+			{"id": "c-floor", "transform": {"pos": [0, 0, 0], "rot": [0, 0, 0, 1]}, "payloadB64": p_floor},
+		],
+	})
+	if not _assert_true(not world.has_pending_work(), "identical chunk upsert should be skipped without queueing worker"):
+		world.queue_free()
+		return false
+
+	# 3. Transform-only update updates root position & sem_summary in place without decode worker
+	var orig_solid_inst: Variant = floor_entry.solid_inst
+	world.apply_sync({
+		"revision": 3,
+		"worldEpoch": 1,
+		"meshUpserts": [
+			{"id": "c-floor", "transform": {"pos": [0, 0.5, 0], "rot": [0, 0, 0, 1]}, "payloadB64": p_floor},
+		],
+	})
+	if not _assert_true(not world.has_pending_work(), "transform-only upsert should not queue decode worker"):
+		world.queue_free()
+		return false
+	if not _assert_near(floor_entry.root.position.y, 0.5, 1e-5, "transform-only position updated") or not _assert_true(floor_entry.solid_inst == orig_solid_inst, "solid_inst reused in place"):
+		world.queue_free()
+		return false
+
+	# 4. Epoch bump cancels in-flight queued work from previous epoch and pools labels cleanly
+	world.apply_sync({
+		"revision": 4,
+		"worldEpoch": 1,
+		"meshUpserts": [
+			{"id": "stale-chunk", "transform": {"pos": [0, 0, 0], "rot": [0, 0, 0, 1]}, "payloadB64": p_table},
+		],
+	})
+	world.apply_sync({
+		"revision": 1,
+		"worldEpoch": 2,
+		"totalChunks": 1,
+		"meshUpserts": [
+			{"id": "epoch2-table", "transform": {"pos": [0, 0.75, 0], "rot": [0, 0, 0, 1]}, "payloadB64": p_table},
+		],
+	})
+	world.flush_async_work()
+	if not _assert_true(world.get_chunk_count() == 1 and world.chunks.has("epoch2-table") and not world.chunks.has("stale-chunk"), "epoch bump should discard stale in-flight chunks"):
+		world.queue_free()
+		return false
+	if not _assert_true(world.get_cluster_label_count() == 1, "pooled label count should shrink to 1 after epoch bump"):
+		world.queue_free()
+		return false
+
+	world.queue_free()
+	return true
+
+
+func _benchmark_xr_mesh_pipeline() -> void:
+	var floor_id := XrMeshCodecScript.xr_semantic_id("FLOOR")
+	var wall_id := XrMeshCodecScript.xr_semantic_id("WALL")
+	var payloads: Array[String] = []
+	for k in range(10):
+		var verts := PackedInt32Array()
+		var idx := PackedInt32Array()
+		var sem := PackedByteArray()
+		var grid := 12
+		for r in range(grid):
+			for c in range(grid):
+				verts.append((c - grid / 2) * 250 + k * 200)
+				verts.append(0)
+				verts.append((r - grid / 2) * 250)
+				sem.append(floor_id if (r % 2 == 0) else wall_id)
+		for r in range(grid - 1):
+			for c in range(grid - 1):
+				var v0 := r * grid + c
+				var v1 := v0 + 1
+				var v2 := v0 + grid
+				var v3 := v2 + 1
+				idx.append(v0); idx.append(v1); idx.append(v2)
+				idx.append(v1); idx.append(v3); idx.append(v2)
+		payloads.append(XrMeshCodecScript.encode_payload(verts, idx, sem, true))
+
+	var upserts: Array = []
+	for k in range(10):
+		upserts.append({
+			"id": "bench_%d" % k,
+			"transform": {"pos": [0, 0, 0], "rot": [0, 0, 0, 1]},
+			"payloadB64": payloads[k],
+		})
+
+	var world := XrMeshWorldScript.new()
+	world.async_streaming_enabled = true
+	root.add_child(world)
+
+	var t0 := Time.get_ticks_usec()
+	world.apply_sync({"revision": 1, "worldEpoch": 1, "totalChunks": 10, "reset": true, "meshUpserts": upserts})
+	var enqueue_usec := Time.get_ticks_usec() - t0
+	world.flush_async_work()
+	var total_usec := Time.get_ticks_usec() - t0
+	print("[XR Benchmark] 10 chunks (2420 tris): main-thread apply_sync=%d us, total flush=%d us" % [enqueue_usec, total_usec])
+	world.queue_free()

@@ -103,6 +103,16 @@ const SEMANTIC_ZH_MAP: Dictionary = {
 	"UNKNOWN": "网格",
 }
 
+static var _semantic_colors: PackedColorArray = PackedColorArray()
+
+
+static func _static_init() -> void:
+	_semantic_colors.resize(XR_SEMANTIC_NAMES.size())
+	for i in range(XR_SEMANTIC_NAMES.size()):
+		var code := XR_SEMANTIC_NAMES[i]
+		var rgb: int = int(XR_SEMANTIC_COLOR_HEX.get(code, 0xc2cbd6))
+		_semantic_colors[i] = Color.hex((rgb << 8) | 0xff)
+
 
 static func xr_semantic_code(id: int) -> String:
 	if id >= 0 and id < XR_SEMANTIC_NAMES.size():
@@ -117,6 +127,8 @@ static func xr_semantic_id(sem_name: String) -> int:
 
 
 static func get_semantic_color(id: int) -> Color:
+	if id >= 0 and id < _semantic_colors.size():
+		return _semantic_colors[id]
 	var code := xr_semantic_code(id)
 	var rgb: int = int(XR_SEMANTIC_COLOR_HEX.get(code, 0xc2cbd6))
 	return Color.hex((rgb << 8) | 0xff)
@@ -176,10 +188,12 @@ static func _decode_u32_le(buf: PackedByteArray, off: int) -> int:
 static func _is_valid_base64(s: String) -> bool:
 	if s.is_empty() or (s.length() % 4) != 0:
 		return false
-	for i in range(s.length()):
-		var c := s.unicode_at(i)
-		var is_alnum := (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57)
-		var is_sym := (c == 43) or (c == 47) or (c == 61) # + / =
+	var ascii := s.to_ascii_buffer()
+	if ascii.size() != s.length():
+		return false
+	for b in ascii:
+		var is_alnum := (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57)
+		var is_sym := (b == 43) or (b == 47) or (b == 61) # + / =
 		if not is_alnum and not is_sym:
 			return false
 	return true
@@ -282,16 +296,16 @@ static func decode_payload(payload_b64: String) -> Dictionary:
 	positions.resize(vertex_count)
 	var off := 0
 	for v in range(vertex_count):
-		var px := float(_decode_i16_le(body, off)) * 0.001
-		var py := float(_decode_i16_le(body, off + 2)) * 0.001
-		var pz := float(_decode_i16_le(body, off + 4)) * 0.001
+		var px := float(body.decode_s16(off)) * 0.001
+		var py := float(body.decode_s16(off + 2)) * 0.001
+		var pz := float(body.decode_s16(off + 4)) * 0.001
 		positions[v] = Vector3(px, py, pz)
 		off += 6
 
 	var indices := PackedInt32Array()
 	indices.resize(index_count)
 	for i in range(index_count):
-		var idx := _decode_u16_le(body, off)
+		var idx := body.decode_u16(off)
 		if idx >= vertex_count:
 			return {"ok": false, "error": "index %d out of range [0, %d)" % [idx, vertex_count]}
 		indices[i] = idx
@@ -343,18 +357,283 @@ static func _uf_find(parent: PackedInt32Array, x: int) -> int:
 	return cur
 
 
-static func cluster_semantic_labels(chunk_entries: Array, min_area_m2: float = 0.25) -> Array:
-	var by_sem: Dictionary = {} # int sem_id -> Array[Dictionary]
+static func build_wireframe_verts(decoded: Dictionary) -> PackedVector3Array:
+	var positions: PackedVector3Array = decoded.get("positions", PackedVector3Array())
+	var indices: PackedInt32Array = decoded.get("indices", PackedInt32Array())
+	var has_sem: bool = bool(decoded.get("has_semantics", false))
+	var semantics: PackedByteArray = decoded.get("semantics", PackedByteArray())
 
+	var tri_cap := indices.size() / 3
+	if tri_cap <= 0:
+		return PackedVector3Array()
+
+	var wire_verts := PackedVector3Array()
+	wire_verts.resize(tri_cap * 6)
+	var w_used := 0
+	var i := 0
+	while i + 2 < indices.size():
+		var ia := indices[i]
+		var ib := indices[i + 1]
+		var ic := indices[i + 2]
+		i += 3
+		var sem_id := 0
+		if has_sem:
+			sem_id = resolve_triangle_semantic_id(semantics[ia], semantics[ib], semantics[ic])
+		if sem_id == SEMANTIC_ID_WINDOW or sem_id == SEMANTIC_ID_DOOR:
+			continue
+		var va := positions[ia]
+		var vb := positions[ib]
+		var vc := positions[ic]
+		wire_verts[w_used] = va
+		wire_verts[w_used + 1] = vb
+		wire_verts[w_used + 2] = vb
+		wire_verts[w_used + 3] = vc
+		wire_verts[w_used + 4] = vc
+		wire_verts[w_used + 5] = va
+		w_used += 6
+	wire_verts.resize(w_used)
+	return wire_verts
+
+
+static func build_semantic_summary(decoded: Dictionary, xform: Transform3D) -> Dictionary:
+	if not bool(decoded.get("has_semantics", false)):
+		return {}
+	var positions: PackedVector3Array = decoded["positions"]
+	var indices: PackedInt32Array = decoded["indices"]
+	var semantics: PackedByteArray = decoded["semantics"]
+	var tri_cap := indices.size() / 3
+	if tri_cap <= 0:
+		return {}
+
+	var sem_ids := PackedByteArray()
+	sem_ids.resize(tri_cap)
+	var areas := PackedFloat32Array()
+	areas.resize(tri_cap)
+	var centroids := PackedVector3Array()
+	centroids.resize(tri_cap)
+	var normals := PackedVector3Array()
+	normals.resize(tri_cap)
+	var mins := PackedVector3Array()
+	mins.resize(tri_cap)
+	var maxs := PackedVector3Array()
+	maxs.resize(tri_cap)
+
+	var used := 0
+	var i := 0
+	while i + 2 < indices.size():
+		var ia := indices[i]
+		var ib := indices[i + 1]
+		var ic := indices[i + 2]
+		i += 3
+		var sem_id := resolve_triangle_semantic_id(semantics[ia], semantics[ib], semantics[ic])
+		if sem_id == 0:
+			continue
+		var va: Vector3 = xform * positions[ia]
+		var vb: Vector3 = xform * positions[ib]
+		var vc: Vector3 = xform * positions[ic]
+		var cross := (vb - va).cross(vc - va)
+		var cross_len := cross.length()
+		var area := cross_len * 0.5
+		if area < 1e-6:
+			continue
+		sem_ids[used] = sem_id
+		areas[used] = area
+		centroids[used] = (va + vb + vc) / 3.0
+		normals[used] = cross / cross_len
+		mins[used] = Vector3(minf(va.x, minf(vb.x, vc.x)), minf(va.y, minf(vb.y, vc.y)), minf(va.z, minf(vb.z, vc.z)))
+		maxs[used] = Vector3(maxf(va.x, maxf(vb.x, vc.x)), maxf(va.y, maxf(vb.y, vc.y)), maxf(va.z, maxf(vb.z, vc.z)))
+		used += 1
+
+	if used == 0:
+		return {}
+	sem_ids.resize(used)
+	areas.resize(used)
+	centroids.resize(used)
+	normals.resize(used)
+	mins.resize(used)
+	maxs.resize(used)
+	return {
+		"sem_ids": sem_ids,
+		"areas": areas,
+		"centroids": centroids,
+		"normals": normals,
+		"mins": mins,
+		"maxs": maxs,
+	}
+
+
+static func build_chunk_geometry(decoded: Dictionary, xform: Transform3D, include_wireframe: bool = false) -> Dictionary:
+	var positions: PackedVector3Array = decoded["positions"]
+	var indices: PackedInt32Array = decoded["indices"]
+	var has_sem: bool = bool(decoded.get("has_semantics", false))
+	var semantics: PackedByteArray = decoded["semantics"]
+
+	var tri_cap := indices.size() / 3
+	var vert_cap := tri_cap * 3
+
+	var solid_verts := PackedVector3Array()
+	solid_verts.resize(vert_cap)
+	var solid_normals := PackedVector3Array()
+	solid_normals.resize(vert_cap)
+	var solid_colors := PackedColorArray()
+	solid_colors.resize(vert_cap)
+	var solid_used := 0
+
+	var wire_verts := PackedVector3Array()
+	var wire_used := 0
+	if include_wireframe:
+		wire_verts.resize(tri_cap * 6)
+
+	var win_verts := PackedVector3Array()
+	var win_normals := PackedVector3Array()
+	var door_verts := PackedVector3Array()
+	var door_normals := PackedVector3Array()
+
+	var collision_faces := PackedVector3Array()
+	collision_faces.resize(vert_cap)
+	var col_used := 0
+
+	var sem_ids := PackedByteArray()
+	var sem_areas := PackedFloat32Array()
+	var sem_centroids := PackedVector3Array()
+	var sem_normals := PackedVector3Array()
+	var sem_mins := PackedVector3Array()
+	var sem_maxs := PackedVector3Array()
+	var sem_used := 0
+	if has_sem:
+		sem_ids.resize(tri_cap)
+		sem_areas.resize(tri_cap)
+		sem_centroids.resize(tri_cap)
+		sem_normals.resize(tri_cap)
+		sem_mins.resize(tri_cap)
+		sem_maxs.resize(tri_cap)
+
+	var i := 0
+	while i + 2 < indices.size():
+		var ia := indices[i]
+		var ib := indices[i + 1]
+		var ic := indices[i + 2]
+		i += 3
+
+		var va := positions[ia]
+		var vb := positions[ib]
+		var vc := positions[ic]
+		var raw_cross := (vb - va).cross(vc - va)
+		var raw_len_sq := raw_cross.length_squared()
+		var n := raw_cross / sqrt(raw_len_sq) if raw_len_sq > 1e-10 else Vector3.UP
+
+		var sem_id := 0
+		if has_sem:
+			sem_id = resolve_triangle_semantic_id(semantics[ia], semantics[ib], semantics[ic])
+			if sem_id != 0:
+				var wa: Vector3 = xform * va
+				var wb: Vector3 = xform * vb
+				var wc: Vector3 = xform * vc
+				var w_cross := (wb - wa).cross(wc - wa)
+				var w_len := w_cross.length()
+				var w_area := w_len * 0.5
+				if w_area >= 1e-6:
+					sem_ids[sem_used] = sem_id
+					sem_areas[sem_used] = w_area
+					sem_centroids[sem_used] = (wa + wb + wc) / 3.0
+					sem_normals[sem_used] = w_cross / w_len
+					sem_mins[sem_used] = Vector3(minf(wa.x, minf(wb.x, wc.x)), minf(wa.y, minf(wb.y, wc.y)), minf(wa.z, minf(wb.z, wc.z)))
+					sem_maxs[sem_used] = Vector3(maxf(wa.x, maxf(wb.x, wc.x)), maxf(wa.y, maxf(wb.y, wc.y)), maxf(wa.z, maxf(wb.z, wc.z)))
+					sem_used += 1
+
+		# Doors and openings remain walkable (excluded from static collider)
+		if sem_id != SEMANTIC_ID_DOOR and sem_id != SEMANTIC_ID_OPENING:
+			collision_faces[col_used] = va
+			collision_faces[col_used + 1] = vc
+			collision_faces[col_used + 2] = vb
+			col_used += 3
+
+		if sem_id == SEMANTIC_ID_WINDOW:
+			win_verts.append(va)
+			win_verts.append(vc)
+			win_verts.append(vb)
+			win_normals.append(n)
+			win_normals.append(n)
+			win_normals.append(n)
+		elif sem_id == SEMANTIC_ID_DOOR:
+			door_verts.append(va)
+			door_verts.append(vc)
+			door_verts.append(vb)
+			door_normals.append(n)
+			door_normals.append(n)
+			door_normals.append(n)
+		else:
+			var col := get_semantic_color(sem_id)
+			# Flip winding (va, vc, vb) so front faces follow Godot counter-clockwise convention
+			solid_verts[solid_used] = va
+			solid_verts[solid_used + 1] = vc
+			solid_verts[solid_used + 2] = vb
+			solid_normals[solid_used] = n
+			solid_normals[solid_used + 1] = n
+			solid_normals[solid_used + 2] = n
+			solid_colors[solid_used] = col
+			solid_colors[solid_used + 1] = col
+			solid_colors[solid_used + 2] = col
+			solid_used += 3
+
+			if include_wireframe:
+				wire_verts[wire_used] = va
+				wire_verts[wire_used + 1] = vb
+				wire_verts[wire_used + 2] = vb
+				wire_verts[wire_used + 3] = vc
+				wire_verts[wire_used + 4] = vc
+				wire_verts[wire_used + 5] = va
+				wire_used += 6
+
+	solid_verts.resize(solid_used)
+	solid_normals.resize(solid_used)
+	solid_colors.resize(solid_used)
+	collision_faces.resize(col_used)
+	if include_wireframe:
+		wire_verts.resize(wire_used)
+
+	var sem_summary := {}
+	if has_sem and sem_used > 0:
+		sem_ids.resize(sem_used)
+		sem_areas.resize(sem_used)
+		sem_centroids.resize(sem_used)
+		sem_normals.resize(sem_used)
+		sem_mins.resize(sem_used)
+		sem_maxs.resize(sem_used)
+		sem_summary = {
+			"sem_ids": sem_ids,
+			"areas": sem_areas,
+			"centroids": sem_centroids,
+			"normals": sem_normals,
+			"mins": sem_mins,
+			"maxs": sem_maxs,
+		}
+
+	return {
+		"solid_verts": solid_verts,
+		"solid_normals": solid_normals,
+		"solid_colors": solid_colors,
+		"wire_verts": wire_verts,
+		"win_verts": win_verts,
+		"win_normals": win_normals,
+		"door_verts": door_verts,
+		"door_normals": door_normals,
+		"collision_faces": collision_faces,
+		"sem_summary": sem_summary,
+	}
+
+
+static func cluster_semantic_labels(chunk_entries: Array, min_area_m2: float = 0.25) -> Array:
+	var summaries: Array = []
 	for entry in chunk_entries:
-		var chunk_raw: Dictionary = entry.get("raw", {})
+		var pre_sum: Variant = entry.get("sem_summary", null)
+		if typeof(pre_sum) == TYPE_DICTIONARY and not (pre_sum as Dictionary).is_empty():
+			summaries.append(pre_sum)
+			continue
 		var decoded: Dictionary = entry.get("decoded", {})
 		if not bool(decoded.get("has_semantics", false)):
 			continue
-		var semantics: PackedByteArray = decoded["semantics"]
-		var positions: PackedVector3Array = decoded["positions"]
-		var indices: PackedInt32Array = decoded["indices"]
-
+		var chunk_raw: Dictionary = entry.get("raw", {})
 		var tf_val: Variant = chunk_raw.get("transform", {})
 		var pos := Vector3.ZERO
 		var rot := Quaternion.IDENTITY
@@ -365,55 +644,94 @@ static func cluster_semantic_labels(chunk_entries: Array, min_area_m2: float = 0
 				pos = Vector3(float(p_arr[0]), float(p_arr[1]), float(p_arr[2]))
 			if typeof(r_arr) == TYPE_ARRAY and r_arr.size() >= 4:
 				rot = Quaternion(float(r_arr[0]), float(r_arr[1]), float(r_arr[2]), float(r_arr[3])).normalized()
-		var xform := Transform3D(Basis(rot), pos)
+		var s := build_semantic_summary(decoded, Transform3D(Basis(rot), pos))
+		if not s.is_empty():
+			summaries.append(s)
+	return cluster_semantic_labels_from_summaries(summaries, min_area_m2)
 
-		var i := 0
-		while i + 2 < indices.size():
-			var ia := indices[i]
-			var ib := indices[i + 1]
-			var ic := indices[i + 2]
-			i += 3
 
-			var sem_id := resolve_triangle_semantic_id(semantics[ia], semantics[ib], semantics[ic])
+class _SemTriGroup:
+	extends RefCounted
+	var areas: PackedFloat32Array
+	var centroids: PackedVector3Array
+	var normals: PackedVector3Array
+	var mins: PackedVector3Array
+	var maxs: PackedVector3Array
+	var used: int = 0
+
+	func _init(cap: int) -> void:
+		areas.resize(cap)
+		centroids.resize(cap)
+		normals.resize(cap)
+		mins.resize(cap)
+		maxs.resize(cap)
+
+
+static func cluster_semantic_labels_from_summaries(summaries: Array, min_area_m2: float = 0.25) -> Array:
+	var count_by_sem: Dictionary = {} # int sem_id -> int
+	for s_var in summaries:
+		if typeof(s_var) != TYPE_DICTIONARY:
+			continue
+		var s: Dictionary = s_var
+		if s.is_empty():
+			continue
+		var s_ids: PackedByteArray = s["sem_ids"]
+		for sem_id in s_ids:
 			if sem_id == 0:
 				continue
+			count_by_sem[sem_id] = int(count_by_sem.get(sem_id, 0)) + 1
 
-			var va: Vector3 = xform * positions[ia]
-			var vb: Vector3 = xform * positions[ib]
-			var vc: Vector3 = xform * positions[ic]
-			var cross := (vb - va).cross(vc - va)
-			var cross_len := cross.length()
-			var area := cross_len * 0.5
-			if area < 1e-6:
+	if count_by_sem.is_empty():
+		return []
+
+	var by_sem: Dictionary = {} # int sem_id -> _SemTriGroup
+	for sem_id_var in count_by_sem.keys():
+		var sem_id := int(sem_id_var)
+		by_sem[sem_id] = _SemTriGroup.new(int(count_by_sem[sem_id_var]))
+
+	for s_var in summaries:
+		if typeof(s_var) != TYPE_DICTIONARY:
+			continue
+		var s: Dictionary = s_var
+		if s.is_empty():
+			continue
+		var s_ids: PackedByteArray = s["sem_ids"]
+		var s_areas: PackedFloat32Array = s["areas"]
+		var s_centroids: PackedVector3Array = s["centroids"]
+		var s_normals: PackedVector3Array = s["normals"]
+		var s_mins: PackedVector3Array = s["mins"]
+		var s_maxs: PackedVector3Array = s["maxs"]
+		for t in range(s_ids.size()):
+			var sem_id := int(s_ids[t])
+			if sem_id == 0:
 				continue
-
-			var n := cross / cross_len
-			var t_min := Vector3(minf(va.x, minf(vb.x, vc.x)), minf(va.y, minf(vb.y, vc.y)), minf(va.z, minf(vb.z, vc.z)))
-			var t_max := Vector3(maxf(va.x, maxf(vb.x, vc.x)), maxf(va.y, maxf(vb.y, vc.y)), maxf(va.z, maxf(vb.z, vc.z)))
-			var centroid := (va + vb + vc) / 3.0
-
-			if not by_sem.has(sem_id):
-				by_sem[sem_id] = []
-			(by_sem[sem_id] as Array).append({
-				"area": area,
-				"centroid": centroid,
-				"normal": n,
-				"min": t_min,
-				"max": t_max,
-			})
+			var grp: _SemTriGroup = by_sem[sem_id]
+			var u := grp.used
+			grp.areas[u] = s_areas[t]
+			grp.centroids[u] = s_centroids[t]
+			grp.normals[u] = s_normals[t]
+			grp.mins[u] = s_mins[t]
+			grp.maxs[u] = s_maxs[t]
+			grp.used = u + 1
 
 	var clusters: Array = []
 	for sem_id_var in by_sem.keys():
 		var sem_id: int = int(sem_id_var)
-		var tris: Array = by_sem[sem_id_var]
-		var count: int = tris.size()
+		var grp: _SemTriGroup = by_sem[sem_id_var]
+		var count: int = grp.used
 		if count == 0:
 			continue
+		var g_areas := grp.areas
+		var g_centroids := grp.centroids
+		var g_normals := grp.normals
+		var g_mins := grp.mins
+		var g_maxs := grp.maxs
 
 		var rule := _get_semantic_cluster_rule(sem_id, min_area_m2)
 		var max_gap: float = float(rule["max_gap"])
 		var max_gap_sq: float = max_gap * max_gap
 		var cell_size: float = float(rule["cell_size"])
+		var inv_cell_size: float = 1.0 / cell_size
 		var min_normal_dot: float = float(rule["min_normal_dot"])
 		var min_area: float = float(rule["min_area"])
 		var half_gap := max_gap * 0.5
@@ -423,63 +741,57 @@ static func cluster_semantic_labels(chunk_entries: Array, min_area_m2: float = 0
 		for i in range(count):
 			parent[i] = i
 
-		var cells: Dictionary = {} # String key -> Array[Dictionary]
+		var cells: Dictionary = {} # Vector3i key -> Array[Array] ([root, min, max, normal])
 
 		for idx in range(count):
-			var tri: Dictionary = tris[idx]
-			var t_min: Vector3 = tri["min"]
-			var t_max: Vector3 = tri["max"]
-			var tri_c: Vector3 = tri["centroid"]
-			var tri_n: Vector3 = tri["normal"]
+			var t_min := g_mins[idx]
+			var t_max := g_maxs[idx]
+			var tri_c := g_centroids[idx]
+			var tri_n := g_normals[idx]
 
-			var ix0 := int(floor((t_min.x - half_gap) / cell_size))
-			var ix1 := int(floor((t_max.x + half_gap) / cell_size))
-			var iy0 := int(floor((t_min.y - half_gap) / cell_size))
-			var iy1 := int(floor((t_max.y + half_gap) / cell_size))
-			var iz0 := int(floor((t_min.z - half_gap) / cell_size))
-			var iz1 := int(floor((t_max.z + half_gap) / cell_size))
+			var ix0 := int(floor((t_min.x - half_gap) * inv_cell_size))
+			var ix1 := int(floor((t_max.x + half_gap) * inv_cell_size))
+			var iy0 := int(floor((t_min.y - half_gap) * inv_cell_size))
+			var iy1 := int(floor((t_max.y + half_gap) * inv_cell_size))
+			var iz0 := int(floor((t_min.z - half_gap) * inv_cell_size))
+			var iz1 := int(floor((t_max.z + half_gap) * inv_cell_size))
 
 			if ix1 - ix0 >= MAX_CELL_SPAN_PER_AXIS:
-				var mid_x := int(floor(tri_c.x / cell_size))
+				var mid_x := int(floor(tri_c.x * inv_cell_size))
 				ix0 = mid_x - 12
 				ix1 = mid_x + 11
 			if iy1 - iy0 >= MAX_CELL_SPAN_PER_AXIS:
-				var mid_y := int(floor(tri_c.y / cell_size))
+				var mid_y := int(floor(tri_c.y * inv_cell_size))
 				iy0 = mid_y - 12
 				iy1 = mid_y + 11
 			if iz1 - iz0 >= MAX_CELL_SPAN_PER_AXIS:
-				var mid_z := int(floor(tri_c.z / cell_size))
+				var mid_z := int(floor(tri_c.z * inv_cell_size))
 				iz0 = mid_z - 12
 				iz1 = mid_z + 11
 
 			for ix in range(ix0, ix1 + 1):
 				for iy in range(iy0, iy1 + 1):
 					for iz in range(iz0, iz1 + 1):
-						var key := "%d:%d:%d" % [ix, iy, iz]
+						var key := Vector3i(ix, iy, iz)
 						if not cells.has(key):
-							cells[key] = [{
-								"root": _uf_find(parent, idx),
-								"min": t_min,
-								"max": t_max,
-								"normal": tri_n,
-							}]
+							cells[key] = [[_uf_find(parent, idx), t_min, t_max, tri_n]]
 							continue
 
 						var bucket: Array = cells[key]
 						var cur_root := _uf_find(parent, idx)
-						var merged_entry: Dictionary = {}
+						var merged_entry: Array = []
 						var has_merged := false
 						var b := bucket.size() - 1
 						while b >= 0:
-							var c_entry: Dictionary = bucket[b]
-							var entry_root := _uf_find(parent, int(c_entry["root"]))
-							c_entry["root"] = entry_root
+							var c_entry: Array = bucket[b]
+							var entry_root := _uf_find(parent, int(c_entry[0]))
+							c_entry[0] = entry_root
 
-							if _aabb_gap_sq(t_min, t_max, c_entry["min"], c_entry["max"]) > max_gap_sq:
+							if _aabb_gap_sq(t_min, t_max, c_entry[1], c_entry[2]) > max_gap_sq:
 								b -= 1
 								continue
 							if min_normal_dot > -1.0:
-								var e_n: Vector3 = c_entry["normal"]
+								var e_n: Vector3 = c_entry[3]
 								if tri_n.dot(e_n) < min_normal_dot:
 									b -= 1
 									continue
@@ -491,64 +803,58 @@ static func cluster_semantic_labels(chunk_entries: Array, min_area_m2: float = 0
 								cur_root = keep
 
 							if not has_merged:
-								c_entry["root"] = cur_root
-								c_entry["min"] = (c_entry["min"] as Vector3).min(t_min)
-								c_entry["max"] = (c_entry["max"] as Vector3).max(t_max)
+								c_entry[0] = cur_root
+								c_entry[1] = (c_entry[1] as Vector3).min(t_min)
+								c_entry[2] = (c_entry[2] as Vector3).max(t_max)
 								merged_entry = c_entry
 								has_merged = true
 							else:
-								merged_entry["root"] = cur_root
-								merged_entry["min"] = (merged_entry["min"] as Vector3).min(c_entry["min"])
-								merged_entry["max"] = (merged_entry["max"] as Vector3).max(c_entry["max"])
+								merged_entry[0] = cur_root
+								merged_entry[1] = (merged_entry[1] as Vector3).min(c_entry[1])
+								merged_entry[2] = (merged_entry[2] as Vector3).max(c_entry[2])
 								bucket.remove_at(b)
 							b -= 1
 
 						if not has_merged:
-							bucket.append({
-								"root": cur_root,
-								"min": t_min,
-								"max": t_max,
-								"normal": tri_n,
-							})
+							bucket.append([cur_root, t_min, t_max, tri_n])
 
 		var comps: Dictionary = {}
 		for i in range(count):
 			var r := _uf_find(parent, i)
-			var tri: Dictionary = tris[i]
-			var area: float = float(tri["area"])
-			var c: Vector3 = tri["centroid"]
-			var n: Vector3 = tri["normal"]
-			var t_min: Vector3 = tri["min"]
-			var t_max: Vector3 = tri["max"]
+			var area := g_areas[i]
+			var c := g_centroids[i]
+			var n := g_normals[i]
+			var t_min := g_mins[i]
+			var t_max := g_maxs[i]
 			if not comps.has(r):
-				comps[r] = {
-					"area": 0.0,
-					"c_sum": Vector3.ZERO,
-					"n_sum": Vector3.ZERO,
-					"min": t_min,
-					"max": t_max,
-				}
-			var agg: Dictionary = comps[r]
-			agg["area"] = float(agg["area"]) + area
-			agg["c_sum"] = (agg["c_sum"] as Vector3) + c * area
-			agg["n_sum"] = (agg["n_sum"] as Vector3) + n * area
-			agg["min"] = (agg["min"] as Vector3).min(t_min)
-			agg["max"] = (agg["max"] as Vector3).max(t_max)
+				comps[r] = [
+					0.0,
+					Vector3.ZERO,
+					Vector3.ZERO,
+					t_min,
+					t_max,
+				]
+			var agg: Array = comps[r]
+			agg[0] = float(agg[0]) + area
+			agg[1] = (agg[1] as Vector3) + c * area
+			agg[2] = (agg[2] as Vector3) + n * area
+			agg[3] = (agg[3] as Vector3).min(t_min)
+			agg[4] = (agg[4] as Vector3).max(t_max)
 
 		for agg_var in comps.values():
-			var agg: Dictionary = agg_var
-			var total_area: float = float(agg["area"])
+			var agg: Array = agg_var
+			var total_area: float = float(agg[0])
 			if total_area < min_area:
 				continue
-			var centroid: Vector3 = (agg["c_sum"] as Vector3) / total_area
-			var normal: Vector3 = agg["n_sum"]
+			var centroid: Vector3 = (agg[1] as Vector3) / total_area
+			var normal: Vector3 = agg[2]
 			if normal.length_squared() < 1e-6:
 				normal = Vector3.UP
 			else:
 				normal = normal.normalized()
 
-			var b_min: Vector3 = agg["min"]
-			var b_max: Vector3 = agg["max"]
+			var b_min: Vector3 = agg[3]
+			var b_max: Vector3 = agg[4]
 			var span := (b_max - b_min).max(Vector3(0.1, 0.1, 0.1))
 			var size_w: float
 			var size_h: float

@@ -3,6 +3,10 @@ extends Node3D
 
 const XrMeshCodec = preload("res://src/world/XrMeshCodec.gd")
 
+const DECODE_BATCH_SIZE: int = 4
+const COMMIT_BUDGET_USEC: int = 2500
+const ASYNC_LABEL_DEBOUNCE_SEC: float = 0.55
+
 signal chunks_changed(chunk_count: int, expected_count: int)
 
 class ChunkEntry:
@@ -10,8 +14,15 @@ class ChunkEntry:
 	var id: String = ""
 	var raw: Dictionary = {}
 	var decoded: Dictionary = {}
+	var sem_summary: Dictionary = {}
+	var payload_md5: String = ""
+	var pos: Vector3 = Vector3.ZERO
+	var rot: Quaternion = Quaternion.IDENTITY
 	var root: Node3D = null
+	var solid_inst: MeshInstance3D = null
 	var wireframe_inst: MeshInstance3D = null
+	var win_inst: MeshInstance3D = null
+	var door_inst: MeshInstance3D = null
 	var collision_body: StaticBody3D = null
 	var collision_shape: CollisionShape3D = null
 
@@ -22,10 +33,26 @@ var expected_total_chunks: int = 0
 var wireframe_enabled: bool = false
 var labels_visible: bool = true
 var collision_enabled: bool = true
+var async_streaming_enabled: bool = false
 
 var _labels_dirty: bool = false
 var _labels_rebuild_delay: float = 0.0
 var _labels_root: Node3D = null
+var _label_pool: Array[Label3D] = []
+var _active_label_count: int = 0
+
+var _generation_id: int = 0
+var _pending_jobs: Dictionary = {} # String id -> Dictionary job
+var _pending_order: Array[String] = []
+var _ready_commits: Array = [] # Array[Dictionary]
+
+var _decode_task_id: int = -1
+var _decode_task_results: Array = []
+
+var _cluster_task_id: int = -1
+var _cluster_task_gen: int = 0
+var _cluster_task_results: Array = []
+
 var _solid_mat: StandardMaterial3D = null
 var _wireframe_mat: StandardMaterial3D = null
 var _window_mat: StandardMaterial3D = null
@@ -38,6 +65,10 @@ func _init() -> void:
 	_labels_root = Node3D.new()
 	_labels_root.name = "XrSemanticLabels"
 	add_child(_labels_root)
+
+
+func _exit_tree() -> void:
+	_wait_worker_tasks()
 
 
 func _init_materials() -> void:
@@ -79,36 +110,154 @@ func get_expected_chunk_count() -> int:
 
 
 func get_cluster_label_count() -> int:
-	return _labels_root.get_child_count() if _labels_root != null else 0
+	return _active_label_count
+
+
+func has_pending_work() -> bool:
+	return (
+		_decode_task_id != -1
+		or not _pending_order.is_empty()
+		or not _ready_commits.is_empty()
+	)
 
 
 func flush_pending_labels() -> void:
+	if _cluster_task_id != -1:
+		WorkerThreadPool.wait_for_task_completion(_cluster_task_id)
+		_cluster_task_id = -1
+		if _cluster_task_gen == _generation_id:
+			_apply_cluster_labels(_cluster_task_results)
+		_cluster_task_results = []
 	if _labels_dirty:
 		_labels_dirty = false
 		_labels_rebuild_delay = 0.0
 		_rebuild_cluster_labels()
 
 
+func flush_async_work() -> void:
+	if _decode_task_id != -1:
+		WorkerThreadPool.wait_for_task_completion(_decode_task_id)
+		_decode_task_id = -1
+		_ingest_decode_results(_decode_task_results)
+		_decode_task_results = []
+
+	while not _pending_order.is_empty():
+		var batch := _pop_decode_batch(_pending_order.size())
+		if batch.is_empty():
+			break
+		var results := _run_decode_batch(batch, _generation_id, wireframe_enabled)
+		_ingest_decode_results(results)
+
+	var committed_any := false
+	while not _ready_commits.is_empty():
+		var item: Dictionary = _ready_commits.pop_front()
+		if int(item.get("gen", -1)) != _generation_id:
+			continue
+		if _commit_decoded_chunk(item):
+			committed_any = true
+
+	if committed_any:
+		_labels_dirty = true
+		chunks_changed.emit(chunks.size(), expected_total_chunks)
+
+	flush_pending_labels()
+
+
+func _wait_worker_tasks() -> void:
+	if _decode_task_id != -1:
+		WorkerThreadPool.wait_for_task_completion(_decode_task_id)
+		_decode_task_id = -1
+		_decode_task_results = []
+	if _cluster_task_id != -1:
+		WorkerThreadPool.wait_for_task_completion(_cluster_task_id)
+		_cluster_task_id = -1
+		_cluster_task_results = []
+
+
 func _process(delta: float) -> void:
-	if not _labels_dirty:
+	_poll_decode_pipeline()
+	_poll_label_pipeline(delta)
+
+
+func _poll_decode_pipeline() -> void:
+	if _decode_task_id != -1 and WorkerThreadPool.is_task_completed(_decode_task_id):
+		WorkerThreadPool.wait_for_task_completion(_decode_task_id)
+		_decode_task_id = -1
+		_ingest_decode_results(_decode_task_results)
+		_decode_task_results = []
+
+	if async_streaming_enabled and _decode_task_id == -1 and not _pending_order.is_empty():
+		_dispatch_next_decode_task()
+
+	if not _ready_commits.is_empty():
+		var start_usec := Time.get_ticks_usec()
+		var committed_any := false
+		var committed_count := 0
+		while not _ready_commits.is_empty():
+			if committed_count > 0 and (Time.get_ticks_usec() - start_usec) >= COMMIT_BUDGET_USEC:
+				break
+			var item: Dictionary = _ready_commits.pop_front()
+			if int(item.get("gen", -1)) != _generation_id:
+				continue
+			if _commit_decoded_chunk(item):
+				committed_any = true
+			committed_count += 1
+
+		if committed_any:
+			_labels_dirty = true
+			_labels_rebuild_delay = ASYNC_LABEL_DEBOUNCE_SEC
+			chunks_changed.emit(chunks.size(), expected_total_chunks)
+
+
+func _poll_label_pipeline(delta: float) -> void:
+	if _cluster_task_id != -1 and WorkerThreadPool.is_task_completed(_cluster_task_id):
+		WorkerThreadPool.wait_for_task_completion(_cluster_task_id)
+		_cluster_task_id = -1
+		if _cluster_task_gen == _generation_id:
+			_apply_cluster_labels(_cluster_task_results)
+		_cluster_task_results = []
+
+	if not _labels_dirty or not labels_visible:
 		return
+
 	_labels_rebuild_delay -= delta
-	if _labels_rebuild_delay <= 0.0:
+	if _labels_rebuild_delay > 0.0:
+		return
+
+	if not async_streaming_enabled:
 		flush_pending_labels()
+		return
+
+	if _cluster_task_id != -1 or _decode_task_id != -1 or not _pending_order.is_empty() or not _ready_commits.is_empty():
+		return
+
+	_labels_dirty = false
+	_labels_rebuild_delay = 0.0
+	_dispatch_cluster_task()
 
 
 func set_wireframe_enabled(enabled: bool) -> void:
 	wireframe_enabled = enabled
 	for c_var in chunks.values():
 		var c: ChunkEntry = c_var
+		if enabled and (c.wireframe_inst == null or not is_instance_valid(c.wireframe_inst)):
+			if c.root != null and is_instance_valid(c.root) and not c.decoded.is_empty():
+				var wverts := XrMeshCodec.build_wireframe_verts(c.decoded)
+				if not wverts.is_empty():
+					_attach_wireframe_instance(c, wverts)
 		if c.wireframe_inst != null and is_instance_valid(c.wireframe_inst):
 			c.wireframe_inst.visible = enabled
 
 
 func set_labels_visible(vis: bool) -> void:
+	var was_hidden := not labels_visible
 	labels_visible = vis
 	if _labels_root != null:
 		_labels_root.visible = vis
+	if vis and was_hidden and _labels_dirty:
+		_labels_rebuild_delay = 0.0
+		if not async_streaming_enabled:
+			flush_pending_labels()
 
 
 func set_collision_enabled(enabled: bool) -> void:
@@ -136,29 +285,57 @@ func apply_sync(sync: Dictionary) -> int:
 		last_revision = rev
 	if epoch > 0:
 		last_world_epoch = epoch
-	if total_chunks > 0:
-		expected_total_chunks = total_chunks
 
-	var changed := false
+	var expected_changed := false
+	if total_chunks > 0 and expected_total_chunks != total_chunks:
+		expected_total_chunks = total_chunks
+		expected_changed = true
+
+	var removed_any := false
 	var removed_val: Variant = sync.get("meshRemoved", null)
 	if typeof(removed_val) == TYPE_ARRAY:
 		for id_var in removed_val:
-			if _remove_chunk(str(id_var)):
-				changed = true
+			var rid := str(id_var)
+			_cancel_queued_chunk(rid)
+			if _remove_chunk(rid):
+				removed_any = true
 
+	var immediate_changed := removed_any
+	var queued_any := false
 	var upserts_val: Variant = sync.get("meshUpserts", null)
 	if typeof(upserts_val) == TYPE_ARRAY:
 		for ch_var in upserts_val:
 			if typeof(ch_var) != TYPE_DICTIONARY:
 				continue
 			var ch: Dictionary = ch_var
-			if str(ch.get("id", "")).is_empty():
+			var id := str(ch.get("id", ""))
+			if id.is_empty():
 				continue
-			if _upsert_chunk(ch):
-				changed = true
+			if async_streaming_enabled:
+				var st := _enqueue_upsert_async(ch)
+				if st == 1:
+					immediate_changed = true
+				elif st == 2:
+					queued_any = true
+			else:
+				if _upsert_chunk(ch):
+					immediate_changed = true
 
-	if changed or do_reset:
-		if batch_count > 1 and batch_index < batch_count - 1 and is_inside_tree():
+	if async_streaming_enabled:
+		if queued_any and _decode_task_id == -1 and not _pending_order.is_empty():
+			_dispatch_next_decode_task()
+		if immediate_changed:
+			_labels_dirty = true
+			_labels_rebuild_delay = ASYNC_LABEL_DEBOUNCE_SEC
+		if immediate_changed or do_reset or expected_changed:
+			chunks_changed.emit(chunks.size(), expected_total_chunks)
+		return chunks.size()
+
+	if immediate_changed or do_reset:
+		if not labels_visible:
+			_labels_dirty = true
+			_labels_rebuild_delay = 0.0
+		elif batch_count > 1 and batch_index < batch_count - 1 and is_inside_tree():
 			_labels_dirty = true
 			_labels_rebuild_delay = 0.25
 		else:
@@ -171,6 +348,10 @@ func apply_sync(sync: Dictionary) -> int:
 
 
 func clear() -> void:
+	_generation_id += 1
+	_pending_jobs.clear()
+	_pending_order.clear()
+	_ready_commits.clear()
 	for c_var in chunks.values():
 		var c: ChunkEntry = c_var
 		if c.root != null and is_instance_valid(c.root):
@@ -195,200 +376,433 @@ func _remove_chunk(id: String) -> bool:
 	return true
 
 
+func _cancel_queued_chunk(id: String) -> void:
+	_pending_jobs.erase(id)
+	var o_idx := _pending_order.find(id)
+	if o_idx >= 0:
+		_pending_order.remove_at(o_idx)
+	var r_idx := _ready_commits.size() - 1
+	while r_idx >= 0:
+		var item: Dictionary = _ready_commits[r_idx]
+		if str(item.get("id", "")) == id:
+			_ready_commits.remove_at(r_idx)
+		r_idx -= 1
+
+
+func _parse_chunk_transform(chunk: Dictionary) -> Dictionary:
+	var pos := Vector3.ZERO
+	var rot := Quaternion.IDENTITY
+	var tf_raw := {}
+	var tf_val: Variant = chunk.get("transform", {})
+	if typeof(tf_val) == TYPE_DICTIONARY:
+		var tf_dict: Dictionary = tf_val
+		var p_arr: Variant = tf_dict.get("pos", null)
+		var r_arr: Variant = tf_dict.get("rot", null)
+		if typeof(p_arr) == TYPE_ARRAY and (p_arr as Array).size() >= 3:
+			pos = Vector3(float(p_arr[0]), float(p_arr[1]), float(p_arr[2]))
+			tf_raw["pos"] = [pos.x, pos.y, pos.z]
+		if typeof(r_arr) == TYPE_ARRAY and (r_arr as Array).size() >= 4:
+			rot = Quaternion(float(r_arr[0]), float(r_arr[1]), float(r_arr[2]), float(r_arr[3])).normalized()
+			tf_raw["rot"] = [rot.x, rot.y, rot.z, rot.w]
+	return {
+		"pos": pos,
+		"rot": rot,
+		"xform": Transform3D(Basis(rot), pos),
+		"tf_raw": tf_raw,
+	}
+
+
+func _try_fast_update_existing(id: String, md5_hash: String, tf_info: Dictionary) -> int:
+	# Returns: 0 = needs decode/rebuild, 1 = identical skipped, 2 = transform-only updated
+	if not chunks.has(id):
+		return 0
+	var c: ChunkEntry = chunks[id]
+	if c.payload_md5 != md5_hash:
+		return 0
+	var pos: Vector3 = tf_info["pos"]
+	var rot: Quaternion = tf_info["rot"]
+	if c.pos.is_equal_approx(pos) and c.rot.is_equal_approx(rot):
+		return 1
+	c.pos = pos
+	c.rot = rot
+	c.raw = {"id": id, "transform": tf_info["tf_raw"]}
+	if c.root != null and is_instance_valid(c.root):
+		c.root.position = pos
+		c.root.quaternion = rot
+	c.sem_summary = XrMeshCodec.build_semantic_summary(c.decoded, tf_info["xform"])
+	return 2
+
+
+func _enqueue_upsert_async(chunk: Dictionary) -> int:
+	# Returns: 0 = skipped identical, 1 = transform-only updated immediately, 2 = queued decode job
+	var id := str(chunk.get("id", ""))
+	var payload_b64 := str(chunk.get("payloadB64", ""))
+	var md5_hash := payload_b64.md5_text()
+	var tf_info := _parse_chunk_transform(chunk)
+
+	if not _pending_jobs.has(id) and not _has_ready_commit_for(id):
+		var fast := _try_fast_update_existing(id, md5_hash, tf_info)
+		if fast == 1:
+			return 0
+		if fast == 2:
+			return 1
+
+	var r_idx := _ready_commits.size() - 1
+	while r_idx >= 0:
+		var item: Dictionary = _ready_commits[r_idx]
+		if str(item.get("id", "")) == id:
+			_ready_commits.remove_at(r_idx)
+		r_idx -= 1
+
+	var already_pending := _pending_jobs.has(id)
+	_pending_jobs[id] = {
+		"id": id,
+		"payload_b64": payload_b64,
+		"md5": md5_hash,
+		"pos": tf_info["pos"],
+		"rot": tf_info["rot"],
+		"xform": tf_info["xform"],
+		"tf_raw": tf_info["tf_raw"],
+	}
+	if not already_pending:
+		_pending_order.append(id)
+	return 2
+
+
+func _has_ready_commit_for(id: String) -> bool:
+	for item_var in _ready_commits:
+		var item: Dictionary = item_var
+		if str(item.get("id", "")) == id:
+			return true
+	return false
+
+
+func _pop_decode_batch(limit: int) -> Array:
+	var batch: Array = []
+	while batch.size() < limit and not _pending_order.is_empty():
+		var id: String = _pending_order.pop_front()
+		if not _pending_jobs.has(id):
+			continue
+		var job: Dictionary = _pending_jobs[id]
+		_pending_jobs.erase(id)
+		batch.append(job)
+	return batch
+
+
+static func _run_decode_batch(batch: Array, gen: int, include_wireframe: bool) -> Array:
+	var results: Array = []
+	results.resize(batch.size())
+	for idx in range(batch.size()):
+		var job: Dictionary = batch[idx]
+		var dec := XrMeshCodec.decode_payload(str(job["payload_b64"]))
+		if not bool(dec.get("ok", false)):
+			results[idx] = {
+				"ok": false,
+				"id": str(job["id"]),
+				"gen": gen,
+				"error": str(dec.get("error", "")),
+			}
+			continue
+		var geom := XrMeshCodec.build_chunk_geometry(dec, job["xform"], include_wireframe)
+		results[idx] = {
+			"ok": true,
+			"id": str(job["id"]),
+			"gen": gen,
+			"md5": str(job["md5"]),
+			"pos": job["pos"],
+			"rot": job["rot"],
+			"xform": job["xform"],
+			"tf_raw": job["tf_raw"],
+			"decoded": dec,
+			"geom": geom,
+		}
+	return results
+
+
+func _dispatch_next_decode_task() -> void:
+	if _decode_task_id != -1 or _pending_order.is_empty():
+		return
+	var batch := _pop_decode_batch(DECODE_BATCH_SIZE)
+	if batch.is_empty():
+		return
+	var gen := _generation_id
+	var include_wire := wireframe_enabled
+	_decode_task_results = []
+	_decode_task_results.resize(batch.size())
+	var out_ref := _decode_task_results
+	_decode_task_id = WorkerThreadPool.add_task(func() -> void:
+		var res := _run_decode_batch(batch, gen, include_wire)
+		for i in range(res.size()):
+			out_ref[i] = res[i]
+	)
+
+
+func _ingest_decode_results(results: Array) -> void:
+	for item_var in results:
+		if typeof(item_var) != TYPE_DICTIONARY:
+			continue
+		var item: Dictionary = item_var
+		if int(item.get("gen", -1)) != _generation_id:
+			continue
+		if not bool(item.get("ok", false)):
+			push_warning("[XrMeshWorld] failed to decode mesh chunk %s: %s" % [str(item.get("id", "")), str(item.get("error", ""))])
+			continue
+		var cid := str(item.get("id", ""))
+		if _pending_jobs.has(cid):
+			# A newer upsert for the same chunk arrived while decoding.
+			continue
+		var r_idx := _ready_commits.size() - 1
+		while r_idx >= 0:
+			var existing: Dictionary = _ready_commits[r_idx]
+			if str(existing.get("id", "")) == cid:
+				_ready_commits.remove_at(r_idx)
+			r_idx -= 1
+		_ready_commits.append(item)
+
+
 func _upsert_chunk(chunk: Dictionary) -> bool:
 	var id := str(chunk.get("id", ""))
-	var decoded := XrMeshCodec.decode_payload(str(chunk.get("payloadB64", "")))
+	var payload_b64 := str(chunk.get("payloadB64", ""))
+	var md5_hash := payload_b64.md5_text()
+	var tf_info := _parse_chunk_transform(chunk)
+
+	var fast := _try_fast_update_existing(id, md5_hash, tf_info)
+	if fast == 1:
+		return false
+	if fast == 2:
+		return true
+
+	var decoded := XrMeshCodec.decode_payload(payload_b64)
 	if not bool(decoded.get("ok", false)):
 		push_warning("[XrMeshWorld] failed to decode mesh chunk %s: %s" % [id, str(decoded.get("error", ""))])
 		return false
 
-	_remove_chunk(id)
+	var geom := XrMeshCodec.build_chunk_geometry(decoded, tf_info["xform"], wireframe_enabled)
+	return _commit_decoded_chunk({
+		"ok": true,
+		"id": id,
+		"gen": _generation_id,
+		"md5": md5_hash,
+		"pos": tf_info["pos"],
+		"rot": tf_info["rot"],
+		"xform": tf_info["xform"],
+		"tf_raw": tf_info["tf_raw"],
+		"decoded": decoded,
+		"geom": geom,
+	})
 
-	var positions: PackedVector3Array = decoded["positions"]
-	var indices: PackedInt32Array = decoded["indices"]
-	var has_sem: bool = bool(decoded.get("has_semantics", false))
-	var semantics: PackedByteArray = decoded["semantics"]
 
-	var solid_verts := PackedVector3Array()
-	var solid_normals := PackedVector3Array()
-	var solid_colors := PackedColorArray()
-	var wire_verts := PackedVector3Array()
-	var win_verts := PackedVector3Array()
-	var win_normals := PackedVector3Array()
-	var door_verts := PackedVector3Array()
-	var door_normals := PackedVector3Array()
-	var collision_faces := PackedVector3Array()
+func _build_triangle_mesh(verts: PackedVector3Array, normals: PackedVector3Array, colors: PackedColorArray = PackedColorArray()) -> ArrayMesh:
+	var mesh := ArrayMesh.new()
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	if not colors.is_empty():
+		arrays[Mesh.ARRAY_COLOR] = colors
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
 
-	var i := 0
-	while i + 2 < indices.size():
-		var ia := indices[i]
-		var ib := indices[i + 1]
-		var ic := indices[i + 2]
-		i += 3
 
-		var va := positions[ia]
-		var vb := positions[ib]
-		var vc := positions[ic]
-		var n := (vb - va).cross(vc - va)
-		if n.length_squared() > 1e-10:
-			n = n.normalized()
-		else:
-			n = Vector3.UP
+func _attach_wireframe_instance(entry: ChunkEntry, wire_verts: PackedVector3Array) -> void:
+	var wire_mesh := ArrayMesh.new()
+	var w_arrays := []
+	w_arrays.resize(Mesh.ARRAY_MAX)
+	w_arrays[Mesh.ARRAY_VERTEX] = wire_verts
+	wire_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, w_arrays)
+	if entry.wireframe_inst != null and is_instance_valid(entry.wireframe_inst):
+		entry.wireframe_inst.mesh = wire_mesh
+		entry.wireframe_inst.visible = wireframe_enabled
+	else:
+		var wire_inst := MeshInstance3D.new()
+		wire_inst.mesh = wire_mesh
+		wire_inst.material_override = _wireframe_mat
+		wire_inst.visible = wireframe_enabled
+		wire_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		entry.root.add_child(wire_inst)
+		entry.wireframe_inst = wire_inst
 
-		var sem_id := 0
-		if has_sem:
-			sem_id = XrMeshCodec.resolve_triangle_semantic_id(semantics[ia], semantics[ib], semantics[ic])
 
-		# Doors and openings remain walkable (excluded from static collider)
-		if sem_id != XrMeshCodec.SEMANTIC_ID_DOOR and sem_id != XrMeshCodec.SEMANTIC_ID_OPENING:
-			collision_faces.append(va)
-			collision_faces.append(vc)
-			collision_faces.append(vb)
+func _commit_decoded_chunk(item: Dictionary) -> bool:
+	var id := str(item.get("id", ""))
+	if id.is_empty():
+		return false
+	var decoded: Dictionary = item["decoded"]
+	var geom: Dictionary = item["geom"]
+	var pos: Vector3 = item["pos"]
+	var rot: Quaternion = item["rot"]
 
-		if sem_id == XrMeshCodec.SEMANTIC_ID_WINDOW:
-			win_verts.append(va)
-			win_verts.append(vc)
-			win_verts.append(vb)
-			win_normals.append(n)
-			win_normals.append(n)
-			win_normals.append(n)
-		elif sem_id == XrMeshCodec.SEMANTIC_ID_DOOR:
-			door_verts.append(va)
-			door_verts.append(vc)
-			door_verts.append(vb)
-			door_normals.append(n)
-			door_normals.append(n)
-			door_normals.append(n)
-		else:
-			var col := XrMeshCodec.get_semantic_color(sem_id)
-			# Note: flip winding (va, vc, vb) so front faces follow Godot counter-clockwise convention matching glTF/Three.js
-			solid_verts.append(va)
-			solid_verts.append(vc)
-			solid_verts.append(vb)
-			solid_normals.append(n)
-			solid_normals.append(n)
-			solid_normals.append(n)
-			solid_colors.append(col)
-			solid_colors.append(col)
-			solid_colors.append(col)
+	var entry: ChunkEntry
+	var is_new := not chunks.has(id)
+	if is_new:
+		entry = ChunkEntry.new()
+		entry.id = id
+		var chunk_node := Node3D.new()
+		chunk_node.name = "XRMesh_" + id.replace("#", "_").replace("/", "_").replace(":", "_")
+		entry.root = chunk_node
+		chunks[id] = entry
+		add_child(chunk_node)
+	else:
+		entry = chunks[id]
+		if entry.root == null or not is_instance_valid(entry.root):
+			var chunk_node := Node3D.new()
+			chunk_node.name = "XRMesh_" + id.replace("#", "_").replace("/", "_").replace(":", "_")
+			entry.root = chunk_node
+			add_child(chunk_node)
 
-			wire_verts.append(va)
-			wire_verts.append(vb)
-			wire_verts.append(vb)
-			wire_verts.append(vc)
-			wire_verts.append(vc)
-			wire_verts.append(va)
-
-	var chunk_node := Node3D.new()
-	chunk_node.name = "XRMesh_" + id.replace("#", "_").replace("/", "_").replace(":", "_")
-	var tf_val: Variant = chunk.get("transform", {})
-	if typeof(tf_val) == TYPE_DICTIONARY:
-		var p_arr: Variant = tf_val.get("pos", null)
-		var r_arr: Variant = tf_val.get("rot", null)
-		if typeof(p_arr) == TYPE_ARRAY and p_arr.size() >= 3:
-			chunk_node.position = Vector3(float(p_arr[0]), float(p_arr[1]), float(p_arr[2]))
-		if typeof(r_arr) == TYPE_ARRAY and r_arr.size() >= 4:
-			chunk_node.quaternion = Quaternion(float(r_arr[0]), float(r_arr[1]), float(r_arr[2]), float(r_arr[3])).normalized()
-
-	var entry := ChunkEntry.new()
-	entry.id = id
-	entry.raw = chunk.duplicate(true)
+	entry.raw = {"id": id, "transform": item["tf_raw"]}
 	entry.decoded = decoded
-	entry.root = chunk_node
+	entry.sem_summary = geom.get("sem_summary", {})
+	entry.payload_md5 = str(item.get("md5", ""))
+	entry.pos = pos
+	entry.rot = rot
+	entry.root.position = pos
+	entry.root.quaternion = rot
 
+	var solid_verts: PackedVector3Array = geom["solid_verts"]
+	var solid_normals: PackedVector3Array = geom["solid_normals"]
+	var solid_colors: PackedColorArray = geom["solid_colors"]
 	if not solid_verts.is_empty():
-		var solid_mesh := ArrayMesh.new()
-		var arrays := []
-		arrays.resize(Mesh.ARRAY_MAX)
-		arrays[Mesh.ARRAY_VERTEX] = solid_verts
-		arrays[Mesh.ARRAY_NORMAL] = solid_normals
-		arrays[Mesh.ARRAY_COLOR] = solid_colors
-		solid_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-		var solid_inst := MeshInstance3D.new()
-		solid_inst.mesh = solid_mesh
-		solid_inst.material_override = _solid_mat
-		solid_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		chunk_node.add_child(solid_inst)
+		var solid_mesh := _build_triangle_mesh(solid_verts, solid_normals, solid_colors)
+		if entry.solid_inst != null and is_instance_valid(entry.solid_inst):
+			entry.solid_inst.mesh = solid_mesh
+			entry.solid_inst.visible = true
+		else:
+			var solid_inst := MeshInstance3D.new()
+			solid_inst.mesh = solid_mesh
+			solid_inst.material_override = _solid_mat
+			solid_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			entry.root.add_child(solid_inst)
+			entry.solid_inst = solid_inst
 
-		if not wire_verts.is_empty():
-			var wire_mesh := ArrayMesh.new()
-			var w_arrays := []
-			w_arrays.resize(Mesh.ARRAY_MAX)
-			w_arrays[Mesh.ARRAY_VERTEX] = wire_verts
-			wire_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, w_arrays)
-			var wire_inst := MeshInstance3D.new()
-			wire_inst.mesh = wire_mesh
-			wire_inst.material_override = _wireframe_mat
-			wire_inst.visible = wireframe_enabled
-			wire_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			chunk_node.add_child(wire_inst)
-			entry.wireframe_inst = wire_inst
+		var wire_verts: PackedVector3Array = geom["wire_verts"]
+		if wireframe_enabled and not wire_verts.is_empty():
+			_attach_wireframe_instance(entry, wire_verts)
+		elif entry.wireframe_inst != null and is_instance_valid(entry.wireframe_inst):
+			entry.wireframe_inst.queue_free()
+			entry.wireframe_inst = null
+	else:
+		if entry.solid_inst != null and is_instance_valid(entry.solid_inst):
+			entry.solid_inst.queue_free()
+			entry.solid_inst = null
+		if entry.wireframe_inst != null and is_instance_valid(entry.wireframe_inst):
+			entry.wireframe_inst.queue_free()
+			entry.wireframe_inst = null
 
+	var win_verts: PackedVector3Array = geom["win_verts"]
 	if not win_verts.is_empty():
-		var win_mesh := ArrayMesh.new()
-		var win_arrays := []
-		win_arrays.resize(Mesh.ARRAY_MAX)
-		win_arrays[Mesh.ARRAY_VERTEX] = win_verts
-		win_arrays[Mesh.ARRAY_NORMAL] = win_normals
-		win_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, win_arrays)
-		var win_inst := MeshInstance3D.new()
-		win_inst.mesh = win_mesh
-		win_inst.material_override = _window_mat
-		chunk_node.add_child(win_inst)
+		var win_mesh := _build_triangle_mesh(win_verts, geom["win_normals"])
+		if entry.win_inst != null and is_instance_valid(entry.win_inst):
+			entry.win_inst.mesh = win_mesh
+			entry.win_inst.visible = true
+		else:
+			var win_inst := MeshInstance3D.new()
+			win_inst.mesh = win_mesh
+			win_inst.material_override = _window_mat
+			entry.root.add_child(win_inst)
+			entry.win_inst = win_inst
+	elif entry.win_inst != null and is_instance_valid(entry.win_inst):
+		entry.win_inst.queue_free()
+		entry.win_inst = null
 
+	var door_verts: PackedVector3Array = geom["door_verts"]
 	if not door_verts.is_empty():
-		var door_mesh := ArrayMesh.new()
-		var door_arrays := []
-		door_arrays.resize(Mesh.ARRAY_MAX)
-		door_arrays[Mesh.ARRAY_VERTEX] = door_verts
-		door_arrays[Mesh.ARRAY_NORMAL] = door_normals
-		door_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, door_arrays)
-		var door_inst := MeshInstance3D.new()
-		door_inst.mesh = door_mesh
-		door_inst.material_override = _door_mat
-		chunk_node.add_child(door_inst)
+		var door_mesh := _build_triangle_mesh(door_verts, geom["door_normals"])
+		if entry.door_inst != null and is_instance_valid(entry.door_inst):
+			entry.door_inst.mesh = door_mesh
+			entry.door_inst.visible = true
+		else:
+			var door_inst := MeshInstance3D.new()
+			door_inst.mesh = door_mesh
+			door_inst.material_override = _door_mat
+			entry.root.add_child(door_inst)
+			entry.door_inst = door_inst
+	elif entry.door_inst != null and is_instance_valid(entry.door_inst):
+		entry.door_inst.queue_free()
+		entry.door_inst = null
 
+	var collision_faces: PackedVector3Array = geom["collision_faces"]
 	if not collision_faces.is_empty():
-		var body := StaticBody3D.new()
-		body.name = "XRCollider"
-		var col := CollisionShape3D.new()
-		var shape := ConcavePolygonShape3D.new()
-		shape.backface_collision = true
-		shape.set_faces(collision_faces)
-		col.shape = shape
-		col.disabled = not collision_enabled
-		body.add_child(col)
-		chunk_node.add_child(body)
-		entry.collision_body = body
-		entry.collision_shape = col
+		if entry.collision_shape != null and is_instance_valid(entry.collision_shape) and entry.collision_shape.shape is ConcavePolygonShape3D:
+			var shape := entry.collision_shape.shape as ConcavePolygonShape3D
+			shape.backface_collision = true
+			shape.set_faces(collision_faces)
+			entry.collision_shape.disabled = not collision_enabled
+		else:
+			var body := StaticBody3D.new()
+			body.name = "XRCollider"
+			var col := CollisionShape3D.new()
+			var shape := ConcavePolygonShape3D.new()
+			shape.backface_collision = true
+			shape.set_faces(collision_faces)
+			col.shape = shape
+			col.disabled = not collision_enabled
+			body.add_child(col)
+			entry.root.add_child(body)
+			entry.collision_body = body
+			entry.collision_shape = col
+	elif entry.collision_body != null and is_instance_valid(entry.collision_body):
+		entry.collision_body.queue_free()
+		entry.collision_body = null
+		entry.collision_shape = null
 
-	add_child(chunk_node)
-	chunks[id] = entry
 	return true
 
 
 func _clear_cluster_labels() -> void:
-	if _labels_root == null:
+	_active_label_count = 0
+	for lbl in _label_pool:
+		if is_instance_valid(lbl):
+			lbl.visible = false
+
+
+func _dispatch_cluster_task() -> void:
+	if _cluster_task_id != -1:
 		return
-	for ch in _labels_root.get_children():
-		_labels_root.remove_child(ch)
-		ch.queue_free()
+	if chunks.is_empty():
+		_clear_cluster_labels()
+		return
+	var summaries: Array = []
+	for c_var in chunks.values():
+		var c: ChunkEntry = c_var
+		if not c.sem_summary.is_empty():
+			summaries.append(c.sem_summary)
+	if summaries.is_empty():
+		_clear_cluster_labels()
+		return
+	_cluster_task_gen = _generation_id
+	_cluster_task_results = []
+	var out_ref := _cluster_task_results
+	_cluster_task_id = WorkerThreadPool.add_task(func() -> void:
+		var clusters := XrMeshCodec.cluster_semantic_labels_from_summaries(summaries, 0.25)
+		out_ref.append_array(clusters)
+	)
 
 
 func _rebuild_cluster_labels() -> void:
-	_clear_cluster_labels()
 	if _labels_root == null or chunks.is_empty():
+		_clear_cluster_labels()
 		return
 	_labels_root.visible = labels_visible
 
-	var entries: Array = []
+	var summaries: Array = []
 	for c_var in chunks.values():
 		var c: ChunkEntry = c_var
-		entries.append({"raw": c.raw, "decoded": c.decoded})
+		if not c.sem_summary.is_empty():
+			summaries.append(c.sem_summary)
 
-	var clusters := XrMeshCodec.cluster_semantic_labels(entries, 0.25)
-	for cl_var in clusters:
-		var cl: Dictionary = cl_var
+	var clusters := XrMeshCodec.cluster_semantic_labels_from_summaries(summaries, 0.25)
+	_apply_cluster_labels(clusters)
+
+
+func _apply_cluster_labels(clusters: Array) -> void:
+	if _labels_root == null:
+		_active_label_count = 0
+		return
+	_labels_root.visible = labels_visible
+
+	var needed := clusters.size()
+	while _label_pool.size() < needed:
 		var lbl := Label3D.new()
 		lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		lbl.font_size = 28
@@ -396,6 +810,19 @@ func _rebuild_cluster_labels() -> void:
 		lbl.outline_size = 6
 		lbl.outline_modulate = Color(0.06, 0.09, 0.16, 0.92)
 		lbl.modulate = Color(0.97, 0.98, 1.0, 0.96)
+		_labels_root.add_child(lbl)
+		_label_pool.append(lbl)
+
+	for i in range(needed):
+		var cl: Dictionary = clusters[i]
+		var lbl: Label3D = _label_pool[i]
 		lbl.position = (cl["centroid"] as Vector3) + (cl["normal"] as Vector3) * 0.02
 		lbl.text = XrMeshCodec.format_semantic_label(str(cl["semantics"]), float(cl["size_w"]), float(cl["size_h"]))
-		_labels_root.add_child(lbl)
+		lbl.visible = true
+
+	for i in range(needed, _label_pool.size()):
+		var lbl: Label3D = _label_pool[i]
+		if is_instance_valid(lbl):
+			lbl.visible = false
+
+	_active_label_count = needed
