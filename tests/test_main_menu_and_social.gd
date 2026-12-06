@@ -417,10 +417,11 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 		await _bridge_client.stop_embedded_server()
 		main_node.queue_free()
 		return false
-	for tid in ["room", "avatar", "social"]:
+	for pair in [["world", "世界"], ["voice", "语音"], ["animation", "动画"]]:
+		var tid := str(pair[0])
 		main_node._quick_panel.select_tab(tid)
 		await process_frame
-		if not _assert_true(main_node._quick_panel._tabs_map[tid].visible, "QuickPanel tab %s should be visible" % tid):
+		if not _assert_true(main_node._quick_panel._tabs_map[tid].visible and main_node._quick_panel._tab_buttons[tid].text == str(pair[1]), "QuickPanel tab %s (%s) should be visible" % [tid, str(pair[1])]):
 			await _bridge_client.stop_embedded_server()
 			main_node.queue_free()
 			return false

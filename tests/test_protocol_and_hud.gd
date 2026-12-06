@@ -412,7 +412,7 @@ func _test_ui_layout_1280x800() -> bool:
 			host.queue_free()
 			return false
 
-		for tid in ["room", "avatar", "social"]:
+		for tid in ["world", "voice", "animation"]:
 			quick.open_panel(tid)
 			await process_frame
 			var dr: Rect2 = quick._deck_root.get_global_rect()

@@ -15,7 +15,7 @@ var _plate: PanelContainer = null
 var _tabbar_panel: PanelContainer = null
 var _tab_buttons: Dictionary = {}
 var _tabs_map: Dictionary = {}
-var _current_tab: String = "room"
+var _current_tab: String = "world"
 
 # Top quick bar & chat bar
 var _room_title_lbl: Label = null
@@ -26,7 +26,7 @@ var _chat_bar: PanelContainer = null
 var _chat_input: LineEdit = null
 var _chat_send_btn: Button = null
 
-# Tab 1: Room controls
+# Tab 3: Seating & in-room players
 var _seat_hdr_lbl: Label = null
 var _seat_grid: GridContainer = null
 var _seat_buttons: Array[Button] = []
@@ -36,6 +36,10 @@ var _layout_side_btn: Button = null
 var _radius_box: HBoxContainer = null
 var _radius_val_lbl: Label = null
 var _radius_slider: HSlider = null
+var _players_hdr_lbl: Label = null
+var _players_box: VBoxContainer = null
+
+# Tab 1: World & XR view
 var _world_default_btn: Button = null
 var _world_xr_btn: Button = null
 var _world_usd_btn: Button = null
@@ -44,7 +48,7 @@ var _xr_labels_chk: CheckBox = null
 var _xr_wire_chk: CheckBox = null
 var _xr_stats_lbl: Label = null
 
-# Tab 2: Avatar actions & expressions
+# Tab 4: Animation & expressions
 var _posture_stand_btn: Button = null
 var _posture_crouch_btn: Button = null
 var _posture_prone_btn: Button = null
@@ -62,7 +66,7 @@ var _expr_box: VBoxContainer = null
 var _expr_sliders: Dictionary = {}
 var _vrma_fd: FileDialog = null
 
-# Tab 3: Voice & in-room social
+# Tab 2: Voice & per-peer mute
 var _voice_badge_lbl: Label = null
 var _voice_level_lbl: Label = null
 var _voice_meter: ProgressBar = null
@@ -74,8 +78,8 @@ var _vad_row: HBoxContainer = null
 var _vad_val_lbl: Label = null
 var _out_mute_chk: CheckBox = null
 var _loopback_chk: CheckBox = null
-var _players_hdr_lbl: Label = null
-var _players_box: VBoxContainer = null
+var _voice_peers_hdr_lbl: Label = null
+var _voice_peers_box: VBoxContainer = null
 
 var _mic_transmitting: bool = false
 var _speaking_peers: Dictionary = {} # int player_id -> bool
@@ -87,7 +91,7 @@ func _ready() -> void:
 	_build_ui()
 	_build_dialogs()
 	_bind_signals()
-	select_tab("room")
+	select_tab("world")
 	resized.connect(_apply_responsive_layout)
 	call_deferred("_apply_responsive_layout")
 	call_deferred("refresh")
@@ -184,15 +188,15 @@ func refresh() -> void:
 		return
 	_sync_chat_bar_visibility()
 	_render_topbar()
-	_render_room_tab()
-	_render_avatar_tab()
-	_render_voice_social_tab()
+	_render_world_tab()
+	_render_voice_tab()
+	_render_animation_tab()
 
 
 func _process(_delta: float) -> void:
 	if not visible or not is_inside_tree():
 		return
-	if _current_tab == "avatar" and world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
+	if _current_tab == "animation" and world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
 		var vp: Variant = world_ctrl.local_player.avatar_ctrl.get_vrma_player()
 		var has_clip: bool = vp != null and vp.has_clip()
 		if _vrma_controls_box != null:
@@ -330,9 +334,9 @@ func _build_ui() -> void:
 	content_root.add_theme_constant_override("separation", 0)
 	scroll.add_child(content_root)
 
-	_build_room_tab(content_root)
-	_build_avatar_tab(content_root)
-	_build_social_tab(content_root)
+	_build_world_tab(content_root)
+	_build_voice_tab(content_root)
+	_build_animation_tab(content_root)
 
 	# 2. Bottom Floating Capsule TabBar
 	_tabbar_panel = PanelContainer.new()
@@ -344,7 +348,7 @@ func _build_ui() -> void:
 	tb_row.add_theme_constant_override("separation", 8)
 	_tabbar_panel.add_child(tb_row)
 
-	for tdef in [["room", "房间"], ["avatar", "动作表情"], ["social", "语音社交"]]:
+	for tdef in [["world", "世界"], ["voice", "语音"], ["animation", "动画"]]:
 		var tid := str(tdef[0])
 		var btn := Button.new()
 		btn.text = str(tdef[1])
@@ -367,12 +371,88 @@ func _new_section_card(parent: VBoxContainer) -> VBoxContainer:
 	return v
 
 
-func _build_room_tab(parent: VBoxContainer) -> void:
+func _build_world_tab(parent: VBoxContainer) -> void:
 	var tab := VBoxContainer.new()
 	tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab.add_theme_constant_override("separation", 8)
 	parent.add_child(tab)
-	_tabs_map["room"] = tab
+	_tabs_map["world"] = tab
+
+	# World & XR View Card
+	var w_v := _new_section_card(tab)
+	var w_hdr := HBoxContainer.new()
+	w_v.add_child(w_hdr)
+	var wt_lbl := Label.new()
+	wt_lbl.text = "房内世界与 XR 视图"
+	wt_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wt_lbl.add_theme_font_size_override("font_size", 12)
+	w_hdr.add_child(wt_lbl)
+	_xr_stats_lbl = Label.new()
+	_xr_stats_lbl.text = ""
+	_xr_stats_lbl.add_theme_font_size_override("font_size", 10)
+	_xr_stats_lbl.add_theme_color_override("font_color", UiTheme.COL_WATCH_CYAN)
+	w_hdr.add_child(_xr_stats_lbl)
+
+	var wt_row := HBoxContainer.new()
+	wt_row.add_theme_constant_override("separation", 6)
+	w_v.add_child(wt_row)
+	_world_default_btn = Button.new()
+	_world_default_btn.text = "默认世界"
+	_world_default_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_world_default_btn.add_theme_font_size_override("font_size", 11)
+	_world_default_btn.pressed.connect(func() -> void: await _apply_world_type(0))
+	wt_row.add_child(_world_default_btn)
+	_world_xr_btn = Button.new()
+	_world_xr_btn.text = "XR 扫描"
+	_world_xr_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_world_xr_btn.add_theme_font_size_override("font_size", 11)
+	_world_xr_btn.pressed.connect(func() -> void: await _apply_world_type(1))
+	wt_row.add_child(_world_xr_btn)
+	_world_usd_btn = Button.new()
+	_world_usd_btn.text = "USD 预留"
+	_world_usd_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_world_usd_btn.add_theme_font_size_override("font_size", 11)
+	_world_usd_btn.pressed.connect(func() -> void: await _apply_world_type(2))
+	wt_row.add_child(_world_usd_btn)
+
+	var xr_toggles := HFlowContainer.new()
+	xr_toggles.add_theme_constant_override("h_separation", 12)
+	xr_toggles.add_theme_constant_override("v_separation", 4)
+	w_v.add_child(xr_toggles)
+	_world_sub_chk = CheckBox.new()
+	_world_sub_chk.text = "订阅世界更新"
+	_world_sub_chk.button_pressed = true
+	_world_sub_chk.add_theme_font_size_override("font_size", 11)
+	_world_sub_chk.toggled.connect(func(on: bool) -> void:
+		var s := get_node_or_null("/root/AppState")
+		if s != null:
+			s.set_world_subscribed_state(on)
+		if not on and world_ctrl != null and world_ctrl.xr_mesh_world != null:
+			world_ctrl.xr_mesh_world.clear()
+		var c := get_node_or_null("/root/BridgeClient")
+		if c != null:
+			await c.set_world_subscribed(on)
+	)
+	xr_toggles.add_child(_world_sub_chk)
+
+	_xr_labels_chk = CheckBox.new()
+	_xr_labels_chk.text = "语义标签"
+	_xr_labels_chk.button_pressed = true
+	_xr_labels_chk.add_theme_font_size_override("font_size", 11)
+	_xr_labels_chk.toggled.connect(func(on: bool) -> void:
+		if world_ctrl != null and world_ctrl.xr_mesh_world != null:
+			world_ctrl.xr_mesh_world.set_labels_visible(on)
+	)
+	xr_toggles.add_child(_xr_labels_chk)
+
+	_xr_wire_chk = CheckBox.new()
+	_xr_wire_chk.text = "网格线框"
+	_xr_wire_chk.add_theme_font_size_override("font_size", 11)
+	_xr_wire_chk.toggled.connect(func(on: bool) -> void:
+		if world_ctrl != null and world_ctrl.xr_mesh_world != null:
+			world_ctrl.xr_mesh_world.set_wireframe_enabled(on)
+	)
+	xr_toggles.add_child(_xr_wire_chk)
 
 	# Seating Card
 	var seat_v := _new_section_card(tab)
@@ -484,90 +564,26 @@ func _build_room_tab(parent: VBoxContainer) -> void:
 	)
 	_radius_box.add_child(rad_plus)
 
-	# World & XR View Card
-	var w_v := _new_section_card(tab)
-	var w_hdr := HBoxContainer.new()
-	w_v.add_child(w_hdr)
-	var wt_lbl := Label.new()
-	wt_lbl.text = "房内世界与 XR 视图"
-	wt_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	wt_lbl.add_theme_font_size_override("font_size", 12)
-	w_hdr.add_child(wt_lbl)
-	_xr_stats_lbl = Label.new()
-	_xr_stats_lbl.text = ""
-	_xr_stats_lbl.add_theme_font_size_override("font_size", 10)
-	_xr_stats_lbl.add_theme_color_override("font_color", UiTheme.COL_WATCH_CYAN)
-	w_hdr.add_child(_xr_stats_lbl)
+	# In-Room Members, Social & Admin Card
+	var pl_v := _new_section_card(tab)
+	_players_hdr_lbl = Label.new()
+	_players_hdr_lbl.text = "成员权限与列表 (1)"
+	_players_hdr_lbl.add_theme_font_size_override("font_size", 12)
+	pl_v.add_child(_players_hdr_lbl)
 
-	var wt_row := HBoxContainer.new()
-	wt_row.add_theme_constant_override("separation", 6)
-	w_v.add_child(wt_row)
-	_world_default_btn = Button.new()
-	_world_default_btn.text = "默认世界"
-	_world_default_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_world_default_btn.add_theme_font_size_override("font_size", 11)
-	_world_default_btn.pressed.connect(func() -> void: await _apply_world_type(0))
-	wt_row.add_child(_world_default_btn)
-	_world_xr_btn = Button.new()
-	_world_xr_btn.text = "XR 扫描"
-	_world_xr_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_world_xr_btn.add_theme_font_size_override("font_size", 11)
-	_world_xr_btn.pressed.connect(func() -> void: await _apply_world_type(1))
-	wt_row.add_child(_world_xr_btn)
-	_world_usd_btn = Button.new()
-	_world_usd_btn.text = "USD 预留"
-	_world_usd_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_world_usd_btn.add_theme_font_size_override("font_size", 11)
-	_world_usd_btn.pressed.connect(func() -> void: await _apply_world_type(2))
-	wt_row.add_child(_world_usd_btn)
-
-	var xr_toggles := HFlowContainer.new()
-	xr_toggles.add_theme_constant_override("h_separation", 12)
-	xr_toggles.add_theme_constant_override("v_separation", 4)
-	w_v.add_child(xr_toggles)
-	_world_sub_chk = CheckBox.new()
-	_world_sub_chk.text = "订阅世界更新"
-	_world_sub_chk.button_pressed = true
-	_world_sub_chk.add_theme_font_size_override("font_size", 11)
-	_world_sub_chk.toggled.connect(func(on: bool) -> void:
-		var s := get_node_or_null("/root/AppState")
-		if s != null:
-			s.set_world_subscribed_state(on)
-		if not on and world_ctrl != null and world_ctrl.xr_mesh_world != null:
-			world_ctrl.xr_mesh_world.clear()
-		var c := get_node_or_null("/root/BridgeClient")
-		if c != null:
-			await c.set_world_subscribed(on)
-	)
-	xr_toggles.add_child(_world_sub_chk)
-
-	_xr_labels_chk = CheckBox.new()
-	_xr_labels_chk.text = "语义标签"
-	_xr_labels_chk.button_pressed = true
-	_xr_labels_chk.add_theme_font_size_override("font_size", 11)
-	_xr_labels_chk.toggled.connect(func(on: bool) -> void:
-		if world_ctrl != null and world_ctrl.xr_mesh_world != null:
-			world_ctrl.xr_mesh_world.set_labels_visible(on)
-	)
-	xr_toggles.add_child(_xr_labels_chk)
-
-	_xr_wire_chk = CheckBox.new()
-	_xr_wire_chk.text = "网格线框"
-	_xr_wire_chk.add_theme_font_size_override("font_size", 11)
-	_xr_wire_chk.toggled.connect(func(on: bool) -> void:
-		if world_ctrl != null and world_ctrl.xr_mesh_world != null:
-			world_ctrl.xr_mesh_world.set_wireframe_enabled(on)
-	)
-	xr_toggles.add_child(_xr_wire_chk)
+	_players_box = VBoxContainer.new()
+	_players_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_players_box.add_theme_constant_override("separation", 6)
+	pl_v.add_child(_players_box)
 
 
-func _build_avatar_tab(parent: VBoxContainer) -> void:
+func _build_animation_tab(parent: VBoxContainer) -> void:
 	var tab := VBoxContainer.new()
 	tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab.add_theme_constant_override("separation", 8)
 	tab.visible = false
 	parent.add_child(tab)
-	_tabs_map["avatar"] = tab
+	_tabs_map["animation"] = tab
 
 	# Posture & Perspective Card
 	var pos_v := _new_section_card(tab)
@@ -714,13 +730,13 @@ func _build_avatar_tab(parent: VBoxContainer) -> void:
 	expr_v.add_child(_expr_box)
 
 
-func _build_social_tab(parent: VBoxContainer) -> void:
+func _build_voice_tab(parent: VBoxContainer) -> void:
 	var tab := VBoxContainer.new()
 	tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab.add_theme_constant_override("separation", 8)
 	tab.visible = false
 	parent.add_child(tab)
-	_tabs_map["social"] = tab
+	_tabs_map["voice"] = tab
 
 	# Voice Card
 	var voice_v := _new_section_card(tab)
@@ -846,17 +862,17 @@ func _build_social_tab(parent: VBoxContainer) -> void:
 	)
 	vchk.add_child(_loopback_chk)
 
-	# In-Room Players Card
-	var pl_v := _new_section_card(tab)
-	_players_hdr_lbl = Label.new()
-	_players_hdr_lbl.text = "房内玩家 (1)"
-	_players_hdr_lbl.add_theme_font_size_override("font_size", 12)
-	pl_v.add_child(_players_hdr_lbl)
+	# Per-Peer Voice Mute Card
+	var vp_v := _new_section_card(tab)
+	_voice_peers_hdr_lbl = Label.new()
+	_voice_peers_hdr_lbl.text = "成员独立静音 (0)"
+	_voice_peers_hdr_lbl.add_theme_font_size_override("font_size", 12)
+	vp_v.add_child(_voice_peers_hdr_lbl)
 
-	_players_box = VBoxContainer.new()
-	_players_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_players_box.add_theme_constant_override("separation", 6)
-	pl_v.add_child(_players_box)
+	_voice_peers_box = VBoxContainer.new()
+	_voice_peers_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_voice_peers_box.add_theme_constant_override("separation", 6)
+	vp_v.add_child(_voice_peers_box)
 
 
 func _build_dialogs() -> void:
@@ -877,10 +893,10 @@ func _bind_signals() -> void:
 	state.seat_updated.connect(func(_e: Dictionary) -> void: refresh())
 	state.room_layout_updated.connect(func(_e: Dictionary) -> void: refresh())
 	state.room_world_updated.connect(func(_e: Dictionary) -> void: refresh())
-	state.xr_world_stats_updated.connect(func() -> void: _render_room_tab())
+	state.xr_world_stats_updated.connect(func() -> void: _render_world_tab())
 	state.players_changed.connect(func() -> void: refresh())
 	state.player_role_updated.connect(func(_e: Dictionary) -> void: refresh())
-	state.friends_updated.connect(func(_f: Array) -> void: _render_players_list())
+	state.friends_updated.connect(func(_f: Array) -> void: _render_world_players_list())
 	state.pong_received.connect(func(_r: int) -> void: _render_topbar())
 	state.camera_mode_changed.connect(func(_m: String) -> void: refresh())
 
@@ -918,11 +934,24 @@ func _render_topbar() -> void:
 	UiTheme.style_watch_chip(_quick_cam_btn, UiTheme.COL_WATCH_CYAN, cam_mode == "first")
 
 
-func _render_room_tab() -> void:
-	if not is_inside_tree() or _seat_grid == null:
+func _render_world_tab() -> void:
+	if not is_inside_tree() or _world_default_btn == null:
 		return
 	var state := get_node_or_null("/root/AppState")
 	if state == null:
+		return
+	var wt := int(state.room_world_type)
+	UiTheme.style_watch_chip(_world_default_btn, UiTheme.COL_WATCH_CYAN, wt == 0)
+	UiTheme.style_watch_chip(_world_xr_btn, UiTheme.COL_WATCH_CYAN, wt == 1)
+	UiTheme.style_watch_chip(_world_usd_btn, UiTheme.COL_WATCH_CYAN, wt == 2)
+	_world_sub_chk.set_pressed_no_signal(bool(state.world_subscribed))
+	if wt == 1:
+		var exp := int(state.xr_mesh_expected_count)
+		_xr_stats_lbl.text = "%d/%d 块" % [int(state.xr_mesh_chunk_count), exp] if exp > 0 else "%d 块" % int(state.xr_mesh_chunk_count)
+	else:
+		_xr_stats_lbl.text = ""
+
+	if _seat_grid == null:
 		return
 	var total := maxi(4, int(state.room_max_players))
 	_seat_hdr_lbl.text = "座位选择 (当前 #%d / %d)" % [int(state.local_seat_index), total]
@@ -964,20 +993,10 @@ func _render_room_tab() -> void:
 	_radius_box.visible = is_round
 	_radius_slider.set_value_no_signal(float(state.room_round_radius))
 	_radius_val_lbl.text = "半径 %.2fm" % float(state.room_round_radius)
-
-	var wt := int(state.room_world_type)
-	UiTheme.style_watch_chip(_world_default_btn, UiTheme.COL_WATCH_CYAN, wt == 0)
-	UiTheme.style_watch_chip(_world_xr_btn, UiTheme.COL_WATCH_CYAN, wt == 1)
-	UiTheme.style_watch_chip(_world_usd_btn, UiTheme.COL_WATCH_CYAN, wt == 2)
-	_world_sub_chk.set_pressed_no_signal(bool(state.world_subscribed))
-	if wt == 1:
-		var exp := int(state.xr_mesh_expected_count)
-		_xr_stats_lbl.text = "%d/%d 块" % [int(state.xr_mesh_chunk_count), exp] if exp > 0 else "%d 块" % int(state.xr_mesh_chunk_count)
-	else:
-		_xr_stats_lbl.text = ""
+	_render_world_players_list()
 
 
-func _render_avatar_tab() -> void:
+func _render_animation_tab() -> void:
 	if not is_inside_tree() or _avatar_status_lbl == null:
 		return
 	var state := get_node_or_null("/root/AppState")
@@ -1054,7 +1073,7 @@ func _rebuild_expression_sliders() -> void:
 		_expr_sliders[ename] = sl
 
 
-func _render_voice_social_tab() -> void:
+func _render_voice_tab() -> void:
 	if not is_inside_tree() or _voice_badge_lbl == null:
 		return
 	var ve: Node = world_ctrl.voice_engine if (world_ctrl != null and world_ctrl.voice_engine != null) else null
@@ -1090,10 +1109,68 @@ func _render_voice_social_tab() -> void:
 		if not active or is_muted:
 			_voice_meter.value = 0.0
 			_voice_level_lbl.text = "0%"
-	_render_players_list()
+	_render_voice_peers_list()
 
 
-func _render_players_list() -> void:
+func _render_voice_peers_list() -> void:
+	if not is_inside_tree() or _voice_peers_box == null:
+		return
+	for ch in _voice_peers_box.get_children():
+		ch.queue_free()
+	var state := get_node_or_null("/root/AppState")
+	if state == null:
+		return
+	var ve: Node = world_ctrl.voice_engine if (world_ctrl != null and world_ctrl.voice_engine != null) else null
+	var local_pid := int(state.local_player_id)
+	var pids: Array = state.players.keys()
+	pids.sort()
+	var remote_count := 0
+	for pid_var in pids:
+		var pid := int(pid_var)
+		if pid == local_pid:
+			continue
+		remote_count += 1
+		var p: Dictionary = state.players[pid_var]
+		var pname := str(p.get("name", "Player #%d" % pid))
+		var seat := int(p.get("seatIndex", 0))
+		var peer_muted := ve != null and bool(ve.is_peer_muted(pid))
+		var speaking := bool(_speaking_peers.get(pid, false))
+
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		_voice_peers_box.add_child(row)
+
+		var dot_col := UiTheme.COL_WATCH_RED if peer_muted else (UiTheme.COL_WATCH_GREEN if speaking else Color(1.0, 1.0, 1.0, 0.28))
+		row.add_child(UiTheme.make_status_dot(8, dot_col))
+
+		var nl := Label.new()
+		nl.text = "%s (座位#%d)" % [pname, seat]
+		nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		nl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		nl.add_theme_font_size_override("font_size", 11)
+		row.add_child(nl)
+
+		if ve != null:
+			var mute_btn := Button.new()
+			mute_btn.text = "已静音" if peer_muted else "静音"
+			mute_btn.add_theme_font_size_override("font_size", 10)
+			UiTheme.style_watch_chip(mute_btn, UiTheme.COL_WATCH_RED if peer_muted else Color.WHITE, peer_muted)
+			var cap_pid := pid
+			mute_btn.pressed.connect(func() -> void:
+				ve.toggle_peer_muted(cap_pid)
+			)
+			row.add_child(mute_btn)
+
+	_voice_peers_hdr_lbl.text = "成员独立静音 (%d)" % remote_count
+	if remote_count == 0:
+		var empty_lbl := Label.new()
+		empty_lbl.text = "房间内暂无其他成员。"
+		empty_lbl.add_theme_font_size_override("font_size", 11)
+		empty_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+		_voice_peers_box.add_child(empty_lbl)
+
+
+func _render_world_players_list() -> void:
 	if not is_inside_tree() or _players_box == null:
 		return
 	for ch in _players_box.get_children():
@@ -1102,7 +1179,7 @@ func _render_players_list() -> void:
 	if state == null:
 		return
 	var total := maxi(1, state.players.size())
-	_players_hdr_lbl.text = "房内玩家 (%d)" % total
+	_players_hdr_lbl.text = "成员权限与列表 (%d)" % total
 
 	var ve: Node = world_ctrl.voice_engine if (world_ctrl != null and world_ctrl.voice_engine != null) else null
 	var local_pid := int(state.local_player_id)
@@ -1144,17 +1221,6 @@ func _render_players_list() -> void:
 
 		if is_self:
 			continue
-
-		if ve != null:
-			var mute_btn := Button.new()
-			mute_btn.text = "已静音" if peer_muted else "静音"
-			mute_btn.add_theme_font_size_override("font_size", 10)
-			UiTheme.style_watch_chip(mute_btn, UiTheme.COL_WATCH_RED if peer_muted else Color.WHITE, peer_muted)
-			var cap_pid := pid
-			mute_btn.pressed.connect(func() -> void:
-				ve.toggle_peer_muted(cap_pid)
-			)
-			row.add_child(mute_btn)
 
 		if not puuid.is_empty():
 			var is_fr := bool(state.is_friend(puuid))
@@ -1243,7 +1309,7 @@ func _apply_world_type(wt: int) -> void:
 func _set_local_posture(p: String) -> void:
 	if world_ctrl != null and world_ctrl.local_player != null:
 		world_ctrl.local_player.set_posture(p)
-		_render_avatar_tab()
+		_render_animation_tab()
 
 
 func _set_camera_mode(mode: String) -> void:
@@ -1268,7 +1334,7 @@ func _on_toggle_camera_perspective() -> void:
 
 func _on_posture_changed(_p: String) -> void:
 	if is_inside_tree():
-		_render_avatar_tab()
+		_render_animation_tab()
 
 
 func _on_camera_mode_toggled(_m: String) -> void:
@@ -1278,7 +1344,7 @@ func _on_camera_mode_toggled(_m: String) -> void:
 
 func _on_local_avatar_changed() -> void:
 	if is_inside_tree():
-		_render_avatar_tab()
+		_render_animation_tab()
 
 
 func _on_vrma_file_selected(file_path: String) -> void:
@@ -1325,7 +1391,7 @@ func _on_toggle_mic() -> void:
 		ve.start_mic()
 		ve.set_muted(false)
 	_render_topbar()
-	_render_voice_social_tab()
+	_render_voice_tab()
 
 
 func _on_toggle_mic_mute() -> void:
@@ -1333,13 +1399,13 @@ func _on_toggle_mic_mute() -> void:
 		return
 	world_ctrl.voice_engine.set_muted(not world_ctrl.voice_engine.muted)
 	_render_topbar()
-	_render_voice_social_tab()
+	_render_voice_tab()
 
 
 func _on_voice_state_changed(_active: bool, _is_muted: bool, _vmode: String) -> void:
 	if is_inside_tree():
 		_render_topbar()
-		_render_voice_social_tab()
+		_render_voice_tab()
 
 
 func _on_local_voice_activity(rms: float, transmitting: bool) -> void:
@@ -1352,17 +1418,22 @@ func _on_local_voice_activity(rms: float, transmitting: bool) -> void:
 	_mic_transmitting = transmitting
 	if changed and is_inside_tree():
 		_render_topbar()
-		_render_voice_social_tab()
+		_render_voice_tab()
+		_render_world_players_list()
 
 
 func _on_remote_voice_activity(player_id: int, _rms: float, speaking: bool) -> void:
 	var prev := bool(_speaking_peers.get(player_id, false))
 	if prev != speaking:
 		_speaking_peers[player_id] = speaking
-		if visible and _current_tab == "social":
-			_render_players_list()
+		if visible:
+			if _current_tab == "voice":
+				_render_voice_peers_list()
+			elif _current_tab == "world":
+				_render_world_players_list()
 
 
 func _on_peer_mute_changed(_player_id: int, _is_muted: bool) -> void:
 	if is_inside_tree():
-		_render_players_list()
+		_render_voice_peers_list()
+		_render_world_players_list()
