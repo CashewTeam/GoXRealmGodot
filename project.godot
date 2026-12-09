@@ -28,9 +28,6 @@ BridgeClient="*res://src/autoload/BridgeClient.gd"
 
 window/size/viewport_width=1280
 window/size/viewport_height=800
-window/size/resizable=true
-window/dpi/allow_hidpi=true
-window/stretch/mode="disabled"
 window/stretch/aspect="expand"
 
 [editor_plugins]
@@ -40,3 +37,15 @@ enabled=PackedStringArray("res://addons/Godot-MToon-Shader/plugin.cfg", "res://a
 [physics]
 
 3d/physics_engine="Jolt Physics"
+
+[xr]
+
+openxr/enabled=false
+openxr/default_action_map="res://openxr_action_map.tres"
+openxr/reference_space=1
+openxr/startup_alert=false
+openxr/extensions/hand_tracking=true
+openxr/extensions/hand_tracking_unobstructed_data_source=true
+openxr/extensions/hand_tracking_controller_data_source=true
+openxr/extensions/hand_interaction_profile=true
+shaders/enabled=true

@@ -6,6 +6,11 @@ const OverheadHud3D = preload("res://src/world/OverheadHud3D.gd")
 const BotController = preload("res://src/bot/BotController.gd")
 const BotPathfinder = preload("res://src/bot/BotPathfinder.gd")
 const SeatingMath = preload("res://src/world/SeatingMath.gd")
+const OpenXrRigScript = preload("res://src/xr/OpenXrRig.gd")
+const XrLocomotionSolverScript = preload("res://src/xr/XrLocomotionSolver.gd")
+const XrLocomotionFeedback3DScript = preload("res://src/xr/XrLocomotionFeedback3D.gd")
+const XrWatchUiRigScript = preload("res://src/xr/XrWatchUiRig.gd")
+const XrUiPointerScript = preload("res://src/xr/XrUiPointer.gd")
 
 signal transform_sample(pos: Vector3, rot: Quaternion)
 signal vmc_sample(osc_bytes: PackedByteArray)
@@ -32,9 +37,17 @@ const GLOBAL_ZERO_PREV_Y_EPS := -0.05
 
 var input_enabled: bool = false
 var user_input_suppressed: bool = false
+var xr_active: bool = false
 var xr_mode: bool = false
 var xr_has_mesh: bool = false
 var xr_mesh_world: Node = null
+var xr_rig: OpenXrRigScript = null
+var xr_locomotion_solver: XrLocomotionSolverScript = XrLocomotionSolverScript.new()
+var xr_locomotion_mode: int = XrLocomotionSolverScript.Mode.CONTINUOUS
+var xr_locomotion_feedback: XrLocomotionFeedback3DScript = null
+var xr_watch_ui: XrWatchUiRigScript = null
+var xr_ui_pointer: XrUiPointerScript = null
+var _last_xr_frame: Dictionary = {}
 var camera_mode: String = "third" # "third" or "first"
 var posture: String = "stand" # "stand" | "crouch" | "prone"
 
@@ -119,11 +132,62 @@ func _on_avatar_changed() -> void:
 func set_active(enabled: bool) -> void:
 	input_enabled = enabled
 	if camera != null:
-		camera.current = enabled
+		camera.current = enabled and not xr_active
 	if not enabled:
 		release_mouse()
 		bot_controller.stop()
 		_bot_pending_jump = false
+
+
+func bind_xr_nodes(
+	rig: OpenXrRigScript,
+	feedback: XrLocomotionFeedback3DScript,
+	watch_ui: XrWatchUiRigScript,
+	pointer: XrUiPointerScript
+) -> void:
+	xr_rig = rig
+	xr_locomotion_feedback = feedback
+	xr_watch_ui = watch_ui
+	xr_ui_pointer = pointer
+
+
+func set_xr_active(active: bool) -> void:
+	xr_active = active
+	xr_locomotion_solver.reset()
+	_last_xr_frame.clear()
+	if active:
+		release_mouse()
+	if camera != null:
+		camera.current = input_enabled and not active
+	if xr_rig != null:
+		xr_rig.set_xr_active(active)
+	if xr_locomotion_feedback != null:
+		xr_locomotion_feedback.visible = false
+	if avatar_ctrl != null:
+		avatar_ctrl.set_xr_ik_active(active)
+	if not active and avatar_root != null:
+		avatar_root.position = Vector3.ZERO
+	_apply_camera_layers()
+	if active and xr_rig != null:
+		xr_rig.sync_to_seat(global_position, get_body_yaw())
+		if avatar_ctrl != null:
+			avatar_ctrl.snap_xr_body_yaw(get_body_yaw(), xr_rig.get_hmd_world_pos())
+
+
+func set_xr_locomotion_mode(mode: int) -> void:
+	xr_locomotion_mode = XrLocomotionSolverScript.Mode.TELEPORT if mode == XrLocomotionSolverScript.Mode.TELEPORT else XrLocomotionSolverScript.Mode.CONTINUOUS
+	xr_locomotion_solver.reset()
+	if xr_watch_ui != null:
+		xr_watch_ui.set_locomotion_mode(xr_locomotion_mode)
+
+
+func calibrate_xr_height() -> Dictionary:
+	if xr_rig == null or avatar_ctrl == null:
+		return {}
+	var frame := _last_xr_frame if not _last_xr_frame.is_empty() else xr_rig.sample_tracking_frame()
+	var hmd_p: Vector3 = frame.get("hmd_pos", Vector3(0.0, global_position.y + 1.6, 0.0))
+	var fl_y: float = float(frame.get("floor_y", global_position.y))
+	return avatar_ctrl.calibrate_xr_standing(hmd_p.y, fl_y)
 
 
 func set_bot_control_active(active: bool) -> void:
@@ -215,10 +279,11 @@ func set_camera_mode(mode: String) -> void:
 func _apply_camera_layers() -> void:
 	if camera == null:
 		return
-	var hide_body := camera_mode == "first" and (posture != "stand" or _cam_height_factor < 0.96)
-	camera.cull_mask = 3 if camera_mode == "first" else 5
+	var effective_1p := xr_active or (camera_mode == "first")
+	var hide_body := (not xr_active) and (camera_mode == "first") and (posture != "stand" or _cam_height_factor < 0.96)
+	camera.cull_mask = 3 if effective_1p else 5
 	if avatar_ctrl != null:
-		avatar_ctrl.set_camera_visibility(camera_mode == "first", hide_body)
+		avatar_ctrl.set_camera_visibility(effective_1p, hide_body)
 
 
 func capture_mouse() -> void:
@@ -245,9 +310,14 @@ func teleport_to(pos: Vector3, body_yaw: float, seat_camera_yaw: Variant = null)
 	_was_grounded = true
 	_virtual_grounded = false
 	if avatar_root != null:
+		avatar_root.position = Vector3.ZERO
 		avatar_root.quaternion = Quaternion(Vector3.UP, body_yaw)
 	if seat_camera_yaw is float or seat_camera_yaw is int:
 		cam_yaw = float(seat_camera_yaw)
+	if xr_active and xr_rig != null:
+		xr_rig.sync_to_seat(pos, body_yaw)
+		if avatar_ctrl != null:
+			avatar_ctrl.snap_xr_body_yaw(body_yaw, xr_rig.get_hmd_world_pos())
 	if avatar_ctrl != null:
 		avatar_ctrl.reset_spring_bones()
 	coords_updated.emit(global_position)
@@ -308,20 +378,129 @@ func _physics_process(delta: float) -> void:
 	if not input_enabled:
 		return
 	var dt := minf(delta, 0.05)
-	var locomotion := _step_movement(dt)
-	if avatar_ctrl != null:
-		avatar_ctrl.update_local(dt, locomotion)
-	_update_camera(dt)
+	if xr_active and xr_rig != null:
+		_step_xr_frame(dt)
+	else:
+		var locomotion := _step_movement(dt)
+		if avatar_ctrl != null:
+			avatar_ctrl.update_local(dt, locomotion)
+		_update_camera(dt)
 
 	_sync_acc += dt
 	if _sync_acc >= SYNC_INTERVAL:
 		_sync_acc = 0.0
+		var tx_pos := avatar_root.global_position if (xr_active and avatar_root != null and avatar_root.is_inside_tree()) else global_position
 		var body_rot := avatar_root.quaternion if avatar_root != null else Quaternion.IDENTITY
-		transform_sample.emit(global_position, body_rot)
+		transform_sample.emit(tx_pos, body_rot)
 		if avatar_ctrl != null:
 			var osc := avatar_ctrl.sample_vmc_bundle()
 			if not osc.is_empty():
 				vmc_sample.emit(osc)
+
+
+func _raycast_xr_teleport_surface(origin: Vector3, dir: Vector3, max_dist: float) -> Variant:
+	if not is_inside_tree():
+		return null
+	var world_3d := get_world_3d()
+	if world_3d == null:
+		return null
+	var space_state := world_3d.direct_space_state
+	if space_state == null:
+		return null
+	var query := PhysicsRayQueryParameters3D.create(origin, origin + dir * max_dist, 1, [get_rid()])
+	query.collide_with_areas = false
+	query.collide_with_bodies = true
+	var hit := space_state.intersect_ray(query)
+	if hit.is_empty():
+		return null
+	var normal: Vector3 = hit.get("normal", Vector3.UP)
+	if normal.y < 0.45:
+		return null
+	return hit.get("position", null)
+
+
+func _step_xr_frame(dt: float) -> void:
+	if posture != _capsule_posture:
+		_sync_collision_capsule_to_posture()
+
+	var frame := xr_rig.sample_tracking_frame()
+	var room_walk_xz := xr_rig.consume_room_walk_delta_xz()
+
+	var ui_pointing_panel := false
+	if xr_watch_ui != null:
+		xr_watch_ui.update_from_tracking(frame, dt)
+	if xr_ui_pointer != null and xr_watch_ui != null:
+		var ptr_res := xr_ui_pointer.update_from_tracking(frame, xr_watch_ui.get_interactive_panels(), dt)
+		ui_pointing_panel = bool(ptr_res.get("pointing", false)) and ptr_res.get("hit_panel", null) != null
+
+	var ui_blocking := (xr_watch_ui != null and xr_watch_ui.is_ui_blocking_locomotion()) or user_input_suppressed or ui_pointing_panel
+	var loco_res := xr_locomotion_solver.step({
+		"enabled": not ui_blocking and not bot_control_active,
+		"dt": dt,
+		"mode": xr_locomotion_mode,
+		"hmd_pos": frame.get("hmd_pos", global_position + Vector3(0.0, 1.55, 0.0)),
+		"hmd_rot": frame.get("hmd_rot", Quaternion.IDENTITY),
+		"floor_y": global_position.y,
+		"left_controller": frame.get("left_controller", {}),
+		"right_controller": frame.get("right_controller", {}),
+		"left_hand": frame.get("left_hand", {}),
+		"right_hand": frame.get("right_hand", {}),
+	}, Callable(self, "_raycast_xr_teleport_surface"))
+
+	var snap_rad := float(loco_res.get("snap_turn_rad", 0.0))
+	if absf(snap_rad) > 1e-6:
+		xr_rig.apply_snap_turn(snap_rad, global_position)
+
+	if bool(loco_res.get("teleport_executed", false)) and loco_res.get("teleport_target", null) is Vector3:
+		var tp_target: Vector3 = loco_res["teleport_target"]
+		global_position = tp_target
+		velocity = Vector3.ZERO
+		_was_grounded = true
+		_virtual_grounded = true
+		xr_rig.sync_origin_to_player(global_position)
+		xr_rig.reset_room_walk_baseline()
+	else:
+		var move_delta: Vector3 = loco_res.get("move_delta_xz", Vector3.ZERO)
+		var total_xz := move_delta + room_walk_xz
+		velocity.x = total_xz.x / maxf(dt, 1e-4)
+		velocity.z = total_xz.z / maxf(dt, 1e-4)
+
+		var on_ground := is_on_floor() or _virtual_grounded
+		if not on_ground:
+			velocity.y -= GRAVITY * dt
+		elif velocity.y < 0.0:
+			velocity.y = 0.0
+
+		var prev_y := global_position.y
+		move_and_slide()
+		_virtual_grounded = false
+		_apply_floor_safety_clamp(prev_y)
+		_was_grounded = is_on_floor() or _virtual_grounded
+		xr_rig.sync_origin_to_player(global_position)
+
+	frame = xr_rig.sample_tracking_frame()
+	_last_xr_frame = frame
+
+	if xr_locomotion_feedback != null:
+		xr_locomotion_feedback.visible = true
+		xr_locomotion_feedback.sync(
+			loco_res.get("teleport_preview", {}),
+			loco_res.get("left_hand_feedback", {}),
+			loco_res.get("right_hand_feedback", {}),
+			frame.get("hmd_pos", global_position + Vector3(0.0, 1.55, 0.0))
+		)
+
+	var ik_res: Dictionary = {}
+	if avatar_ctrl != null:
+		ik_res = avatar_ctrl.update_local_xr(frame, dt)
+	if avatar_root != null:
+		var root_pos_var: Variant = ik_res.get("root_world_pos", null)
+		if root_pos_var is Vector3 and (root_pos_var as Vector3).is_finite():
+			avatar_root.global_position = root_pos_var as Vector3
+		var body_yaw := float(ik_res.get("body_yaw", get_body_yaw()))
+		avatar_root.quaternion = Quaternion(Vector3.UP, body_yaw)
+
+	coords_updated.emit(global_position)
 
 
 func _step_movement(dt: float) -> Dictionary:
@@ -446,37 +625,7 @@ func _step_movement(dt: float) -> Dictionary:
 	var prev_y := global_position.y
 	move_and_slide()
 	_virtual_grounded = false
-
-	if (not xr_mode) or (not xr_has_mesh):
-		# Safety floor clamp at y=0 in default flat world or before initial XR mesh arrives
-		if global_position.y < 0.0:
-			global_position.y = 0.0
-			if velocity.y < 0.0:
-				velocity.y = 0.0
-			_virtual_grounded = true
-	else:
-		var fallback_y := 0.0
-		var cleared_y0 := false
-		if xr_mesh_world != null and is_instance_valid(xr_mesh_world):
-			fallback_y = float(xr_mesh_world.get_fallback_floor_y())
-			cleared_y0 = bool(xr_mesh_world.is_cleared_by_stairway(global_position.x, 0.0, global_position.z, true))
-
-		# Global one-way y=0 ground layer across XR mesh gaps (cleared only above descending stairways)
-		if prev_y >= GLOBAL_ZERO_PREV_Y_EPS and global_position.y < 0.0 and not cleared_y0:
-			global_position.y = 0.0
-			if velocity.y < 0.0:
-				velocity.y = 0.0
-			_virtual_grounded = true
-
-		# Dynamic -Y floor fallback (minWorldY < 0 ? minWorldY : 0)
-		if global_position.y < fallback_y:
-			global_position.y = fallback_y
-			if velocity.y < 0.0:
-				velocity.y = 0.0
-			_virtual_grounded = true
-		elif global_position.y < fallback_y - 20.0:
-			# Emergency out-of-bounds respawn relative to fallbackFloorY
-			teleport_to(Vector3(0.0, maxf(1.0, fallback_y + 1.0), 0.0), 0.0)
+	_apply_floor_safety_clamp(prev_y)
 
 	var grounded := is_on_floor() or _virtual_grounded
 	var just_landed := (not _was_grounded) and grounded
@@ -493,6 +642,40 @@ func _step_movement(dt: float) -> Dictionary:
 		"posture": posture,
 		"look_pitch": bot_look_pitch if bot_control_active else (cam_pitch if camera_mode == "first" else 0.0),
 	}
+
+
+func _apply_floor_safety_clamp(prev_y: float) -> void:
+	if (not xr_mode) or (not xr_has_mesh):
+		# Safety floor clamp at y=0 in default flat world or before initial XR mesh arrives
+		if global_position.y < 0.0:
+			global_position.y = 0.0
+			if velocity.y < 0.0:
+				velocity.y = 0.0
+			_virtual_grounded = true
+		return
+
+	var fallback_y := 0.0
+	var cleared_y0 := false
+	if xr_mesh_world != null and is_instance_valid(xr_mesh_world):
+		fallback_y = float(xr_mesh_world.get_fallback_floor_y())
+		cleared_y0 = bool(xr_mesh_world.is_cleared_by_stairway(global_position.x, 0.0, global_position.z, true))
+
+	# Global one-way y=0 ground layer across XR mesh gaps (cleared only above descending stairways)
+	if prev_y >= GLOBAL_ZERO_PREV_Y_EPS and global_position.y < 0.0 and not cleared_y0:
+		global_position.y = 0.0
+		if velocity.y < 0.0:
+			velocity.y = 0.0
+		_virtual_grounded = true
+
+	# Dynamic -Y floor fallback (minWorldY < 0 ? minWorldY : 0)
+	if global_position.y < fallback_y:
+		global_position.y = fallback_y
+		if velocity.y < 0.0:
+			velocity.y = 0.0
+		_virtual_grounded = true
+	elif global_position.y < fallback_y - 20.0:
+		# Emergency out-of-bounds respawn relative to fallbackFloorY
+		teleport_to(Vector3(0.0, maxf(1.0, fallback_y + 1.0), 0.0), 0.0)
 
 
 func _update_camera(dt: float) -> void:

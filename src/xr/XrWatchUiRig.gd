@@ -1,0 +1,541 @@
+class_name XrWatchUiRig
+extends Node3D
+
+## Manages the 3 spatial UI panels in OpenXR mode:
+## 1) Left-wrist collapsed Watch Pill (220x72 px, 0.11m x 0.036m)
+## 2) Left-wrist expanded Watch Deck (520x700 px, 0.36m x 0.48m) hosting InWorldQuickPanel + XR footer
+## 3) Floating Main Menu Panel (1280x800 px, 1.45m x 0.91m) ~1.35m in front of HMD
+
+const UiTheme = preload("res://src/ui/UiTheme.gd")
+const XrWatchPoseSolverScript = preload("res://src/xr/XrWatchPoseSolver.gd")
+const XrSpatialUiPanelScript = preload("res://src/xr/XrSpatialUiPanel.gd")
+
+signal watch_expanded_changed(expanded: bool)
+signal open_main_menu_requested(tab_id: String)
+signal locomotion_mode_changed(mode: int)
+signal calibrate_height_requested()
+signal exit_xr_requested()
+
+const HAND_JOINT_WRIST: int = 1
+const MAIN_MENU_DISTANCE_M: float = 1.35
+const MAIN_MENU_HEIGHT_OFFSET_M: float = -0.05
+
+enum AnchorSource {
+	NONE,
+	HAND_WRIST,
+	LEFT_CONTROLLER,
+	HEAD_FALLBACK,
+}
+
+var force_head_fallback: bool = false
+var auto_head_fallback_when_expanded: bool = true
+
+var _solver_config := XrWatchPoseSolverScript.new()
+
+var _wrist_anchor: Node3D = null
+var _wrist_container: Node3D = null
+var _pill_panel: XrSpatialUiPanelScript = null
+var _deck_panel: XrSpatialUiPanelScript = null
+var _main_menu_panel: XrSpatialUiPanelScript = null
+
+var _pill_btn: Button = null
+var _deck_root: Control = null
+var _quick_panel_slot: Control = null
+var _quick_placeholder: PanelContainer = null
+var _mounted_quick_panel: Control = null
+
+var _locomotion_btn: Button = null
+var _calibrate_btn: Button = null
+var _full_menu_btn: Button = null
+var _exit_xr_btn: Button = null
+var _close_btn: Button = null
+
+var _in_room: bool = false
+var _menu_expanded: bool = false
+var _main_menu_visible: bool = false
+var _main_menu_needs_placement: bool = false
+var _locomotion_mode: int = 0 # 0 = Continuous, 1 = Teleport
+
+var _wrist_visible: bool = false
+var _has_initialized_root: bool = false
+var _current_root_pos: Vector3 = Vector3.ZERO
+var _last_anchor_source: int = AnchorSource.NONE
+var _prev_left_menu_pressed: bool = false
+var _prev_left_by_pressed: bool = false
+var _last_hmd_pos: Vector3 = Vector3(0.0, 1.6, 0.0)
+var _last_hmd_rot: Quaternion = Quaternion.IDENTITY
+
+
+func _init() -> void:
+	_ensure_rig_nodes()
+
+
+func _ready() -> void:
+	_ensure_rig_nodes()
+	_sync_panel_visibility()
+
+
+func _ensure_rig_nodes() -> void:
+	if _wrist_anchor != null:
+		return
+
+	_wrist_anchor = Node3D.new()
+	_wrist_anchor.name = "WristAnchor"
+	add_child(_wrist_anchor)
+
+	_wrist_container = Node3D.new()
+	_wrist_container.name = "WristContainer"
+	_wrist_container.position = _solver_config.container_offset
+	_wrist_container.quaternion = XrWatchPoseSolverScript.compute_container_local_rotation(
+		_solver_config.container_tilt_x_deg,
+		_solver_config.container_yaw_y_deg
+	)
+	_wrist_anchor.add_child(_wrist_container)
+
+	_pill_panel = XrSpatialUiPanelScript.new()
+	_pill_panel.name = "WatchPillPanel"
+	_pill_panel.configure(Vector2i(220, 72), Vector2(0.11, 0.036))
+	_pill_panel.visible = false
+	_wrist_container.add_child(_pill_panel)
+	_build_pill_ui()
+
+	_deck_panel = XrSpatialUiPanelScript.new()
+	_deck_panel.name = "WatchDeckPanel"
+	_deck_panel.configure(Vector2i(520, 700), Vector2(0.36, 0.48))
+	_deck_panel.position = Vector3(0.0, 0.21, 0.01)
+	_deck_panel.visible = false
+	_wrist_container.add_child(_deck_panel)
+	_build_deck_ui()
+
+	_main_menu_panel = XrSpatialUiPanelScript.new()
+	_main_menu_panel.name = "MainMenuFloatingPanel"
+	_main_menu_panel.configure(Vector2i(1280, 800), Vector2(1.45, 0.91))
+	_main_menu_panel.position = Vector3(0.0, 1.50, -MAIN_MENU_DISTANCE_M)
+	_main_menu_panel.quaternion = XrWatchPoseSolverScript.look_at_pos_z(
+		_main_menu_panel.position,
+		_last_hmd_pos
+	)
+	_main_menu_panel.visible = false
+	add_child(_main_menu_panel)
+
+
+func _build_pill_ui() -> void:
+	var root_ctrl := Control.new()
+	root_ctrl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root_ctrl.theme = UiTheme.build_dark_theme()
+
+	_pill_btn = Button.new()
+	_pill_btn.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_pill_btn.text = "● 菜单 · Watch"
+	_pill_btn.add_theme_font_size_override("font_size", 18)
+	var norm := UiTheme.make_flat_box(
+		UiTheme.COL_WATCH_PANEL,
+		Color(UiTheme.COL_WATCH_CYAN.r, UiTheme.COL_WATCH_CYAN.g, UiTheme.COL_WATCH_CYAN.b, 0.55),
+		24, 14, 8, 2
+	)
+	var hov := UiTheme.make_flat_box(
+		UiTheme.COL_WATCH_BAR,
+		Color(UiTheme.COL_WATCH_CYAN.r, UiTheme.COL_WATCH_CYAN.g, UiTheme.COL_WATCH_CYAN.b, 0.90),
+		24, 14, 8, 2
+	)
+	_pill_btn.add_theme_stylebox_override("normal", norm)
+	_pill_btn.add_theme_stylebox_override("hover", hov)
+	_pill_btn.add_theme_stylebox_override("pressed", hov)
+	_pill_btn.add_theme_stylebox_override("hover_pressed", hov)
+	_pill_btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	_pill_btn.add_theme_color_override("font_color", UiTheme.COL_TEXT)
+	_pill_btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	_pill_btn.pressed.connect(func() -> void: set_menu_expanded(true))
+	root_ctrl.add_child(_pill_btn)
+
+	_pill_panel.mount_control(root_ctrl)
+	_update_pill_label()
+
+
+func _build_deck_ui() -> void:
+	_deck_root = Control.new()
+	_deck_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_deck_root.theme = UiTheme.build_dark_theme()
+
+	var outer := PanelContainer.new()
+	outer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	UiTheme.style_panel(outer, UiTheme.COL_WATCH_PANEL, Color(1.0, 1.0, 1.0, 0.16), 18, 10, 10)
+	_deck_root.add_child(outer)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 8)
+	outer.add_child(vbox)
+
+	_quick_panel_slot = Control.new()
+	_quick_panel_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_quick_panel_slot.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_quick_panel_slot.clip_contents = true
+	vbox.add_child(_quick_panel_slot)
+
+	_quick_placeholder = PanelContainer.new()
+	_quick_placeholder.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	UiTheme.style_watch_section(_quick_placeholder)
+	var ph_box := VBoxContainer.new()
+	ph_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	ph_box.add_theme_constant_override("separation", 8)
+	_quick_placeholder.add_child(ph_box)
+	var ph_title := Label.new()
+	ph_title.text = "XR 腕上控制台"
+	ph_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ph_title.add_theme_font_size_override("font_size", 18)
+	ph_title.add_theme_color_override("font_color", UiTheme.COL_WATCH_CYAN)
+	ph_box.add_child(ph_title)
+	var ph_hint := Label.new()
+	ph_hint.text = "加入房间后将在此显示快捷面板。\n点击下方「主菜单」浏览世界与设置。"
+	ph_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ph_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ph_hint.add_theme_font_size_override("font_size", 13)
+	ph_hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	ph_box.add_child(ph_hint)
+	_quick_panel_slot.add_child(_quick_placeholder)
+
+	# Compact XR Footer Bar
+	var footer := PanelContainer.new()
+	UiTheme.style_panel(footer, UiTheme.COL_WATCH_BAR, Color(1.0, 1.0, 1.0, 0.14), 12, 8, 8)
+	vbox.add_child(footer)
+
+	var fh := HBoxContainer.new()
+	fh.add_theme_constant_override("separation", 6)
+	footer.add_child(fh)
+
+	_locomotion_btn = Button.new()
+	_locomotion_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_locomotion_btn.add_theme_font_size_override("font_size", 12)
+	_locomotion_btn.pressed.connect(_on_locomotion_btn_pressed)
+	fh.add_child(_locomotion_btn)
+
+	_calibrate_btn = Button.new()
+	_calibrate_btn.text = "校准身高"
+	_calibrate_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_calibrate_btn.add_theme_font_size_override("font_size", 12)
+	UiTheme.style_watch_chip(_calibrate_btn, Color.WHITE, false)
+	_calibrate_btn.pressed.connect(func() -> void: calibrate_height_requested.emit())
+	fh.add_child(_calibrate_btn)
+
+	_full_menu_btn = Button.new()
+	_full_menu_btn.text = "主菜单"
+	_full_menu_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_full_menu_btn.add_theme_font_size_override("font_size", 12)
+	UiTheme.style_watch_chip(_full_menu_btn, UiTheme.COL_WATCH_CYAN, false)
+	_full_menu_btn.pressed.connect(_on_full_menu_btn_pressed)
+	fh.add_child(_full_menu_btn)
+
+	_exit_xr_btn = Button.new()
+	_exit_xr_btn.text = "退出XR"
+	_exit_xr_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_exit_xr_btn.add_theme_font_size_override("font_size", 12)
+	UiTheme.style_watch_chip(_exit_xr_btn, UiTheme.COL_WATCH_RED, false)
+	_exit_xr_btn.pressed.connect(func() -> void: exit_xr_requested.emit())
+	fh.add_child(_exit_xr_btn)
+
+	_close_btn = Button.new()
+	_close_btn.text = "收起"
+	_close_btn.add_theme_font_size_override("font_size", 12)
+	UiTheme.style_watch_chip(_close_btn, UiTheme.COL_WATCH_AMBER, false)
+	_close_btn.pressed.connect(func() -> void: set_menu_expanded(false))
+	fh.add_child(_close_btn)
+
+	_update_locomotion_button()
+	_deck_panel.mount_control(_deck_root)
+
+
+func _on_locomotion_btn_pressed() -> void:
+	var next_mode := 1 if _locomotion_mode == 0 else 0
+	set_locomotion_mode(next_mode)
+	locomotion_mode_changed.emit(next_mode)
+
+
+func _on_full_menu_btn_pressed() -> void:
+	set_main_menu_visible(true)
+	open_main_menu_requested.emit("")
+
+
+func _update_pill_label() -> void:
+	if _pill_btn == null:
+		return
+	_pill_btn.text = "● 房内菜单" if _in_room else "● 大厅菜单"
+
+
+func _update_locomotion_button() -> void:
+	if _locomotion_btn == null:
+		return
+	var is_teleport := (_locomotion_mode == 1)
+	_locomotion_btn.text = "瞬移" if is_teleport else "连续"
+	UiTheme.style_watch_chip(
+		_locomotion_btn,
+		UiTheme.COL_WATCH_GREEN if not is_teleport else UiTheme.COL_WATCH_AMBER,
+		true
+	)
+
+
+func mount_quick_panel(panel: Control) -> void:
+	_ensure_rig_nodes()
+	if panel == null:
+		return
+	if _mounted_quick_panel != null and _mounted_quick_panel != panel:
+		unmount_quick_panel()
+	var old_parent := panel.get_parent()
+	if old_parent != null and old_parent != _quick_panel_slot:
+		old_parent.remove_child(panel)
+	if panel.get_parent() != _quick_panel_slot:
+		_quick_panel_slot.add_child(panel)
+	_mounted_quick_panel = panel
+	panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	panel.visible = true
+	if _quick_placeholder != null:
+		_quick_placeholder.visible = false
+
+
+func unmount_quick_panel() -> Control:
+	var prev := _mounted_quick_panel
+	_mounted_quick_panel = null
+	if prev != null and is_instance_valid(prev) and prev.get_parent() == _quick_panel_slot:
+		_quick_panel_slot.remove_child(prev)
+	if _quick_placeholder != null:
+		_quick_placeholder.visible = true
+	return prev
+
+
+func mount_main_menu(menu: Control) -> void:
+	_ensure_rig_nodes()
+	_main_menu_panel.mount_control(menu)
+
+
+func unmount_main_menu() -> Control:
+	_ensure_rig_nodes()
+	return _main_menu_panel.unmount_control()
+
+
+func set_in_room(in_room: bool) -> void:
+	_in_room = in_room
+	_update_pill_label()
+
+
+func set_main_menu_visible(vis: bool) -> void:
+	_ensure_rig_nodes()
+	var changed := (_main_menu_visible != vis)
+	_main_menu_visible = vis
+	if vis and changed:
+		_main_menu_needs_placement = true
+		recenter_main_menu(_last_hmd_pos, _last_hmd_rot)
+	_sync_panel_visibility()
+
+
+func is_main_menu_visible() -> bool:
+	return _main_menu_visible
+
+
+func set_menu_expanded(expanded: bool) -> void:
+	_ensure_rig_nodes()
+	if _menu_expanded == expanded:
+		_sync_panel_visibility()
+		return
+	_menu_expanded = expanded
+	if expanded:
+		_wrist_visible = true
+	_sync_panel_visibility()
+	watch_expanded_changed.emit(_menu_expanded)
+
+
+func is_menu_expanded() -> bool:
+	return _menu_expanded
+
+
+func set_locomotion_mode(mode: int) -> void:
+	_locomotion_mode = mode
+	_update_locomotion_button()
+
+
+func get_locomotion_mode() -> int:
+	return _locomotion_mode
+
+
+func is_ui_blocking_locomotion() -> bool:
+	return _menu_expanded or _main_menu_visible
+
+
+func get_pill_panel() -> XrSpatialUiPanelScript:
+	_ensure_rig_nodes()
+	return _pill_panel
+
+
+func get_deck_panel() -> XrSpatialUiPanelScript:
+	_ensure_rig_nodes()
+	return _deck_panel
+
+
+func get_main_menu_panel() -> XrSpatialUiPanelScript:
+	_ensure_rig_nodes()
+	return _main_menu_panel
+
+
+func get_interactive_panels() -> Array[XrSpatialUiPanelScript]:
+	_ensure_rig_nodes()
+	var out: Array[XrSpatialUiPanelScript] = []
+	for p: XrSpatialUiPanelScript in [_pill_panel, _deck_panel, _main_menu_panel]:
+		if p != null and p.visible:
+			out.append(p)
+	return out
+
+
+func recenter_main_menu(hmd_pos: Vector3, hmd_rot: Quaternion) -> void:
+	_ensure_rig_nodes()
+	var fwd := hmd_rot.normalized() * Vector3(0.0, 0.0, -1.0)
+	var flat_fwd := Vector3(fwd.x, 0.0, fwd.z)
+	if flat_fwd.length_squared() < 1e-6:
+		flat_fwd = Vector3(0.0, 0.0, -1.0)
+	else:
+		flat_fwd = flat_fwd.normalized()
+	var menu_pos := Vector3(hmd_pos.x, hmd_pos.y + MAIN_MENU_HEIGHT_OFFSET_M, hmd_pos.z) + flat_fwd * MAIN_MENU_DISTANCE_M
+	var menu_rot := XrWatchPoseSolverScript.look_at_pos_z(menu_pos, hmd_pos)
+	if _main_menu_panel.is_inside_tree():
+		_main_menu_panel.global_position = menu_pos
+		_main_menu_panel.global_basis = Basis(menu_rot)
+	else:
+		_main_menu_panel.position = menu_pos
+		_main_menu_panel.quaternion = menu_rot
+
+
+func update_from_tracking(frame: Dictionary, dt: float) -> void:
+	_ensure_rig_nodes()
+
+	var left_ctrl: Dictionary = frame.get("left_controller", {})
+	var left_ctrl_tracked := bool(left_ctrl.get("tracked", false))
+	if left_ctrl_tracked:
+		var menu_pressed := bool(left_ctrl.get("menu_pressed", false))
+		var by_pressed := bool(left_ctrl.get("by_pressed", false))
+		var edge := (menu_pressed and not _prev_left_menu_pressed) or (by_pressed and not _prev_left_by_pressed)
+		_prev_left_menu_pressed = menu_pressed
+		_prev_left_by_pressed = by_pressed
+		if edge:
+			set_menu_expanded(not _menu_expanded)
+	else:
+		_prev_left_menu_pressed = false
+		_prev_left_by_pressed = false
+
+	var hmd_tracked := bool(frame.get("hmd_tracked", false))
+	var hmd_pos: Vector3 = frame.get("hmd_pos", _last_hmd_pos)
+	var hmd_rot: Quaternion = frame.get("hmd_rot", _last_hmd_rot)
+	if hmd_tracked:
+		_last_hmd_pos = hmd_pos
+		_last_hmd_rot = hmd_rot
+
+	if _main_menu_visible and _main_menu_needs_placement and hmd_tracked:
+		recenter_main_menu(hmd_pos, hmd_rot)
+		_main_menu_needs_placement = false
+
+	var left_hand: Dictionary = frame.get("left_hand", {})
+	var wrist_pose := _extract_valid_wrist_pose(left_hand)
+
+	var next_pos := _current_root_pos
+	var next_rot := Quaternion.IDENTITY
+	var next_vis := false
+	var next_source := AnchorSource.NONE
+
+	if not force_head_fallback and not wrist_pose.is_empty():
+		var wrist_pos: Vector3 = wrist_pose["position"]
+		var wrist_rot: Quaternion = wrist_pose["rotation"]
+		if not _has_initialized_root or _last_anchor_source != AnchorSource.HAND_WRIST:
+			_current_root_pos = wrist_pos
+			_has_initialized_root = true
+		var res := XrWatchPoseSolverScript.step(
+			_current_root_pos,
+			wrist_pos,
+			wrist_rot,
+			hmd_pos,
+			hmd_rot,
+			dt,
+			_menu_expanded,
+			_solver_config
+		)
+		next_pos = res["root_position"]
+		next_rot = res["root_rotation"]
+		next_vis = bool(res["visible"])
+		next_source = AnchorSource.HAND_WRIST
+	elif not force_head_fallback and left_ctrl_tracked:
+		var grip_pos: Vector3 = left_ctrl.get("grip_pos", Vector3.ZERO)
+		var grip_rot: Quaternion = left_ctrl.get("grip_rot", Quaternion.IDENTITY)
+		var converted := XrWatchPoseSolverScript.left_controller_grip_to_wrist_pose(grip_pos, grip_rot)
+		var wrist_pos: Vector3 = converted["position"]
+		var wrist_rot: Quaternion = converted["rotation"]
+		if not _has_initialized_root or _last_anchor_source != AnchorSource.LEFT_CONTROLLER:
+			_current_root_pos = wrist_pos
+			_has_initialized_root = true
+		var res := XrWatchPoseSolverScript.step(
+			_current_root_pos,
+			wrist_pos,
+			wrist_rot,
+			hmd_pos,
+			hmd_rot,
+			dt,
+			_menu_expanded,
+			_solver_config
+		)
+		next_pos = res["root_position"]
+		next_rot = res["root_rotation"]
+		next_vis = bool(res["visible"])
+		next_source = AnchorSource.LEFT_CONTROLLER
+	elif force_head_fallback or (auto_head_fallback_when_expanded and _menu_expanded):
+		var fb := XrWatchPoseSolverScript.compute_head_fallback_transform(
+			hmd_pos,
+			hmd_rot,
+			_solver_config.head_fallback_offset
+		)
+		next_pos = fb["position"]
+		next_rot = fb["rotation"]
+		_has_initialized_root = true
+		next_vis = true
+		next_source = AnchorSource.HEAD_FALLBACK
+	else:
+		_last_anchor_source = AnchorSource.NONE
+		_wrist_visible = false
+		_sync_panel_visibility()
+		return
+
+	_current_root_pos = next_pos
+	_last_anchor_source = next_source
+	_wrist_visible = next_vis
+
+	if _wrist_anchor.is_inside_tree():
+		_wrist_anchor.global_position = next_pos
+		_wrist_anchor.global_basis = Basis(next_rot)
+	else:
+		_wrist_anchor.position = next_pos
+		_wrist_anchor.quaternion = next_rot
+
+	_sync_panel_visibility()
+
+
+func _sync_panel_visibility() -> void:
+	if _pill_panel != null:
+		_pill_panel.visible = _wrist_visible and (not _menu_expanded)
+	if _deck_panel != null:
+		_deck_panel.visible = _wrist_visible and _menu_expanded
+	if _main_menu_panel != null:
+		_main_menu_panel.visible = _main_menu_visible
+
+
+func _extract_valid_wrist_pose(left_hand: Dictionary) -> Dictionary:
+	if not bool(left_hand.get("tracked", false)):
+		return {}
+	var joints: Dictionary = left_hand.get("joints_world", {})
+	if not joints.has(HAND_JOINT_WRIST):
+		return {}
+	var wrist_val: Variant = joints[HAND_JOINT_WRIST]
+	if not (wrist_val is Transform3D):
+		return {}
+	var tf := wrist_val as Transform3D
+	if not tf.origin.is_finite():
+		return {}
+	var rot := tf.basis.get_rotation_quaternion()
+	if not rot.is_finite() or rot.length_squared() < 1e-8:
+		return {}
+	return {
+		"position": tf.origin,
+		"rotation": rot.normalized(),
+	}

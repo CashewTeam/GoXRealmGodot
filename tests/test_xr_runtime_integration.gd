@@ -1,0 +1,201 @@
+extends SceneTree
+
+const OpenXrManagerScript = preload("res://src/xr/OpenXrManager.gd")
+const OpenXrRigScript = preload("res://src/xr/OpenXrRig.gd")
+const WorldControllerScript = preload("res://src/world/WorldController.gd")
+const MainMenuScript = preload("res://src/ui/menu/MainMenu.gd")
+const InWorldQuickPanelScript = preload("res://src/ui/hud/InWorldQuickPanel.gd")
+
+var _failed: bool = false
+var _ran: bool = false
+
+
+func _assert(cond: bool, msg: String) -> void:
+	if not cond:
+		_failed = true
+		push_error("ASSERT FAILED: " + msg)
+
+
+func _process(_delta: float) -> bool:
+	if _ran:
+		return true
+	_ran = true
+	_test_action_map()
+	_test_relaunch_args()
+	_test_rig_math()
+	_test_scene_integration()
+	_test_xr_input_suppression_regression()
+	if _failed:
+		quit(1)
+	else:
+		print("ALL XrRuntimeIntegration TESTS PASSED (5/5 suites)")
+		quit(0)
+	return true
+
+
+func _test_action_map() -> void:
+	var am := load("res://openxr_action_map.tres") as OpenXRActionMap
+	_assert(am != null, "openxr_action_map.tres should load as OpenXRActionMap")
+	_assert(am.get_action_set_count() >= 1, "action_set count >= 1")
+	var aset := am.find_action_set("default")
+	_assert(aset != null, "default action set present")
+	_assert(aset.get_action_count() == 9, "default action set has 9 actions")
+
+	var expected_profiles := [
+		"/interaction_profiles/valve/index_controller",
+		"/interaction_profiles/htc/vive_controller",
+		"/interaction_profiles/oculus/touch_controller",
+		"/interaction_profiles/bytedance/pico4_controller",
+		"/interaction_profiles/khr/simple_controller",
+		"/interaction_profiles/ext/hand_interaction_ext",
+	]
+	for p in expected_profiles:
+		var ip := am.find_interaction_profile(p)
+		_assert(ip != null, "missing profile: " + p)
+		_assert(ip.get_binding_count() >= 10, "profile has bindings: " + p)
+
+
+func _test_relaunch_args() -> void:
+	var dev_args := OpenXrManagerScript.build_relaunch_args(
+		true,
+		[],
+		PackedStringArray(["--config", "cfg.json", "--server=127.0.0.1:25545"]),
+		PackedStringArray(["--password", "secret", "--room", "3", "--bot"]),
+		false,
+		"E:/github/VRMLanGodot"
+	)
+	_assert("--path" in dev_args, "non-standalone includes --path")
+	_assert("E:/github/VRMLanGodot" in dev_args, "non-standalone includes project root")
+	_assert("--xr-mode" in dev_args and "on" in dev_args, "enable_xr=true includes --xr-mode on")
+	_assert("--xr" in dev_args and "--xr-relaunched" in dev_args, "includes --xr and --xr-relaunched")
+	_assert("--config" in dev_args and "cfg.json" in dev_args, "forwards --config")
+	_assert("--server=127.0.0.1:25545" in dev_args, "forwards --server=")
+	_assert("--password" in dev_args and "secret" in dev_args, "forwards --password")
+	_assert("--room" in dev_args and "3" in dev_args, "forwards --room")
+	_assert("--bot" in dev_args, "forwards --bot")
+
+	var prod_args := OpenXrManagerScript.build_relaunch_args(
+		false,
+		[],
+		PackedStringArray(["--xr", "--xr-mode", "on", "--server", "10.0.0.2"]),
+		PackedStringArray([]),
+		true,
+		"E:/github/VRMLanGodot"
+	)
+	_assert(not ("--path" in prod_args), "standalone omits --path")
+	_assert("--xr-mode" in prod_args and "off" in prod_args, "enable_xr=false includes --xr-mode off")
+	_assert(not ("--xr" in prod_args), "enable_xr=false omits --xr")
+	_assert("--server" in prod_args and "10.0.0.2" in prod_args, "standalone forwards --server")
+
+	_assert(OpenXrManagerScript.is_xr_mode_on_in_cmdline(PackedStringArray(["--xr-mode", "on"])), "detects --xr-mode on")
+	_assert(OpenXrManagerScript.is_xr_mode_on_in_cmdline(PackedStringArray(["--xr-mode=on"])), "detects --xr-mode=on")
+	_assert(not OpenXrManagerScript.is_xr_mode_on_in_cmdline(PackedStringArray(["--xr-mode", "off"])), "rejects --xr-mode off")
+	_assert(OpenXrManagerScript.has_cli_xr_flag(PackedStringArray(["--openxr"])), "detects --openxr")
+
+
+func _test_rig_math() -> void:
+	var rig := OpenXrRigScript.new()
+	rig.ensure_setup()
+	_assert(rig.camera != null and rig.camera.cull_mask == 3, "XRCamera3D cull_mask=3")
+	_assert(is_equal_approx(rig.camera.near, 0.03), "XRCamera3D near=0.03")
+	_assert(rig.left_controller != null and rig.left_controller.pose == &"aim_pose", "left aim_pose")
+	_assert(rig.left_grip_controller != null and rig.left_grip_controller.pose == &"grip_pose", "left grip_pose")
+	_assert(rig.right_controller != null and rig.right_controller.pose == &"aim_pose", "right aim_pose")
+	_assert(rig.right_grip_controller != null and rig.right_grip_controller.pose == &"grip_pose", "right grip_pose")
+
+	rig.camera.position = Vector3(0.4, 1.6, -0.2)
+	rig.sync_to_seat(Vector3(1.0, 0.0, 2.0), PI)
+	var hmd_world := rig.get_hmd_world_pos()
+	_assert(absf(hmd_world.x - 1.0) < 1e-4 and absf(hmd_world.z - 2.0) < 1e-4, "sync_to_seat centers HMD XZ on seat pos")
+
+	rig.apply_snap_turn(PI / 4.0, Vector3(1.0, 0.0, 2.0))
+	var hmd_after_turn := rig.get_hmd_world_pos()
+	_assert(absf(hmd_after_turn.x - 1.0) < 1e-4 and absf(hmd_after_turn.z - 2.0) < 1e-4, "snap turn pivots around player XZ")
+
+	var frame := rig.sample_tracking_frame()
+	for k in ["hmd_tracked", "hmd_pos", "hmd_rot", "hmd_local_pos", "hmd_local_rot", "floor_y", "left_controller", "right_controller", "left_hand", "right_hand"]:
+		_assert(frame.has(k), "frame missing key: " + k)
+	rig.free()
+
+
+func _test_scene_integration() -> void:
+	var wc := WorldControllerScript.new()
+	root.add_child(wc)
+	_assert(wc.xr_manager != null, "WorldController mounts OpenXrManager")
+	_assert(wc.xr_rig != null, "WorldController mounts OpenXrRig")
+	_assert(wc.xr_locomotion_feedback != null, "WorldController mounts XrLocomotionFeedback3D")
+	_assert(wc.xr_watch_ui != null, "WorldController mounts XrWatchUiRig")
+	_assert(wc.xr_ui_pointer != null, "WorldController mounts XrUiPointer")
+	_assert(not wc.xr_client_active, "default desktop boot keeps xr_client_active=false")
+	_assert(wc.idle_camera != null and wc.idle_camera.current, "default desktop boot keeps idle_camera.current=true")
+
+	var qp := InWorldQuickPanelScript.new()
+	wc.xr_watch_ui.mount_quick_panel(qp)
+	qp._apply_responsive_layout()
+	_assert(qp._deck_root.anchor_left == 0.0 and qp._deck_root.anchor_right == 1.0, "InWorldQuickPanel expands full-rect inside SubViewport")
+	wc.xr_watch_ui.unmount_quick_panel()
+	qp.free()
+
+	var mm := MainMenuScript.new()
+	mm.bind_world(wc)
+	root.add_child(mm)
+	var st := mm.get_settings_tab()
+	_assert(st != null, "MainMenu exposes SettingsTab")
+	st.select_section("openxr")
+	st.refresh_xr_status()
+	_assert(st._xr_toggle_btn != null and st._xr_locomotion_opt != null and st._xr_calibrate_btn != null, "SettingsTab has OpenXR UI controls")
+
+	root.remove_child(mm)
+	mm.free()
+	root.remove_child(wc)
+	wc.free()
+
+
+func _test_xr_input_suppression_regression() -> void:
+	var main_scene := load("res://src/ui/Main.tscn") as PackedScene
+	_assert(main_scene != null, "Main.tscn loads")
+	var main_node := main_scene.instantiate()
+	main_node.disable_auto_boot = true
+	root.add_child(main_node)
+
+	var state := root.get_node_or_null("AppState")
+	_assert(state != null, "AppState autoload present")
+	var prev_connected: bool = bool(state.session_connected)
+	state.session_connected = true
+
+	var wc: Node = main_node.world_ctrl
+	wc.xr_client_active = true
+	wc.xr_watch_ui.mount_quick_panel(main_node._quick_panel)
+	wc.xr_watch_ui.mount_main_menu(main_node._main_menu)
+	main_node._main_menu.visible = false
+	wc.xr_watch_ui.set_in_room(true)
+	wc.xr_watch_ui.set_menu_expanded(false)
+	wc.xr_watch_ui.set_main_menu_visible(false)
+
+	_assert(main_node._quick_panel.visible, "_quick_panel stays visible inside WatchDeck SubViewport")
+	_assert(not wc.xr_watch_ui.is_ui_blocking_locomotion(), "collapsed Watch Deck does not block locomotion")
+
+	main_node._sync_input_suppression()
+	_assert(not wc.local_player.user_input_suppressed, "XR in-room with collapsed Watch Deck must NOT suppress local_player input")
+
+	var ev_e := InputEventKey.new()
+	ev_e.keycode = KEY_E
+	ev_e.pressed = true
+	main_node._input(ev_e)
+	_assert(main_node._quick_panel.visible, "KEY_E in XR must not hide _quick_panel inside SubViewport")
+
+	var ev_esc := InputEventKey.new()
+	ev_esc.keycode = KEY_ESCAPE
+	ev_esc.pressed = true
+	main_node._input(ev_esc)
+	_assert(main_node._quick_panel.visible, "KEY_ESCAPE in XR must not hide _quick_panel inside SubViewport")
+
+	var unmounted_qp: Variant = wc.xr_watch_ui.unmount_quick_panel()
+	var unmounted_mm: Variant = wc.xr_watch_ui.unmount_main_menu()
+	state.session_connected = prev_connected
+	root.remove_child(main_node)
+	main_node.free()
+	if unmounted_qp != null and is_instance_valid(unmounted_qp):
+		unmounted_qp.free()
+	if unmounted_mm != null and is_instance_valid(unmounted_mm):
+		unmounted_mm.free()

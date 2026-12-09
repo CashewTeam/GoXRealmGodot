@@ -10,6 +10,10 @@ const SettingsTabScript = preload("res://src/ui/menu/SettingsTab.gd")
 signal local_vrm_selected(bytes: PackedByteArray, file_name: String)
 signal video_settings_changed(settings: Dictionary)
 signal menu_visibility_changed(is_open: bool)
+signal xr_toggle_requested()
+signal xr_locomotion_mode_selected(mode: int)
+signal xr_calibrate_height_requested()
+signal xr_passthrough_toggled(enabled: bool)
 
 var _worlds_tab: WorldsTabScript = null
 var _avatars_tab: AvatarsTabScript = null
@@ -138,6 +142,15 @@ func set_video_settings(settings: Dictionary) -> void:
 		_settings_tab.set_video_settings(settings)
 
 
+func refresh_xr_status() -> void:
+	if _settings_tab != null:
+		_settings_tab.refresh_xr_status()
+
+
+func get_settings_tab() -> SettingsTabScript:
+	return _settings_tab
+
+
 func _build_ui() -> void:
 	var bg := ColorRect.new()
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -263,6 +276,18 @@ func _build_ui() -> void:
 	_settings_tab.visible = false
 	_settings_tab.video_settings_changed.connect(func(s: Dictionary) -> void:
 		video_settings_changed.emit(s)
+	)
+	_settings_tab.xr_toggle_requested.connect(func() -> void:
+		xr_toggle_requested.emit()
+	)
+	_settings_tab.xr_locomotion_mode_selected.connect(func(mode: int) -> void:
+		xr_locomotion_mode_selected.emit(mode)
+	)
+	_settings_tab.xr_calibrate_height_requested.connect(func() -> void:
+		xr_calibrate_height_requested.emit()
+	)
+	_settings_tab.xr_passthrough_toggled.connect(func(enabled: bool) -> void:
+		xr_passthrough_toggled.emit(enabled)
 	)
 	_settings_tab.status_feedback.connect(_set_feedback)
 	body_stack.add_child(_settings_tab)

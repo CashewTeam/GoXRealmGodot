@@ -10,6 +10,11 @@ const VoiceEngine = preload("res://src/audio/VoiceEngine.gd")
 const AppStateScript = preload("res://src/autoload/AppState.gd")
 const BotPathfinder = preload("res://src/bot/BotPathfinder.gd")
 const VisionCapture = preload("res://src/bot/VisionCapture.gd")
+const OpenXrManagerScript = preload("res://src/xr/OpenXrManager.gd")
+const OpenXrRigScript = preload("res://src/xr/OpenXrRig.gd")
+const XrLocomotionFeedback3DScript = preload("res://src/xr/XrLocomotionFeedback3D.gd")
+const XrWatchUiRigScript = preload("res://src/xr/XrWatchUiRig.gd")
+const XrUiPointerScript = preload("res://src/xr/XrUiPointer.gd")
 
 signal local_coords_updated(pos: Vector3)
 
@@ -37,6 +42,16 @@ var voice_engine: VoiceEngine = null
 var idle_camera: Camera3D = null
 var local_player: LocalPlayerController = null
 var sun_light: DirectionalLight3D = null
+var world_env: WorldEnvironment = null
+
+var xr_manager: OpenXrManagerScript = null
+var xr_rig: OpenXrRigScript = null
+var xr_locomotion_feedback: XrLocomotionFeedback3DScript = null
+var xr_watch_ui: XrWatchUiRigScript = null
+var xr_ui_pointer: XrUiPointerScript = null
+var xr_client_active: bool = false
+var _passthrough_active: bool = false
+var _current_room_is_xr_world: bool = false
 
 var _idle_orbit_t: float = 0.0
 var _remotes: Dictionary = {} # int player_id -> RemotePlayerEntry
@@ -59,6 +74,7 @@ func _ready() -> void:
 	_build_idle_camera()
 	_build_voice_engine()
 	_build_local_player()
+	_build_xr_nodes()
 	_connect_bridge_signals()
 
 
@@ -73,7 +89,7 @@ func _build_environment() -> void:
 	env.ambient_light_color = Color(0.78, 0.84, 0.96, 1.0)
 	env.ambient_light_energy = 0.30
 
-	var world_env := WorldEnvironment.new()
+	world_env = WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
 	world_env.environment = env
 	add_child(world_env)
@@ -427,6 +443,104 @@ func _build_local_player() -> void:
 	local_player.get_remote_player_pos_cb = Callable(self, "_lookup_remote_player_pos")
 
 
+func _build_xr_nodes() -> void:
+	xr_manager = OpenXrManagerScript.new()
+	xr_manager.name = "OpenXrManager"
+	xr_manager.passthrough_changed.connect(_on_xr_passthrough_changed)
+	add_child(xr_manager)
+
+	xr_rig = OpenXrRigScript.new()
+	xr_rig.name = "OpenXrRig"
+	add_child(xr_rig)
+	xr_rig.set_xr_active(false)
+
+	xr_locomotion_feedback = XrLocomotionFeedback3DScript.new()
+	xr_locomotion_feedback.name = "XrLocomotionFeedback3D"
+	xr_locomotion_feedback.visible = false
+	add_child(xr_locomotion_feedback)
+
+	xr_watch_ui = XrWatchUiRigScript.new()
+	xr_watch_ui.name = "XrWatchUiRig"
+	xr_watch_ui.visible = false
+	xr_watch_ui.locomotion_mode_changed.connect(func(mode: int) -> void:
+		if local_player != null:
+			local_player.set_xr_locomotion_mode(mode)
+	)
+	xr_watch_ui.calibrate_height_requested.connect(func() -> void:
+		if local_player != null:
+			local_player.calibrate_xr_height()
+	)
+	add_child(xr_watch_ui)
+
+	xr_ui_pointer = XrUiPointerScript.new()
+	xr_ui_pointer.name = "XrUiPointer"
+	xr_ui_pointer.visible = false
+	add_child(xr_ui_pointer)
+
+	if local_player != null:
+		local_player.bind_xr_nodes(xr_rig, xr_locomotion_feedback, xr_watch_ui, xr_ui_pointer)
+
+
+func enter_xr_mode(viewport: Viewport = null, enable_passthrough: bool = false) -> Dictionary:
+	if xr_manager == null:
+		return {"ok": false, "error": "OpenXrManager not ready"}
+	var vp := viewport if viewport != null else get_viewport()
+	var res := xr_manager.start_xr(vp, enable_passthrough)
+	if not bool(res.get("ok", false)):
+		return res
+	xr_client_active = true
+	if idle_camera != null:
+		idle_camera.current = false
+	if xr_watch_ui != null:
+		xr_watch_ui.visible = true
+		xr_watch_ui.set_in_room(session_active)
+		xr_watch_ui.set_menu_expanded(false)
+		xr_watch_ui.set_main_menu_visible(not session_active)
+	if xr_ui_pointer != null:
+		xr_ui_pointer.visible = true
+	if local_player != null:
+		local_player.set_xr_active(true)
+	if xr_rig != null and not session_active:
+		xr_rig.sync_origin_to_player(Vector3.ZERO)
+		if xr_watch_ui != null:
+			xr_watch_ui.recenter_main_menu(xr_rig.get_hmd_world_pos(), xr_rig.get_hmd_world_rot())
+	return res
+
+
+func exit_xr_mode(viewport: Viewport = null) -> void:
+	var vp := viewport if viewport != null else get_viewport()
+	xr_client_active = false
+	_apply_passthrough_world_visibility(false)
+	if local_player != null:
+		local_player.set_xr_active(false)
+	if xr_locomotion_feedback != null:
+		xr_locomotion_feedback.visible = false
+	if xr_ui_pointer != null:
+		xr_ui_pointer.visible = false
+	if xr_watch_ui != null:
+		xr_watch_ui.visible = false
+	if xr_manager != null:
+		xr_manager.stop_xr(vp)
+	if not session_active and idle_camera != null:
+		idle_camera.current = true
+
+
+func _on_xr_passthrough_changed(enabled: bool) -> void:
+	_apply_passthrough_world_visibility(enabled)
+
+
+func _apply_passthrough_world_visibility(enabled: bool) -> void:
+	_passthrough_active = enabled
+	if default_world_group != null:
+		default_world_group.visible = (not _current_room_is_xr_world) and (not _passthrough_active)
+	if world_env != null and world_env.environment != null:
+		world_env.environment.background_color = Color(0.0, 0.0, 0.0, 0.0) if _passthrough_active else Color(0.06, 0.09, 0.16, 1.0)
+	if is_inside_tree():
+		var vp := get_viewport()
+		if vp != null:
+			vp.transparent_bg = _passthrough_active
+
+
 func _connect_bridge_signals() -> void:
 	var state := get_node_or_null("/root/AppState")
 	var client := get_node_or_null("/root/BridgeClient")
@@ -465,10 +579,21 @@ func _on_bridge_ws_connected() -> void:
 
 func _process(delta: float) -> void:
 	var dt := minf(delta, 0.05)
-	if not session_active and idle_camera != null:
-		_idle_orbit_t += dt * 0.15
-		idle_camera.position = Vector3(sin(_idle_orbit_t) * 10.0, 5.5, cos(_idle_orbit_t) * 10.0)
-		idle_camera.look_at(Vector3(0.0, 1.2, 0.0), Vector3.UP)
+	if not session_active:
+		if xr_client_active and xr_rig != null:
+			if idle_camera != null and idle_camera.current:
+				idle_camera.current = false
+			var frame := xr_rig.sample_tracking_frame()
+			if xr_watch_ui != null:
+				xr_watch_ui.update_from_tracking(frame, dt)
+			if xr_ui_pointer != null and xr_watch_ui != null:
+				xr_ui_pointer.update_from_tracking(frame, xr_watch_ui.get_interactive_panels(), dt)
+			if xr_locomotion_feedback != null:
+				xr_locomotion_feedback.visible = false
+		elif idle_camera != null:
+			_idle_orbit_t += dt * 0.15
+			idle_camera.position = Vector3(sin(_idle_orbit_t) * 10.0, 5.5, cos(_idle_orbit_t) * 10.0)
+			idle_camera.look_at(Vector3(0.0, 1.2, 0.0), Vector3.UP)
 		return
 
 	var alpha := 1.0 - exp(-14.0 * dt)
@@ -558,6 +683,10 @@ func _on_session_connected(welcome: Dictionary) -> void:
 		for p in plist:
 			if typeof(p) == TYPE_DICTIONARY and int(p.get("playerId", 0)) != local_pid:
 				_spawn_or_update_remote(p)
+	if xr_watch_ui != null:
+		xr_watch_ui.set_in_room(true)
+		xr_watch_ui.set_menu_expanded(false)
+		xr_watch_ui.set_main_menu_visible(false)
 	_refresh_seating_guides_from_state()
 
 
@@ -574,8 +703,12 @@ func _on_session_disconnected(_reason: String) -> void:
 	_sync_xr_stats_to_state()
 	if local_player != null:
 		local_player.set_active(false)
+	if xr_watch_ui != null:
+		xr_watch_ui.set_in_room(false)
+		xr_watch_ui.set_menu_expanded(false)
+		xr_watch_ui.set_main_menu_visible(xr_client_active)
 	if idle_camera != null:
-		idle_camera.current = true
+		idle_camera.current = not xr_client_active
 
 
 func _on_player_joined(player: Dictionary) -> void:
@@ -802,8 +935,9 @@ func set_world_type(world_type: Variant) -> void:
 		is_xr = (s == "xr" or s == "1")
 	else:
 		is_xr = (int(world_type) == 1)
+	_current_room_is_xr_world = is_xr
 	if default_world_group != null:
-		default_world_group.visible = not is_xr
+		default_world_group.visible = (not is_xr) and (not _passthrough_active)
 	for c in _default_colliders:
 		if is_instance_valid(c):
 			c.disabled = is_xr

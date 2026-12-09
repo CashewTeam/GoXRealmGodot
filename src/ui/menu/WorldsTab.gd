@@ -821,8 +821,10 @@ func _join_room(conn: Dictionary, rid: int, pwd: String = "") -> void:
 		return
 	var sid := str(conn.get("id", ""))
 	var addr := str(conn.get("addr", ""))
+	var state := get_node_or_null("/root/AppState")
+	var client_type := 0 if (state != null and bool(state.bot_active)) else (1 if (state != null and state.has_method("is_xr_client_mode") and bool(state.is_xr_client_mode())) else 2)
 	status_feedback.emit("正在加入房间 #%d..." % rid, false)
-	var resp: Dictionary = await client.join_server_room(sid, rid, addr, pwd)
+	var resp: Dictionary = await client.join_server_room(sid, rid, addr, pwd, client_type)
 	if not bool(resp.get("ok", false)):
 		var err_str := str(resp.get("error", "join failed"))
 		if "password" in err_str.to_lower() or "密码" in err_str:

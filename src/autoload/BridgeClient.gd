@@ -531,8 +531,17 @@ func create_server_room(server_id: String, payload: Dictionary) -> Dictionary:
 	return resp
 
 
-func join_server_room(server_id: String, room_id: int, server_addr: String = "", password: String = "") -> Dictionary:
-	var payload: Dictionary = {"roomId": room_id}
+func join_server_room(server_id: String, room_id: int, server_addr: String = "", password: String = "", client_type: int = -1) -> Dictionary:
+	var state := _app_state()
+	var effective_ct := client_type
+	if effective_ct < 0:
+		if state != null and bool(state.bot_active):
+			effective_ct = 0
+		elif state != null and state.has_method("is_xr_client_mode") and bool(state.is_xr_client_mode()):
+			effective_ct = 1
+		else:
+			effective_ct = 2
+	var payload: Dictionary = {"roomId": room_id, "clientType": effective_ct}
 	if not server_id.is_empty():
 		payload["serverId"] = server_id
 	if not server_addr.is_empty():
@@ -549,7 +558,7 @@ func join_server_room(server_id: String, room_id: int, server_addr: String = "",
 				var prof: Dictionary = _app_state().get_active_profile()
 				_app_state().local_name = str(prof.get("name", _app_state().local_name))
 				_app_state().local_uuid = str(w.get("uuid", prof.get("uuid", _app_state().local_uuid)))
-				_app_state().local_client_type = int(w.get("clientType", _app_state().local_client_type))
+				_app_state().local_client_type = int(w.get("clientType", effective_ct))
 				_app_state().active_server_id = str(w.get("serverId", server_id))
 				_app_state().apply_welcome(w, str(w.get("serverAddr", server_addr)))
 	return resp
@@ -738,12 +747,16 @@ func connect_to_server(
 	room_id: int = -1,
 	client_type: int = 2
 ) -> Dictionary:
+	var state := _app_state()
+	var effective_ct := client_type
+	if effective_ct != 0 and state != null and state.has_method("is_xr_client_mode") and bool(state.is_xr_client_mode()):
+		effective_ct = 1
 	var payload: Dictionary = {
 		"serverAddr": server_addr,
 		"name": player_name,
 		"password": password,
 		"uuid": uuid,
-		"clientType": client_type,
+		"clientType": effective_ct,
 	}
 	if room_id >= 0:
 		payload["roomId"] = room_id
@@ -755,7 +768,7 @@ func connect_to_server(
 			if _app_state() != null:
 				_app_state().local_name = player_name
 				_app_state().local_uuid = uuid
-				_app_state().local_client_type = client_type
+				_app_state().local_client_type = int((welcome as Dictionary).get("clientType", effective_ct))
 				_app_state().apply_welcome(welcome, server_addr)
 	return resp
 

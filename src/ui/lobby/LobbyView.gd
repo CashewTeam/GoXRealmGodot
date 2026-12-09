@@ -1564,7 +1564,7 @@ func _connect_to(addr: String, password: String) -> void:
 		await client.update_profile(uuid, {"lastServerAddr": addr})
 
 	_show_banner("正在连接 %s ..." % addr)
-	var client_type := 0 if (state != null and bool(state.bot_active)) else 2
+	var client_type := 0 if (state != null and bool(state.bot_active)) else (1 if (state != null and state.has_method("is_xr_client_mode") and bool(state.is_xr_client_mode())) else 2)
 	var resp: Dictionary = await client.connect_to_server(addr, p_name, password, uuid, -1, client_type)
 	if not bool(resp.get("ok", false)):
 		var err_str := str(resp.get("error", "连接失败"))

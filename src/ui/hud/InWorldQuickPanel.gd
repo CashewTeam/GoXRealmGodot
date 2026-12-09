@@ -209,11 +209,20 @@ func _process(_delta: float) -> void:
 			_vrma_time_lbl.text = "%.1f/%.1fs" % [vp.get_time(), vp.get_duration()]
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PARENTED or what == NOTIFICATION_VISIBILITY_CHANGED:
+		call_deferred("_apply_responsive_layout")
+
+
 func _apply_responsive_layout() -> void:
 	if _deck_root == null:
 		return
+	var in_subviewport := is_inside_tree() and (get_viewport() is SubViewport)
 	var w := size.x if size.x > 0.0 else 1280.0
 	var h := size.y if size.y > 0.0 else 800.0
+	if in_subviewport or w <= 640.0:
+		_deck_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		return
 	var compact := w < 1120.0
 	var panel_w := 420.0 if compact else 468.0
 	var right_pad := 12.0 if compact else 18.0

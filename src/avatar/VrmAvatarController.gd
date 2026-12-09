@@ -6,6 +6,7 @@ const VrmLoader = preload("res://src/avatar/VrmLoader.gd")
 const OscVmcCodec = preload("res://src/avatar/OscVmcCodec.gd")
 const CharacterAnimator = preload("res://src/avatar/CharacterAnimator.gd")
 const VrmaPlayer = preload("res://src/avatar/VrmaPlayer.gd")
+const XrAvatarIKScript = preload("res://src/xr/XrAvatarIK.gd")
 
 const UPPER_BODY_VMC_BONES: Dictionary = {
 	"spine": true,
@@ -199,6 +200,8 @@ var avatar_label: String = "默认占位体"
 var loaded_vrm: VrmLoader.LoadedVrmAvatar = null
 var character_animator: CharacterAnimator = CharacterAnimator.new()
 var vrma_player: VrmaPlayer = VrmaPlayer.new()
+var xr_ik_active: bool = false
+var xr_ik: XrAvatarIKScript = XrAvatarIKScript.new()
 var manual_expressions: Dictionary = {} # expr_name -> float
 var bot_expression_mixer: BotExpressionMixer = BotExpressionMixer.new()
 var ext_vmc_blend_mode: String = "upper_body"
@@ -258,6 +261,7 @@ func _mount_stickman() -> void:
 	_last_sent_blends.clear()
 	character_animator.reset("idle")
 	character_animator.update(loaded_vrm, _rest_hips_pos, 0.016, {"move_speed": 0.0, "is_grounded": true, "posture": "stand"})
+	xr_ik.bind_avatar(loaded_vrm)
 
 
 func set_vrm_bytes(bytes: PackedByteArray, source_name: String = "avatar.vrm") -> Dictionary:
@@ -301,6 +305,7 @@ func set_vrm_bytes(bytes: PackedByteArray, source_name: String = "avatar.vrm") -
 	character_animator.reset("idle")
 	if is_local_player:
 		character_animator.update(loaded_vrm, _rest_hips_pos, 0.016, {"move_speed": 0.0, "is_grounded": true, "posture": "stand"})
+	xr_ik.bind_avatar(loaded_vrm)
 
 	avatar_changed.emit()
 	return res
@@ -383,17 +388,49 @@ func _should_override_ext_vmc_bone(bone_name: String) -> bool:
 	return UPPER_BODY_VMC_BONES.has(bone_name)
 
 
+func set_xr_ik_active(active: bool) -> void:
+	xr_ik_active = active
+	if active:
+		xr_ik.bind_avatar(loaded_vrm)
+	else:
+		xr_ik.reset()
+		if loaded_vrm != null and loaded_vrm.root != null and is_instance_valid(loaded_vrm.root):
+			loaded_vrm.root.scale = Vector3.ONE
+
+
+func calibrate_xr_standing(hmd_world_y: float, floor_y: float) -> Dictionary:
+	return xr_ik.calibrate_standing(hmd_world_y, floor_y)
+
+
+func snap_xr_body_yaw(yaw_rad: float, hmd_world_pos: Vector3) -> void:
+	xr_ik.snap_body_yaw(yaw_rad, hmd_world_pos)
+
+
+func update_local_xr(frame: Dictionary, dt: float) -> Dictionary:
+	if loaded_vrm == null or loaded_vrm.skeleton == null:
+		return {}
+	_idle_time += dt
+	var res := xr_ik.solve_into_avatar(loaded_vrm, frame, dt)
+	_apply_bot_expressions(dt)
+	_apply_auto_blink(dt)
+	_apply_lip_sync(dt)
+	for expr_name in manual_expressions.keys():
+		loaded_vrm.set_expression(str(expr_name), float(manual_expressions[expr_name]))
+	return res
+
+
 func update_local(dt: float, locomotion: Dictionary) -> void:
 	if loaded_vrm == null or loaded_vrm.skeleton == null:
 		return
 
 	_idle_time += dt
-	if vrma_player.active_pose and vrma_player.has_clip():
-		vrma_player.update(loaded_vrm, _rest_hips_pos, dt)
-	else:
-		character_animator.update(loaded_vrm, _rest_hips_pos, dt, locomotion)
+	if not xr_ik_active:
+		if vrma_player.active_pose and vrma_player.has_clip():
+			vrma_player.update(loaded_vrm, _rest_hips_pos, dt)
+		else:
+			character_animator.update(loaded_vrm, _rest_hips_pos, dt, locomotion)
 
-	_apply_external_vmc_overlay(dt)
+		_apply_external_vmc_overlay(dt)
 	_apply_bot_expressions(dt)
 	_apply_auto_blink(dt)
 	_apply_lip_sync(dt)

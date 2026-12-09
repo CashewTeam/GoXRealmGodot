@@ -6,6 +6,7 @@ const MainMenuScript = preload("res://src/ui/menu/MainMenu.gd")
 const InWorldHudScript = preload("res://src/ui/hud/InWorldHud.gd")
 const InWorldQuickPanelScript = preload("res://src/ui/hud/InWorldQuickPanel.gd")
 const VideoSettings = preload("res://src/ui/VideoSettings.gd")
+const OpenXrManagerScript = preload("res://src/xr/OpenXrManager.gd")
 
 @onready var world_ctrl: WorldController = $WorldController
 
@@ -39,6 +40,17 @@ func _ready() -> void:
 	var client := get_node_or_null("/root/BridgeClient")
 	if client != null and client.has_method("set_rpc_handler"):
 		client.set_rpc_handler(_handle_bridge_rpc)
+
+	if bool(_launch_args.get("xr_mode", false)) and DisplayServer.get_name() != "headless":
+		if not bool(_launch_args.get("xr_mode_on", false)) and not bool(_launch_args.get("xr_relaunched", false)):
+			if world_ctrl != null and world_ctrl.xr_manager != null:
+				var pid := world_ctrl.xr_manager.relaunch_with_xr_mode(true)
+				if pid >= 0:
+					get_tree().quit()
+					return
+		else:
+			call_deferred("enter_xr_mode")
+
 	if not disable_auto_boot:
 		call_deferred("_boot_sidecar")
 
@@ -171,13 +183,33 @@ func _build_ui() -> void:
 	_main_menu.video_settings_changed.connect(func(s: Dictionary) -> void:
 		_apply_video_settings(s, true)
 	)
+	_main_menu.xr_toggle_requested.connect(func() -> void:
+		if world_ctrl != null and world_ctrl.xr_client_active:
+			exit_xr_mode()
+		else:
+			enter_xr_mode()
+	)
+	_main_menu.xr_locomotion_mode_selected.connect(func(mode: int) -> void:
+		if world_ctrl != null and world_ctrl.local_player != null:
+			world_ctrl.local_player.set_xr_locomotion_mode(mode)
+	)
+	_main_menu.xr_calibrate_height_requested.connect(func() -> void:
+		if world_ctrl != null and world_ctrl.local_player != null:
+			world_ctrl.local_player.calibrate_xr_height()
+	)
+	_main_menu.xr_passthrough_toggled.connect(func(enabled: bool) -> void:
+		if world_ctrl != null and world_ctrl.xr_manager != null:
+			world_ctrl.xr_manager.set_passthrough(enabled)
+	)
 	_main_menu.menu_visibility_changed.connect(func(open: bool) -> void:
-		if open and _quick_panel != null and _quick_panel.is_panel_open():
+		if open and _quick_panel != null and _quick_panel.is_panel_open() and not _is_xr_client_active():
 			_quick_panel.close_panel()
 		if _in_world_hud != null and _in_world_hud.has_method("set_menu_open"):
 			_in_world_hud.set_menu_open(open)
+		if _is_xr_client_active() and world_ctrl != null and world_ctrl.xr_watch_ui != null:
+			world_ctrl.xr_watch_ui.set_main_menu_visible(open)
 		_sync_input_suppression()
-		if not open:
+		if not open and not _is_xr_client_active():
 			_capture_world_mouse_if_ready()
 			call_deferred("_capture_world_mouse_if_ready")
 	)
@@ -187,6 +219,8 @@ func _build_ui() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _is_xr_client_active():
+		return
 	var state := get_node_or_null("/root/AppState")
 	if state == null or not bool(state.session_connected):
 		return
@@ -266,6 +300,9 @@ func _bind_signals() -> void:
 static func _parse_launch_args() -> Dictionary:
 	var out := {
 		"bot_mode": false,
+		"xr_mode": false,
+		"xr_relaunched": false,
+		"xr_mode_on": OpenXrManagerScript.is_xr_mode_on_in_cmdline(),
 		"config_path": "",
 		"bot_config_path": "",
 		"api_addr": "",
@@ -285,6 +322,10 @@ static func _parse_launch_args() -> Dictionary:
 		var next_val := all_args[i + 1] if (i + 1 < all_args.size()) else ""
 		if tok == "--bot" or tok == "-bot" or tok == "--bot=true" or tok == "-bot=true":
 			out["bot_mode"] = true
+		elif tok == "--xr" or tok == "-xr" or tok == "--openxr" or tok == "-openxr" or tok == "--xr=true" or tok == "--openxr=true":
+			out["xr_mode"] = true
+		elif tok == "--xr-relaunched":
+			out["xr_relaunched"] = true
 		elif tok.begins_with("--config=") or tok.begins_with("-config="):
 			out["config_path"] = tok.split("=", true, 1)[1]
 		elif (tok == "--config" or tok == "-config") and not next_val.is_empty():
@@ -372,7 +413,7 @@ func _boot_sidecar() -> void:
 					var uuid := str(prof.get("uuid", ""))
 					var ac_pwd := str(ac.get("password", ""))
 					var ac_room := int(ac.get("roomId", -1)) if ac.has("roomId") else -1
-					var ct := 0 if bool(state.bot_active) else 2
+					var ct := 0 if bool(state.bot_active) else (1 if state.is_xr_client_mode() else 2)
 					await client.connect_to_server(ac_addr, p_name, ac_pwd, uuid, ac_room, ct)
 
 
@@ -387,11 +428,19 @@ func _on_local_vrm_selected(bytes: PackedByteArray, file_name: String) -> void:
 
 
 func _on_state_connected(_welcome: Dictionary) -> void:
+	var is_xr := _is_xr_client_active()
 	_main_menu.visible = false
-	_in_world_hud.visible = true
-	_in_world_hud.reset_for_session()
+	if _in_world_hud != null:
+		_in_world_hud.visible = not is_xr
+		if not is_xr:
+			_in_world_hud.reset_for_session()
+	if is_xr and world_ctrl != null and world_ctrl.xr_watch_ui != null:
+		world_ctrl.xr_watch_ui.set_in_room(true)
+		world_ctrl.xr_watch_ui.set_menu_expanded(false)
+		world_ctrl.xr_watch_ui.set_main_menu_visible(false)
 	_sync_input_suppression()
-	call_deferred("_capture_world_mouse_if_ready")
+	if not is_xr:
+		call_deferred("_capture_world_mouse_if_ready")
 
 	# Restore/announce saved avatar to room automatically if profile has one and local controller doesn't yet
 	var client := get_node_or_null("/root/BridgeClient")
@@ -412,26 +461,40 @@ func _on_state_connected(_welcome: Dictionary) -> void:
 func _on_state_room_left(reason: String) -> void:
 	if not is_inside_tree():
 		return
-	if _quick_panel != null:
+	var is_xr := _is_xr_client_active()
+	if _quick_panel != null and not is_xr:
 		_quick_panel.close_panel()
-	_in_world_hud.visible = false
+	if _in_world_hud != null:
+		_in_world_hud.visible = false
 	_main_menu.open_menu("worlds")
 	_main_menu.set_sidecar_status("已离开房间 (%s)" % reason, true)
+	if is_xr and world_ctrl != null and world_ctrl.xr_watch_ui != null:
+		world_ctrl.xr_watch_ui.set_in_room(false)
+		world_ctrl.xr_watch_ui.set_menu_expanded(false)
+		world_ctrl.xr_watch_ui.set_main_menu_visible(true)
 	_sync_input_suppression()
 
 
 func _on_state_disconnected(reason: String) -> void:
 	if not is_inside_tree():
 		return
-	if _quick_panel != null:
+	var is_xr := _is_xr_client_active()
+	if _quick_panel != null and not is_xr:
 		_quick_panel.close_panel()
-	_in_world_hud.visible = false
+	if _in_world_hud != null:
+		_in_world_hud.visible = false
 	_main_menu.open_menu("worlds")
 	_main_menu.set_sidecar_status("Disconnected (%s)" % reason, true)
+	if is_xr and world_ctrl != null and world_ctrl.xr_watch_ui != null:
+		world_ctrl.xr_watch_ui.set_in_room(false)
+		world_ctrl.xr_watch_ui.set_menu_expanded(false)
+		world_ctrl.xr_watch_ui.set_main_menu_visible(true)
 	_sync_input_suppression()
 
 
 func _capture_world_mouse_if_ready() -> void:
+	if _is_xr_client_active():
+		return
 	var state := get_node_or_null("/root/AppState")
 	if state == null or not bool(state.session_connected):
 		return
@@ -454,9 +517,10 @@ func _sync_input_suppression(_blocked: bool = false) -> void:
 	var state := get_node_or_null("/root/AppState")
 	var connected_now: bool = state != null and bool(state.get("session_connected"))
 	var bot_taking_input: bool = state != null and bool(state.bot_active) and not bool(state.bot_manual_takeover)
-	var hud_blocks: bool = _in_world_hud != null and bool(_in_world_hud.is_input_blocking())
-	var menu_open: bool = _main_menu != null and _main_menu.is_menu_open()
-	var quick_open: bool = _quick_panel != null and _quick_panel.is_panel_open()
+	var is_xr := _is_xr_client_active()
+	var hud_blocks: bool = (not is_xr) and _in_world_hud != null and bool(_in_world_hud.is_input_blocking())
+	var menu_open: bool = (not is_xr) and _main_menu != null and _main_menu.is_menu_open()
+	var quick_open: bool = (not is_xr) and _quick_panel != null and _quick_panel.is_panel_open()
 	world_ctrl.local_player.user_input_suppressed = (not connected_now) or bot_taking_input or hud_blocks or menu_open or quick_open
 
 
@@ -526,7 +590,7 @@ func _handle_bridge_rpc(method: String, params: Dictionary) -> Variant:
 			var prof: Dictionary = state.get_active_profile() if state != null else {}
 			var p_name := str(prof.get("name", "VRMLanBot"))
 			var uuid := str(prof.get("uuid", ""))
-			var ct := 0 if (state != null and bool(state.bot_active)) else 2
+			var ct := 0 if (state != null and bool(state.bot_active)) else (1 if (state != null and state.is_xr_client_mode()) else 2)
 			var resp: Dictionary = await client.connect_to_server(server_addr, p_name, pwd, uuid, room_id, ct)
 			if not bool(resp.get("ok", false)):
 				return {"__rpc_error": str(resp.get("error", "connect failed or rejected"))}
@@ -655,3 +719,95 @@ func _handle_bridge_rpc(method: String, params: Dictionary) -> Variant:
 
 		_:
 			return {"__rpc_error": "unknown RPC method: " + method}
+
+
+func _is_xr_client_active() -> bool:
+	return world_ctrl != null and bool(world_ctrl.xr_client_active)
+
+
+func enter_xr_mode() -> void:
+	if world_ctrl == null or world_ctrl.xr_manager == null:
+		return
+	if world_ctrl.xr_client_active:
+		return
+	if not world_ctrl.xr_manager.can_start_in_process():
+		if DisplayServer.get_name() == "headless":
+			if _main_menu != null:
+				_main_menu.set_sidecar_status("无头模式无法启动 OpenXR", false)
+			return
+		var pid := world_ctrl.xr_manager.relaunch_with_xr_mode(true)
+		if pid >= 0:
+			get_tree().quit()
+		elif _main_menu != null:
+			_main_menu.set_sidecar_status("重启进入 OpenXR 失败", false)
+		return
+
+	var res: Dictionary = world_ctrl.enter_xr_mode(get_viewport())
+	if not bool(res.get("ok", false)):
+		if _main_menu != null:
+			_main_menu.set_sidecar_status("OpenXR 启动失败: " + str(res.get("error", "")), false)
+		return
+
+	var watch_ui := world_ctrl.xr_watch_ui
+	if watch_ui != null:
+		if not watch_ui.open_main_menu_requested.is_connected(_on_xr_open_main_menu_requested):
+			watch_ui.open_main_menu_requested.connect(_on_xr_open_main_menu_requested)
+		if not watch_ui.exit_xr_requested.is_connected(exit_xr_mode):
+			watch_ui.exit_xr_requested.connect(exit_xr_mode)
+
+		var state := get_node_or_null("/root/AppState")
+		var connected_now := state != null and bool(state.session_connected)
+		if _in_world_hud != null:
+			_in_world_hud.visible = false
+		if _quick_panel != null:
+			watch_ui.mount_quick_panel(_quick_panel)
+		if _main_menu != null:
+			watch_ui.mount_main_menu(_main_menu)
+			_main_menu.visible = not connected_now
+
+		watch_ui.set_in_room(connected_now)
+		watch_ui.set_menu_expanded(false)
+		watch_ui.set_main_menu_visible(not connected_now)
+
+	if _main_menu != null:
+		_main_menu.refresh_xr_status()
+	_sync_input_suppression()
+
+
+func exit_xr_mode() -> void:
+	if world_ctrl == null:
+		return
+	var watch_ui := world_ctrl.xr_watch_ui
+	if watch_ui != null:
+		var qp := watch_ui.unmount_quick_panel()
+		if qp != null and _ui_root != null:
+			_ui_root.add_child(qp)
+			qp.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			qp.visible = false
+		var mm := watch_ui.unmount_main_menu()
+		if mm != null and _ui_root != null:
+			_ui_root.add_child(mm)
+			mm.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	world_ctrl.exit_xr_mode(get_viewport())
+
+	var state := get_node_or_null("/root/AppState")
+	var connected_now := state != null and bool(state.session_connected)
+	if _in_world_hud != null:
+		_in_world_hud.visible = connected_now
+		if connected_now:
+			_in_world_hud.reset_for_session()
+	if _main_menu != null:
+		_main_menu.visible = not connected_now
+		_main_menu.refresh_xr_status()
+	_sync_input_suppression()
+	if connected_now:
+		call_deferred("_capture_world_mouse_if_ready")
+
+
+func _on_xr_open_main_menu_requested(tab_id: String) -> void:
+	if _main_menu != null:
+		_main_menu.open_menu(tab_id)
+	if world_ctrl != null and world_ctrl.xr_watch_ui != null:
+		world_ctrl.xr_watch_ui.set_menu_expanded(false)
+		world_ctrl.xr_watch_ui.set_main_menu_visible(true)

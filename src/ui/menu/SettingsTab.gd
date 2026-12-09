@@ -6,6 +6,10 @@ const VideoSettings = preload("res://src/ui/VideoSettings.gd")
 
 signal video_settings_changed(settings: Dictionary)
 signal status_feedback(msg: String, is_err: bool)
+signal xr_toggle_requested()
+signal xr_locomotion_mode_selected(mode: int)
+signal xr_calibrate_height_requested()
+signal xr_passthrough_toggled(enabled: bool)
 
 var world_ctrl: Node = null
 
@@ -83,6 +87,15 @@ var _srv_port_spin: SpinBox = null
 var _srv_pwd_edit: LineEdit = null
 var _srv_auto_chk: CheckBox = null
 
+# 7. OpenXR (PCVR)
+var _xr_status_lbl: Label = null
+var _xr_runtime_lbl: Label = null
+var _xr_toggle_btn: Button = null
+var _xr_locomotion_opt: OptionButton = null
+var _xr_calibrate_btn: Button = null
+var _xr_passthrough_chk: CheckBox = null
+var _suppress_xr_sync: bool = false
+
 
 func _ready() -> void:
 	add_theme_constant_override("margin_left", 14)
@@ -107,6 +120,13 @@ func bind_world(wc: Node) -> void:
 			ve.mic_state_changed.connect(_on_voice_state_changed)
 	_refresh_mic_devices()
 	_sync_audio_controls()
+	if world_ctrl != null and world_ctrl.get("xr_manager") != null:
+		var xm: Node = world_ctrl.get("xr_manager")
+		if xm.has_signal("xr_state_changed") and not xm.xr_state_changed.is_connected(_on_xr_state_changed):
+			xm.xr_state_changed.connect(_on_xr_state_changed)
+		if xm.has_signal("passthrough_changed") and not xm.passthrough_changed.is_connected(_on_xr_passthrough_changed):
+			xm.passthrough_changed.connect(_on_xr_passthrough_changed)
+	refresh_xr_status()
 
 
 func has_open_modal() -> bool:
@@ -122,6 +142,8 @@ func select_section(section_id: String) -> void:
 	if section_id == "audio":
 		_refresh_mic_devices()
 		_sync_audio_controls()
+	elif section_id == "openxr":
+		refresh_xr_status()
 
 
 func set_video_settings(settings: Dictionary) -> void:
@@ -181,6 +203,7 @@ func _build_ui() -> void:
 		["profile", "角色配置"],
 		["video", "视频设置"],
 		["audio", "语音与音频"],
+		["openxr", "OpenXR (PCVR)"],
 		["embedded", "内置服务端"],
 		["bot", "Bot 模式"],
 		["servers", "服务器连接管理"],
@@ -215,6 +238,7 @@ func _build_ui() -> void:
 	_build_profile_section(content)
 	_build_video_section(content)
 	_build_audio_section(content)
+	_build_openxr_section(content)
 	_build_embedded_section(content)
 	_build_bot_section(content)
 	_build_servers_section(content)
@@ -737,6 +761,7 @@ func refresh() -> void:
 	_sync_embedded()
 	_refresh_mic_devices()
 	_sync_audio_controls()
+	refresh_xr_status()
 	var state := get_node_or_null("/root/AppState")
 	if state != null and not state.bot_status.is_empty():
 		apply_bot_status(state.bot_status, true)
@@ -1161,3 +1186,126 @@ func _on_voice_activity(rms: float, transmitting: bool) -> void:
 		_voice_meter.value = clampf(rms * 5.0, 0.0, 1.0) * 100.0
 	if _voice_status_lbl != null and world_ctrl != null and world_ctrl.voice_engine != null and world_ctrl.voice_engine.mic_active and not world_ctrl.voice_engine.muted:
 		_voice_status_lbl.text = "语音状态：正在发送音频..." if transmitting else "语音状态：已开启待机"
+
+
+func _build_openxr_section(parent: VBoxContainer) -> void:
+	var v := _new_section(parent, "openxr", "OpenXR (PCVR / SteamVR) 设置")
+	var card := PanelContainer.new()
+	UiTheme.style_panel(card, UiTheme.COL_MENU_CARD, UiTheme.COL_BORDER, 8, 12, 10)
+	v.add_child(card)
+	var cv := VBoxContainer.new()
+	cv.add_theme_constant_override("separation", 6)
+	card.add_child(cv)
+
+	_xr_status_lbl = Label.new()
+	_xr_status_lbl.text = "状态：桌面模式 (OpenXR 未激活)"
+	_xr_status_lbl.add_theme_font_size_override("font_size", 13)
+	cv.add_child(_xr_status_lbl)
+
+	_xr_runtime_lbl = Label.new()
+	_xr_runtime_lbl.text = "支持 SteamVR (Valve Index / HTC Vive)、Oculus Touch、PICO 4、手势追踪 (hand_interaction_ext)"
+	_xr_runtime_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_xr_runtime_lbl.add_theme_font_size_override("font_size", 11)
+	_xr_runtime_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	cv.add_child(_xr_runtime_lbl)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.add_theme_constant_override("separation", 8)
+	v.add_child(btn_row)
+
+	_xr_toggle_btn = Button.new()
+	_xr_toggle_btn.text = "启动 OpenXR (重启进入 PCVR)"
+	_xr_toggle_btn.custom_minimum_size = Vector2(220, 36)
+	UiTheme.style_primary_button(_xr_toggle_btn)
+	_xr_toggle_btn.pressed.connect(func() -> void: xr_toggle_requested.emit())
+	btn_row.add_child(_xr_toggle_btn)
+
+	_xr_calibrate_btn = Button.new()
+	_xr_calibrate_btn.text = "身高校准"
+	_xr_calibrate_btn.custom_minimum_size = Vector2(120, 36)
+	_xr_calibrate_btn.pressed.connect(func() -> void:
+		xr_calibrate_height_requested.emit()
+		status_feedback.emit("已触发 XR 站姿身高校准", false)
+	)
+	btn_row.add_child(_xr_calibrate_btn)
+
+	var loco_row := HBoxContainer.new()
+	loco_row.add_theme_constant_override("separation", 8)
+	v.add_child(loco_row)
+	loco_row.add_child(_mk_lbl("XR 移动方式:"))
+	_xr_locomotion_opt = OptionButton.new()
+	_xr_locomotion_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_xr_locomotion_opt.add_item("连续平滑移动 (Continuous)", 0)
+	_xr_locomotion_opt.add_item("抛物线瞬移 (Teleport)", 1)
+	_xr_locomotion_opt.item_selected.connect(func(idx: int) -> void:
+		if _suppress_xr_sync:
+			return
+		var mode := _xr_locomotion_opt.get_item_id(idx)
+		xr_locomotion_mode_selected.emit(mode)
+	)
+	loco_row.add_child(_xr_locomotion_opt)
+
+	_xr_passthrough_chk = CheckBox.new()
+	_xr_passthrough_chk.text = "启用 MR 透视背景 (需运行时支持 Alpha Blend)"
+	_xr_passthrough_chk.toggled.connect(func(on: bool) -> void:
+		if _suppress_xr_sync:
+			return
+		xr_passthrough_toggled.emit(on)
+	)
+	v.add_child(_xr_passthrough_chk)
+
+	var hint := Label.new()
+	hint.text = "提示：默认以纯桌面模式启动且不会唤醒 SteamVR；点击按钮或使用 --xr / --openxr 参数进入 PCVR，左手菜单键/手腕胶囊可随时展开空间面板。"
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.add_theme_font_size_override("font_size", 11)
+	hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	v.add_child(hint)
+
+
+func _on_xr_state_changed(_active: bool) -> void:
+	refresh_xr_status()
+
+
+func _on_xr_passthrough_changed(_enabled: bool) -> void:
+	refresh_xr_status()
+
+
+func refresh_xr_status() -> void:
+	if not is_inside_tree() or _xr_status_lbl == null:
+		return
+	var xm: Variant = world_ctrl.get("xr_manager") if world_ctrl != null else null
+	var st: Dictionary = xm.get_runtime_status() if (xm != null and xm.has_method("get_runtime_status")) else {}
+	var active := bool(st.get("xr_active", false))
+	var can_in_proc := bool(st.get("can_start_in_process", false))
+	var rt_name := str(st.get("runtime_name", ""))
+	var sys_name := str(st.get("system_name", ""))
+	var hz := float(st.get("refresh_rate", 90.0))
+	var pt_sup := bool(st.get("passthrough_supported", false))
+	var pt_on := bool(st.get("passthrough_enabled", false))
+
+	if active:
+		var detail := rt_name if not rt_name.is_empty() else "OpenXR"
+		if not sys_name.is_empty():
+			detail += " · " + sys_name
+		_xr_status_lbl.text = "● OpenXR 已激活 (%s @ %.0fHz)" % [detail, hz]
+		_xr_status_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
+		_xr_toggle_btn.text = "退出 OpenXR (返回桌面)"
+		UiTheme.style_danger_button(_xr_toggle_btn)
+	else:
+		_xr_status_lbl.text = "○ 当前为桌面模式 (OpenXR 未激活)"
+		_xr_status_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+		if can_in_proc:
+			_xr_toggle_btn.text = "进入 OpenXR (PCVR)"
+		else:
+			_xr_toggle_btn.text = "启动 OpenXR (重启进入 PCVR)"
+		UiTheme.style_primary_button(_xr_toggle_btn)
+
+	_xr_calibrate_btn.disabled = not active
+	_suppress_xr_sync = true
+	if world_ctrl != null and world_ctrl.get("local_player") != null:
+		var lp: Node = world_ctrl.get("local_player")
+		var mode := int(lp.get("xr_locomotion_mode"))
+		_xr_locomotion_opt.select(1 if mode == 1 else 0)
+	_xr_passthrough_chk.disabled = (not active) or (not pt_sup)
+	_xr_passthrough_chk.set_pressed_no_signal(pt_on)
+	_suppress_xr_sync = false
