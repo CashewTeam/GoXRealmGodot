@@ -102,6 +102,8 @@ func start(options: Dictionary = {}) -> Dictionary:
 		args.append("-token")
 		args.append(custom_token)
 
+	_ensure_cache_gdignore()
+
 	var proc: Dictionary = OS.execute_with_pipe(bin_path, args, false)
 	if proc.is_empty() or not proc.has("stdio"):
 		var err_msg := "OS.execute_with_pipe failed for " + bin_path
@@ -391,3 +393,14 @@ func request_raw(
 		"body": body_bytes,
 		"error": err_msg,
 	}
+
+
+static func _ensure_cache_gdignore() -> void:
+	var cache_dir := ProjectSettings.globalize_path("res://cache")
+	if not DirAccess.dir_exists_absolute(cache_dir):
+		DirAccess.make_dir_recursive_absolute(cache_dir)
+	var gdignore_path := cache_dir.path_join(".gdignore")
+	if not FileAccess.file_exists(gdignore_path):
+		var f := FileAccess.open(gdignore_path, FileAccess.WRITE)
+		if f != null:
+			f.close()

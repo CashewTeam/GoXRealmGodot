@@ -37,7 +37,8 @@ bin/*.dylib
 bin/*.aar
 client_config.json
 bot_config.json
-cache/
+cache/*
+!cache/.gdignore
 logs/
 *.log
 

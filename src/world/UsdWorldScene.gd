@@ -67,6 +67,15 @@ func load_glb(glb_path: String, rotation_deg: Vector3 = Vector3.ZERO, asset_hash
 
 	if glb_path.strip_edges().is_empty() or not FileAccess.file_exists(glb_path):
 		return ERR_FILE_NOT_FOUND
+	var f := FileAccess.open(glb_path, FileAccess.READ)
+	if f == null or f.get_length() < 12:
+		if f != null:
+			f.close()
+		return ERR_FILE_CORRUPT
+	var magic := f.get_buffer(4)
+	f.close()
+	if magic.size() != 4 or magic[0] != 0x67 or magic[1] != 0x6C or magic[2] != 0x54 or magic[3] != 0x46:
+		return ERR_FILE_CORRUPT
 
 	var doc := GLTFDocument.new()
 	var state := GLTFState.new()
