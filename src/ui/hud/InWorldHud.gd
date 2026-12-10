@@ -42,6 +42,11 @@ var _tab_players_list: ItemList = null
 
 # Top-Right Mic Indicator & Incoming DM Toast
 var _tr_box: VBoxContainer = null
+
+# Top-Center USD World Progress Banner (non-blocking)
+var _usd_banner: PanelContainer = null
+var _usd_banner_lbl: Label = null
+var _usd_banner_bar: ProgressBar = null
 var _mic_panel: PanelContainer = null
 var _mic_dot: PanelContainer = null
 var _mic_lbl: Label = null
@@ -573,6 +578,39 @@ func _build_ui() -> void:
 	_tab_players_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	tv.add_child(_tab_players_list)
 
+	# 5b. Top-Center USD World Progress Banner
+	_usd_banner = PanelContainer.new()
+	_usd_banner.anchor_left = 0.5
+	_usd_banner.anchor_right = 0.5
+	_usd_banner.anchor_top = 0.0
+	_usd_banner.anchor_bottom = 0.0
+	_usd_banner.offset_left = -220
+	_usd_banner.offset_right = 220
+	_usd_banner.offset_top = 14
+	_usd_banner.offset_bottom = 68
+	_usd_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_usd_banner.visible = false
+	UiTheme.style_panel(_usd_banner, UiTheme.COL_HUD, UiTheme.COL_ACCENT, 10, 12, 8)
+	add_child(_usd_banner)
+	var uv := VBoxContainer.new()
+	uv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	uv.add_theme_constant_override("separation", 5)
+	_usd_banner.add_child(uv)
+	_usd_banner_lbl = Label.new()
+	_usd_banner_lbl.text = ""
+	_usd_banner_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_usd_banner_lbl.add_theme_font_size_override("font_size", 12)
+	_usd_banner_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	uv.add_child(_usd_banner_lbl)
+	_usd_banner_bar = ProgressBar.new()
+	_usd_banner_bar.min_value = 0.0
+	_usd_banner_bar.max_value = 100.0
+	_usd_banner_bar.value = 0.0
+	_usd_banner_bar.show_percentage = false
+	_usd_banner_bar.custom_minimum_size = Vector2(0, 6)
+	_usd_banner_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	uv.add_child(_usd_banner_bar)
+
 	# 6. Top-Right Mic Status & Incoming DM Toast
 	_tr_box = VBoxContainer.new()
 	_tr_box.anchor_left = 1.0
@@ -780,8 +818,31 @@ func _bind_signals() -> void:
 	state.bot_asr_rms_received.connect(_on_bot_asr_rms)
 	state.bot_asr_partial_received.connect(_on_bot_asr_partial)
 	state.bot_asr_transcript_received.connect(_on_bot_asr_transcript)
+	if state.has_signal("usd_world_status_changed"):
+		state.usd_world_status_changed.connect(_refresh_usd_world_banner)
+	_refresh_usd_world_banner()
 	if not state.bot_status.is_empty():
 		_on_bot_status_updated(state.bot_status)
+
+
+func _refresh_usd_world_banner() -> void:
+	if _usd_banner == null or _usd_banner_lbl == null or _usd_banner_bar == null:
+		return
+	var state := get_node_or_null("/root/AppState")
+	if state == null:
+		_usd_banner.visible = false
+		return
+	var phase := str(state.usd_world_phase)
+	var text := str(state.usd_world_status_text)
+	if phase.is_empty() or phase == "ready" or text.is_empty():
+		_usd_banner.visible = false
+		return
+	_usd_banner_lbl.text = text
+	var pct := float(state.usd_world_progress)
+	_usd_banner_bar.visible = (phase != "error" and phase != "unsupported")
+	_usd_banner_bar.value = pct
+	_usd_banner_lbl.add_theme_color_override("font_color", Color("#ff9c96") if phase == "error" else (Color("#ffd599") if phase == "unsupported" else UiTheme.COL_TEXT))
+	_usd_banner.visible = true
 
 
 func _process(_delta: float) -> void:

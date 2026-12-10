@@ -223,7 +223,7 @@ func _ensure_viewport(parent_node: Node, world_3d: World3D, width: int, height: 
 		_camera = Camera3D.new()
 		_camera.name = "BotVisionCamera"
 		_camera.near = 0.06
-		_camera.far = 200.0
+		_camera.far = 4000.0
 		_camera.current = true
 		_viewport.add_child(_camera)
 

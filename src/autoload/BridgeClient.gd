@@ -21,6 +21,7 @@ signal seat_updated(ev: Dictionary)
 signal room_layout_updated(ev: Dictionary)
 signal room_world_updated(ev: Dictionary)
 signal xr_world_sync(ev: Dictionary)
+signal world_asset_progress(ev: Dictionary)
 signal player_role_updated(ev: Dictionary)
 signal server_error(ev: Dictionary)
 signal chat_received(msg: Dictionary)
@@ -200,6 +201,8 @@ func _on_ws_text_received(text: String) -> void:
 			if state != null:
 				state.xr_world_sync_received.emit(data)
 			xr_world_sync.emit(data)
+		"world_asset_progress":
+			world_asset_progress.emit(data)
 		"player_role_updated":
 			if state != null:
 				state.on_ws_player_role_updated(data)
@@ -840,6 +843,15 @@ func update_room_world(action: String, world_type: Variant, world_asset_hash: St
 
 func set_world_subscribed(subscribed: bool) -> Dictionary:
 	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/world/subscribe", {"subscribed": subscribed})
+
+
+func ensure_world_asset(asset_hash: String, iv: String, size: int = 0, asset_name: String = "") -> Dictionary:
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/world/ensure", {
+		"hash": asset_hash,
+		"iv": iv,
+		"size": size,
+		"name": asset_name,
+	})
 
 
 func send_xr_world_sync(payload: Dictionary) -> Dictionary:

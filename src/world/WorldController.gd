@@ -6,6 +6,7 @@ const LocalPlayerController = preload("res://src/avatar/LocalPlayerController.gd
 const VrmAvatarController = preload("res://src/avatar/VrmAvatarController.gd")
 const OverheadHud3D = preload("res://src/world/OverheadHud3D.gd")
 const XrMeshWorld = preload("res://src/world/XrMeshWorld.gd")
+const UsdWorldSceneScript = preload("res://src/world/UsdWorldScene.gd")
 const VoiceEngine = preload("res://src/audio/VoiceEngine.gd")
 const AppStateScript = preload("res://src/autoload/AppState.gd")
 const BotPathfinder = preload("res://src/bot/BotPathfinder.gd")
@@ -38,6 +39,7 @@ var seating_guides_group: Node3D = null
 var xr_world_root: Node3D = null
 var xr_fallback_grid: MeshInstance3D = null
 var xr_mesh_world: XrMeshWorld = null
+var usd_world_scene: UsdWorldSceneScript = null
 var voice_engine: VoiceEngine = null
 var idle_camera: Camera3D = null
 var local_player: LocalPlayerController = null
@@ -65,6 +67,8 @@ var _last_xr_world_owner_id: int = -1
 var _last_xr_world_epoch: int = -1
 var _last_xr_sync_msec: int = 0
 var _last_xr_recovery_msec: int = 0
+var _active_usd_glb_hash: String = ""
+var _requested_usd_glb_hash: String = ""
 
 
 func _ready() -> void:
@@ -181,6 +185,10 @@ func _build_default_world() -> void:
 	xr_mesh_world.async_streaming_enabled = true
 	xr_mesh_world.chunks_changed.connect(_on_xr_chunks_changed)
 	xr_world_root.add_child(xr_mesh_world)
+
+	usd_world_scene = UsdWorldSceneScript.new()
+	usd_world_scene.visible = false
+	add_child(usd_world_scene)
 
 
 func _create_grid_mesh(size: int, step: float, axis_color: Color, line_color: Color) -> MeshInstance3D:
@@ -566,6 +574,7 @@ func _connect_bridge_signals() -> void:
 		client.transform_received.connect(_on_remote_transform)
 		client.vmc_received.connect(_on_remote_vmc)
 		client.voice_received.connect(_on_remote_voice)
+		client.world_asset_progress.connect(_on_world_asset_progress)
 
 
 func _on_bridge_ws_connected() -> void:
@@ -666,6 +675,8 @@ func _on_session_connected(welcome: Dictionary) -> void:
 	if client != null:
 		var want_sub := bool(state.world_subscribed) if state != null else true
 		client.set_world_subscribed(want_sub)
+	if wt == 2:
+		_sync_usd_world_from_state()
 
 	if state != null:
 		local_player.set_camera_mode(state.camera_mode)
@@ -699,6 +710,8 @@ func _on_session_disconnected(_reason: String) -> void:
 	_last_xr_world_epoch = -1
 	_last_xr_sync_msec = 0
 	_last_xr_recovery_msec = 0
+	_active_usd_glb_hash = ""
+	_requested_usd_glb_hash = ""
 	set_world_type(0)
 	_sync_xr_stats_to_state()
 	if local_player != null:
@@ -760,6 +773,8 @@ func _on_room_switched(ev: Dictionary) -> void:
 		var client := get_node_or_null("/root/BridgeClient")
 		if client != null and session_active:
 			client.set_world_subscribed(true)
+	elif wt == 2:
+		_sync_usd_world_from_state()
 
 	_assigned_seat_index = int(state.local_seat_index) if state != null else 1
 	_assigned_spawn_tf = state.local_spawn_transform if state != null else {}
@@ -837,6 +852,8 @@ func _on_room_world_updated(ev: Dictionary) -> void:
 		_last_xr_world_owner_id = -1
 		_last_xr_world_epoch = -1
 		_last_xr_sync_msec = 0
+	if wt == 2:
+		_sync_usd_world_from_state()
 	_sync_xr_stats_to_state()
 	_apply_seat_batch_to_world(ev.get("seats", null))
 	_refresh_seating_guides_from_state()
@@ -929,29 +946,153 @@ func _sync_xr_stats_to_state() -> void:
 
 
 func set_world_type(world_type: Variant) -> void:
-	var is_xr := false
-	if typeof(world_type) == TYPE_STRING:
-		var s := str(world_type).strip_edges().to_lower()
-		is_xr = (s == "xr" or s == "1")
-	else:
-		is_xr = (int(world_type) == 1)
+	var wt := AppStateScript.normalize_world_type(world_type)
+	var is_xr := (wt == 1)
+	var is_usd := (wt == 2)
 	_current_room_is_xr_world = is_xr
 	if default_world_group != null:
-		default_world_group.visible = (not is_xr) and (not _passthrough_active)
+		default_world_group.visible = (not is_xr) and (not is_usd) and (not _passthrough_active)
+	var usd_ready: bool = is_usd and usd_world_scene != null and usd_world_scene.has_world_geometry()
 	for c in _default_colliders:
 		if is_instance_valid(c):
-			c.disabled = is_xr
+			c.disabled = is_xr or usd_ready
 	if xr_world_root != null:
 		xr_world_root.visible = is_xr
 	if xr_mesh_world != null:
 		xr_mesh_world.set_collision_enabled(is_xr)
 		if not is_xr:
 			xr_mesh_world.clear()
+	if usd_world_scene != null:
+		usd_world_scene.visible = is_usd
+		if not is_usd:
+			usd_world_scene.clear()
+			_active_usd_glb_hash = ""
+			_requested_usd_glb_hash = ""
+			if sun_light != null:
+				sun_light.light_energy = 0.82
+			if world_env != null and world_env.environment != null:
+				world_env.environment.ambient_light_energy = 0.30
 	if local_player != null:
 		local_player.xr_mode = is_xr
+		local_player.set_usd_world_mode(is_usd, usd_ready, usd_world_scene.floor_min_y if usd_world_scene != null else 0.0)
 	if _bot_nav_world != null:
 		_bot_nav_world.set_xr_mode(is_xr)
 		_bot_nav_world.bump_geometry_version()
+
+
+func _sync_usd_world_from_state() -> void:
+	if usd_world_scene == null:
+		return
+	var state := get_node_or_null("/root/AppState")
+	if state == null or int(state.room_world_type) != AppStateScript.WORLD_TYPE_USD:
+		return
+	var glb_hash := str(state.room_world_glb_hash).strip_edges().to_lower()
+	var glb_iv := str(state.room_world_glb_iv).strip_edges()
+	var glb_size := int(state.room_world_glb_size)
+	var asset_name := str(state.room_world_asset_name)
+	var rot_deg: Vector3 = state.room_world_rotation_deg
+
+	if glb_hash.is_empty():
+		usd_world_scene.clear()
+		_active_usd_glb_hash = ""
+		_requested_usd_glb_hash = ""
+		set_world_type(AppStateScript.WORLD_TYPE_USD)
+		state.set_usd_world_status("unsupported", 0.0, "该 USD 房间暂未生成 Godot 配套模型 (.glb)")
+		return
+
+	if _active_usd_glb_hash == glb_hash and usd_world_scene.has_world_geometry():
+		usd_world_scene.set_world_rotation_deg(rot_deg)
+		if local_player != null:
+			local_player.set_usd_world_mode(true, true, usd_world_scene.floor_min_y)
+		state.set_usd_world_status("ready", 100.0, "")
+		return
+
+	if _requested_usd_glb_hash == glb_hash:
+		return
+
+	usd_world_scene.clear()
+	_active_usd_glb_hash = ""
+	_requested_usd_glb_hash = glb_hash
+	set_world_type(AppStateScript.WORLD_TYPE_USD)
+	state.set_usd_world_status("checking", 0.0, "正在准备 USD 世界资源...")
+	_start_ensure_usd_world(glb_hash, glb_iv, glb_size, asset_name)
+
+
+func _start_ensure_usd_world(glb_hash: String, glb_iv: String, glb_size: int, asset_name: String) -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	if client == null:
+		return
+	var resp: Dictionary = await client.ensure_world_asset(glb_hash, glb_iv, glb_size, asset_name)
+	if not is_inside_tree():
+		return
+	var state := get_node_or_null("/root/AppState")
+	if not bool(resp.get("ok", false)):
+		if _requested_usd_glb_hash == glb_hash and state != null:
+			state.set_usd_world_status("error", 0.0, "USD 世界请求失败: " + str(resp.get("error", "unknown")))
+		return
+	var d: Variant = resp.get("data", {})
+	if typeof(d) == TYPE_DICTIONARY and bool((d as Dictionary).get("ready", false)):
+		var local_path := str((d as Dictionary).get("localPath", ""))
+		if not local_path.is_empty():
+			_load_ready_usd_glb(local_path, glb_hash)
+
+
+func _on_world_asset_progress(ev: Dictionary) -> void:
+	var state := get_node_or_null("/root/AppState")
+	if not session_active or state == null or int(state.room_world_type) != AppStateScript.WORLD_TYPE_USD:
+		return
+	var h := str(ev.get("hash", "")).strip_edges().to_lower()
+	if h.is_empty() or h != _requested_usd_glb_hash:
+		return
+	var phase := str(ev.get("phase", ""))
+	var done_mb := float(ev.get("bytesDone", 0)) / (1024.0 * 1024.0)
+	var total_mb := float(ev.get("bytesTotal", 0)) / (1024.0 * 1024.0)
+	var pct := float(ev.get("percent", 0))
+	match phase:
+		"checking":
+			state.set_usd_world_status("checking", 0.0, "正在检查本地 USD 世界缓存...")
+		"downloading":
+			if total_mb > 0.0:
+				state.set_usd_world_status("downloading", pct, "正在下载 USD 世界 %.1f / %.1f MB (%d%%)" % [done_mb, total_mb, int(pct)])
+			else:
+				state.set_usd_world_status("downloading", pct, "正在下载 USD 世界 %.1f MB..." % done_mb)
+		"verifying":
+			state.set_usd_world_status("verifying", 92.0, "正在校验 USD 世界模型完整性...")
+		"decrypting":
+			state.set_usd_world_status("decrypting", 95.0, "正在解密 USD 世界模型...")
+		"ready":
+			var local_path := str(ev.get("localPath", ""))
+			if not local_path.is_empty():
+				_load_ready_usd_glb(local_path, h)
+		"error":
+			state.set_usd_world_status("error", 0.0, "USD 世界加载失败: " + str(ev.get("error", "")))
+
+
+func _load_ready_usd_glb(local_path: String, glb_hash: String) -> void:
+	if usd_world_scene == null:
+		return
+	var state := get_node_or_null("/root/AppState")
+	if not session_active or state == null or int(state.room_world_type) != AppStateScript.WORLD_TYPE_USD:
+		return
+	if _requested_usd_glb_hash != glb_hash:
+		return
+	if _active_usd_glb_hash == glb_hash and usd_world_scene.has_world_geometry():
+		return
+
+	state.set_usd_world_status("loading", 98.0, "正在加载 USD 场景与物理碰撞...")
+	var rot_deg: Vector3 = state.room_world_rotation_deg
+	var err: int = usd_world_scene.load_glb(local_path, rot_deg, glb_hash)
+	if err != OK:
+		state.set_usd_world_status("error", 0.0, "USD 场景解析失败 (err=%d)" % err)
+		return
+
+	_active_usd_glb_hash = glb_hash
+	if sun_light != null:
+		sun_light.light_energy = 0.25 if usd_world_scene.has_scene_lights else 0.72
+	if world_env != null and world_env.environment != null:
+		world_env.environment.ambient_light_energy = 0.42 if usd_world_scene.has_scene_lights else 0.48
+	set_world_type(AppStateScript.WORLD_TYPE_USD)
+	state.set_usd_world_status("ready", 100.0, "")
 
 
 func _on_voice_frame_ready(codec_flag: int, pcm_bytes: PackedByteArray) -> void:

@@ -40,6 +40,9 @@ var user_input_suppressed: bool = false
 var xr_active: bool = false
 var xr_mode: bool = false
 var xr_has_mesh: bool = false
+var usd_mode: bool = false
+var usd_has_world: bool = false
+var usd_fallback_floor_y: float = 0.0
 var xr_mesh_world: Node = null
 var xr_rig: OpenXrRigScript = null
 var xr_locomotion_solver: XrLocomotionSolverScript = XrLocomotionSolverScript.new()
@@ -117,7 +120,7 @@ func _setup_nodes() -> void:
 		camera.name = "PlayerCamera"
 		camera.fov = 60.0
 		camera.near = 0.05
-		camera.far = 300.0
+		camera.far = 4000.0
 		camera.top_level = true
 		add_child(camera)
 		_apply_camera_layers()
@@ -644,7 +647,32 @@ func _step_movement(dt: float) -> Dictionary:
 	}
 
 
+func set_usd_world_mode(enabled: bool, ready: bool, min_y: float = 0.0) -> void:
+	usd_mode = enabled
+	usd_has_world = enabled and ready
+	usd_fallback_floor_y = min_y if ready else 0.0
+
+
 func _apply_floor_safety_clamp(prev_y: float) -> void:
+	if usd_mode:
+		if not usd_has_world:
+			# Before companion GLB finishes loading, hold safely on default y=0 floor.
+			if global_position.y < 0.0:
+				global_position.y = 0.0
+				if velocity.y < 0.0:
+					velocity.y = 0.0
+				_virtual_grounded = true
+			return
+		var usd_floor_y := minf(-0.5, usd_fallback_floor_y - 1.0)
+		if global_position.y < usd_floor_y - 20.0:
+			teleport_to(Vector3(0.0, maxf(0.5, usd_fallback_floor_y + 1.0), 0.0), 0.0)
+		elif global_position.y < usd_floor_y:
+			global_position.y = usd_floor_y
+			if velocity.y < 0.0:
+				velocity.y = 0.0
+			_virtual_grounded = true
+		return
+
 	if (not xr_mode) or (not xr_has_mesh):
 		# Safety floor clamp at y=0 in default flat world or before initial XR mesh arrives
 		if global_position.y < 0.0:

@@ -19,6 +19,7 @@ signal room_layout_updated(ev: Dictionary)
 signal room_world_updated(ev: Dictionary)
 signal xr_world_sync_received(ev: Dictionary)
 signal xr_world_stats_updated()
+signal usd_world_status_changed()
 signal player_role_updated(ev: Dictionary)
 signal chat_received(msg: Dictionary)
 signal player_photo_received(photo: Dictionary)
@@ -60,6 +61,15 @@ var room_layout_type: int = 0
 var room_round_radius: float = 1.125
 var room_world_type: int = WORLD_TYPE_DEFAULT
 var room_world_asset_hash: String = ""
+var room_world_asset_name: String = ""
+var room_world_asset_kind: String = ""
+var room_world_glb_hash: String = ""
+var room_world_glb_size: int = 0
+var room_world_glb_iv: String = ""
+var room_world_rotation_deg: Vector3 = Vector3.ZERO
+var usd_world_phase: String = ""
+var usd_world_progress: float = 0.0
+var usd_world_status_text: String = ""
 var room_world_owner_player_id: int = 0
 var room_world_owner_name: String = ""
 var room_world_epoch: int = 0
@@ -174,6 +184,21 @@ func apply_bot_status(status: Variant) -> void:
 	bot_status_updated.emit(bot_status)
 
 
+static func parse_world_rotation_deg(val: Variant) -> Vector3:
+	if typeof(val) == TYPE_ARRAY:
+		var arr := val as Array
+		if arr.size() >= 3:
+			return Vector3(float(arr[0]), float(arr[1]), float(arr[2]))
+	return Vector3.ZERO
+
+
+func set_usd_world_status(phase: String, progress: float, status_text: String) -> void:
+	usd_world_phase = phase
+	usd_world_progress = clampf(progress, 0.0, 100.0)
+	usd_world_status_text = status_text
+	usd_world_status_changed.emit()
+
+
 func _apply_room_info(room_dict: Dictionary, fallback_src: Dictionary = {}) -> void:
 	room_id = int(room_dict.get("roomId", fallback_src.get("roomId", room_id)))
 	room_name = str(room_dict.get("name", fallback_src.get("roomName", room_name)))
@@ -183,6 +208,15 @@ func _apply_room_info(room_dict: Dictionary, fallback_src: Dictionary = {}) -> v
 		room_round_radius = 1.125
 	room_world_type = normalize_world_type(room_dict.get("worldType", fallback_src.get("roomWorldType", WORLD_TYPE_DEFAULT)))
 	room_world_asset_hash = str(room_dict.get("worldAssetHash", fallback_src.get("roomWorldAssetHash", "")))
+	room_world_asset_name = str(room_dict.get("worldAssetName", fallback_src.get("roomWorldAssetName", "")))
+	room_world_asset_kind = str(room_dict.get("worldAssetKind", fallback_src.get("roomWorldAssetKind", "")))
+	room_world_glb_hash = str(room_dict.get("worldGlbHash", fallback_src.get("roomWorldGlbHash", "")))
+	room_world_glb_size = int(room_dict.get("worldGlbSize", fallback_src.get("roomWorldGlbSize", 0)))
+	room_world_glb_iv = str(room_dict.get("worldGlbIv", fallback_src.get("roomWorldGlbIv", "")))
+	room_world_rotation_deg = parse_world_rotation_deg(room_dict.get("worldRotationDeg", fallback_src.get("roomWorldRotationDeg", null)))
+	usd_world_phase = ""
+	usd_world_progress = 0.0
+	usd_world_status_text = ""
 	room_world_owner_player_id = int(room_dict.get("worldOwnerPlayerId", fallback_src.get("roomWorldOwnerPlayerId", 0)))
 	room_world_owner_name = str(room_dict.get("worldOwnerName", fallback_src.get("roomWorldOwnerName", "")))
 	room_world_epoch = int(room_dict.get("worldEpoch", fallback_src.get("worldEpoch", 0)))
@@ -261,6 +295,16 @@ func _reset_room_fields() -> void:
 	room_round_radius = 1.125
 	room_world_type = WORLD_TYPE_DEFAULT
 	room_world_asset_hash = ""
+	room_world_asset_name = ""
+	room_world_asset_kind = ""
+	room_world_glb_hash = ""
+	room_world_glb_size = 0
+	room_world_glb_iv = ""
+	room_world_rotation_deg = Vector3.ZERO
+	usd_world_phase = ""
+	usd_world_progress = 0.0
+	usd_world_status_text = ""
+	usd_world_status_changed.emit()
 	room_world_owner_player_id = 0
 	room_world_owner_name = ""
 	room_world_epoch = 0
@@ -437,6 +481,17 @@ func on_ws_room_world_updated(ev: Dictionary) -> void:
 	if rid == -1 or rid == room_id:
 		room_world_type = normalize_world_type(ev.get("worldType", room_world_type))
 		room_world_asset_hash = str(ev.get("worldAssetHash", room_world_asset_hash))
+		room_world_asset_name = str(ev.get("worldAssetName", "" if room_world_type != WORLD_TYPE_USD else room_world_asset_name))
+		room_world_asset_kind = str(ev.get("worldAssetKind", "" if room_world_type != WORLD_TYPE_USD else room_world_asset_kind))
+		room_world_glb_hash = str(ev.get("worldGlbHash", "" if room_world_type != WORLD_TYPE_USD else room_world_glb_hash))
+		room_world_glb_size = int(ev.get("worldGlbSize", 0 if room_world_type != WORLD_TYPE_USD else room_world_glb_size))
+		room_world_glb_iv = str(ev.get("worldGlbIv", "" if room_world_type != WORLD_TYPE_USD else room_world_glb_iv))
+		if ev.has("worldRotationDeg"):
+			room_world_rotation_deg = parse_world_rotation_deg(ev.get("worldRotationDeg"))
+		elif room_world_type != WORLD_TYPE_USD:
+			room_world_rotation_deg = Vector3.ZERO
+		if room_world_type != WORLD_TYPE_USD:
+			set_usd_world_status("", 0.0, "")
 		room_world_owner_player_id = int(ev.get("worldOwnerPlayerId", ev.get("ownerPlayerId", 0)))
 		room_world_owner_name = str(ev.get("worldOwnerName", ev.get("ownerName", "")))
 		room_world_epoch = int(ev.get("worldEpoch", room_world_epoch))

@@ -739,7 +739,12 @@ func _add_room_card(conn: Dictionary, r: Dictionary, state: Node, show_server_ta
 	var max_p := int(r.get("maxPlayers", 7))
 	var layout_txt := "并排" if int(r.get("layoutType", 0)) == 1 else "圆桌"
 	var wt := int(r.get("worldType", 0))
-	var world_txt := "XR扫描" if wt == 1 else ("USD" if wt == 2 else "虚拟场景")
+	var world_txt := "XR扫描" if wt == 1 else "虚拟场景"
+	if wt == 2:
+		var has_glb := not str(r.get("worldGlbHash", "")).strip_edges().is_empty()
+		var w_name := str(r.get("worldAssetName", "")).strip_edges()
+		var tag := "GLB" if has_glb else "仅PICO"
+		world_txt = "USD (%s · %s)" % [w_name, tag] if not w_name.is_empty() else "USD (%s)" % tag
 	var is_current: bool = state != null and bool(state.session_connected) and state.active_server_id == sid and int(state.room_id) == rid
 
 	var card := PanelContainer.new()

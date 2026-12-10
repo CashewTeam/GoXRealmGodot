@@ -34,7 +34,7 @@ func ensure_setup() -> void:
 		camera.name = "XRCamera3D"
 		camera.cull_mask = 3
 		camera.near = 0.03
-		camera.far = 300.0
+		camera.far = 4000.0
 		camera.current = false
 		add_child(camera)
 
