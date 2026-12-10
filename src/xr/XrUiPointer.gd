@@ -21,7 +21,9 @@ const HAND_INDEX_CONFLICT_CLEAR_M: float = 0.026
 const HAND_PINCH_PREVIEW_START_M: float = 0.065
 const EXT_PINCH_ENGAGE: float = 0.75
 const EXT_PINCH_RELEASE: float = 0.45
-const CONTROLLER_TRIGGER_THRESHOLD: float = 0.7
+const CONTROLLER_TRIGGER_ENGAGE: float = 0.55
+const CONTROLLER_TRIGGER_RELEASE: float = 0.35
+const CONTROLLER_TRIGGER_THRESHOLD: float = CONTROLLER_TRIGGER_ENGAGE
 const GRIP_DRAG_ENGAGE: float = 0.75
 const GRIP_DRAG_RELEASE: float = 0.55
 const GRIP_DRAG_MIN_DIST_M: float = 0.75
@@ -33,6 +35,7 @@ const SCROLL_SPEED_MULTIPLIER: float = 18.0
 
 var _active_side: String = "right"
 var _hand_pinched: Dictionary = { "left": false, "right": false }
+var _ctrl_triggered: Dictionary = { "left": false, "right": false }
 var _prev_pressed: Dictionary = { "left": false, "right": false }
 var _last_hit_panel: XrSpatialUiPanelScript = null
 var _xr_rig: Node = null
@@ -363,9 +366,12 @@ func _sample_side(frame: Dictionary, side: String, dt: float) -> Dictionary:
 		var sm := _smooth_ray(side, "controller", raw_origin, raw_forward, dt)
 		var trigger_val := clampf(float(ctrl.get("trigger", 0.0)), 0.0, 1.0)
 		var grip_val := clampf(float(ctrl.get("grip", 0.0)), 0.0, 1.0)
-		var pressed := bool(ctrl.get("trigger_click", false)) or trigger_val > CONTROLLER_TRIGGER_THRESHOLD
+		var prev_trig := bool(_ctrl_triggered.get(side, false))
+		var analog_trig := (trigger_val >= CONTROLLER_TRIGGER_RELEASE) if prev_trig else (trigger_val >= CONTROLLER_TRIGGER_ENGAGE)
+		var pressed := bool(ctrl.get("trigger_click", false)) or analog_trig
 		var stick: Vector2 = ctrl.get("stick", Vector2.ZERO)
 		var scroll_delta := stick.y * clampf(dt, 0.0, 0.05) * SCROLL_SPEED_MULTIPLIER if absf(stick.y) > 0.2 else 0.0
+		_ctrl_triggered[side] = pressed
 		_hand_pinched[side] = false
 		_prev_pressed[side] = pressed
 		return {
@@ -422,6 +428,7 @@ func _sample_side(frame: Dictionary, side: String, dt: float) -> Dictionary:
 		else:
 			pinched = false
 
+		_ctrl_triggered[side] = false
 		_hand_pinched[side] = pinched
 		_prev_pressed[side] = pinched
 		return {
@@ -439,6 +446,7 @@ func _sample_side(frame: Dictionary, side: String, dt: float) -> Dictionary:
 		}
 
 	_smooth_state[side] = { "valid": false, "mode": "none", "origin": Vector3.ZERO, "forward": Vector3(0.0, 0.0, -1.0) }
+	_ctrl_triggered[side] = false
 	_hand_pinched[side] = false
 	_prev_pressed[side] = false
 	return {

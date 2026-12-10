@@ -131,9 +131,11 @@ func _init() -> void:
 		return
 	if not _test_disabled_and_reset():
 		return
+	if not _test_right_controller_jump_and_crouch():
+		return
 	if not _test_feedback_3d():
 		return
-	print("ALL XrLocomotion TESTS PASSED (7/7 suites)")
+	print("ALL XrLocomotion TESTS PASSED (8/8 suites)")
 	quit(0)
 
 
@@ -687,4 +689,100 @@ func _test_feedback_3d() -> bool:
 		return false
 
 	fb.free()
+	return true
+
+
+func _test_right_controller_jump_and_crouch() -> bool:
+	var solver := XrLocomotionSolverScript.new()
+
+	# 1. Right B rising edge -> jump_requested=true for one frame, no repeat while held
+	var res := solver.step(_make_input(
+		XrLocomotionSolverScript.Mode.CONTINUOUS,
+		0.02,
+		Vector3(0, 1.65, 0),
+		Quaternion.IDENTITY,
+		0.0,
+		_make_ctrl(),
+		_make_ctrl(Vector2.ZERO, Vector3.ZERO, Quaternion.IDENTITY, false, true)
+	))
+	if not _assert_eq(res["jump_requested"], true, "right B press emits jump_requested"):
+		return false
+	if not _assert_eq(res["crouch_toggle_requested"], false, "right B does not trigger crouch"):
+		return false
+
+	res = solver.step(_make_input(
+		XrLocomotionSolverScript.Mode.CONTINUOUS,
+		0.02,
+		Vector3(0, 1.65, 0),
+		Quaternion.IDENTITY,
+		0.0,
+		_make_ctrl(),
+		_make_ctrl(Vector2.ZERO, Vector3.ZERO, Quaternion.IDENTITY, false, true)
+	))
+	if not _assert_eq(res["jump_requested"], false, "holding right B does not repeat jump_requested"):
+		return false
+
+	# Release B, press A -> crouch_toggle_requested=true once
+	res = solver.step(_make_input(
+		XrLocomotionSolverScript.Mode.CONTINUOUS,
+		0.02,
+		Vector3(0, 1.65, 0),
+		Quaternion.IDENTITY,
+		0.0,
+		_make_ctrl(),
+		_make_ctrl(Vector2.ZERO, Vector3.ZERO, Quaternion.IDENTITY, true, false)
+	))
+	if not _assert_eq(res["crouch_toggle_requested"], true, "right A press emits crouch_toggle_requested"):
+		return false
+
+	res = solver.step(_make_input(
+		XrLocomotionSolverScript.Mode.CONTINUOUS,
+		0.02,
+		Vector3(0, 1.65, 0),
+		Quaternion.IDENTITY,
+		0.0,
+		_make_ctrl(),
+		_make_ctrl(Vector2.ZERO, Vector3.ZERO, Quaternion.IDENTITY, true, false)
+	))
+	if not _assert_eq(res["crouch_toggle_requested"], false, "holding right A does not repeat crouch_toggle_requested"):
+		return false
+
+	# Release both and check suppression when disabled (UI blocking) and while aiming teleport
+	solver.step(_make_input())
+	res = solver.step(_make_input(
+		XrLocomotionSolverScript.Mode.CONTINUOUS,
+		0.02,
+		Vector3(0, 1.65, 0),
+		Quaternion.IDENTITY,
+		0.0,
+		_make_ctrl(),
+		_make_ctrl(Vector2.ZERO, Vector3.ZERO, Quaternion.IDENTITY, true, true),
+		{},
+		{},
+		false
+	))
+	if not _assert_eq(res["jump_requested"], false, "disabled suppresses jump_requested") or not _assert_eq(res["crouch_toggle_requested"], false, "disabled suppresses crouch_toggle_requested"):
+		return false
+
+	# Teleport aiming suppression: aim teleport with left stick >= 0.55, then press B/A -> suppressed
+	solver.step(_make_input(
+		XrLocomotionSolverScript.Mode.TELEPORT,
+		0.02,
+		Vector3(0, 1.65, 0),
+		Quaternion.IDENTITY,
+		0.0,
+		_make_ctrl(Vector2(0.0, 0.8))
+	))
+	res = solver.step(_make_input(
+		XrLocomotionSolverScript.Mode.TELEPORT,
+		0.02,
+		Vector3(0, 1.65, 0),
+		Quaternion.IDENTITY,
+		0.0,
+		_make_ctrl(Vector2(0.0, 0.8)),
+		_make_ctrl(Vector2.ZERO, Vector3.ZERO, Quaternion.IDENTITY, true, true)
+	))
+	if not _assert_eq(res["jump_requested"], false, "teleport aiming suppresses jump_requested") or not _assert_eq(res["crouch_toggle_requested"], false, "teleport aiming suppresses crouch_toggle_requested"):
+		return false
+
 	return true

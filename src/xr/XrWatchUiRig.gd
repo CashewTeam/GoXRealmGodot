@@ -256,7 +256,7 @@ func _on_locomotion_btn_pressed() -> void:
 
 func _on_full_menu_btn_pressed() -> void:
 	set_main_menu_visible(true)
-	open_main_menu_requested.emit("")
+	open_main_menu_requested.emit("worlds")
 
 
 func _update_pill_label() -> void:
@@ -307,6 +307,8 @@ func unmount_quick_panel() -> Control:
 
 func mount_main_menu(menu: Control) -> void:
 	_ensure_rig_nodes()
+	if menu != null and menu.theme == null:
+		menu.theme = UiTheme.build_dark_theme()
 	_main_menu_panel.mount_control(menu)
 
 
@@ -420,10 +422,22 @@ func update_from_tracking(frame: Dictionary, dt: float) -> void:
 	if left_ctrl_tracked:
 		var menu_pressed := bool(left_ctrl.get("menu_pressed", false))
 		var by_pressed := bool(left_ctrl.get("by_pressed", false))
-		var edge := (menu_pressed and not _prev_left_menu_pressed) or (by_pressed and not _prev_left_by_pressed)
+		var menu_edge := menu_pressed and not _prev_left_menu_pressed
+		var y_edge := by_pressed and not _prev_left_by_pressed
 		_prev_left_menu_pressed = menu_pressed
 		_prev_left_by_pressed = by_pressed
-		if edge:
+		if y_edge:
+			if _in_room:
+				if _main_menu_visible:
+					set_main_menu_visible(false)
+					close_main_menu_requested.emit()
+				else:
+					set_menu_expanded(false)
+					set_main_menu_visible(true)
+					open_main_menu_requested.emit("worlds")
+			elif _main_menu_visible:
+				recenter_main_menu(hmd_pos, hmd_rot)
+		elif menu_edge:
 			set_menu_expanded(not _menu_expanded)
 	else:
 		_prev_left_menu_pressed = false
@@ -433,19 +447,23 @@ func update_from_tracking(frame: Dictionary, dt: float) -> void:
 	if bool(right_ctrl.get("tracked", false)):
 		var r_menu := bool(right_ctrl.get("menu_pressed", false))
 		var r_by := bool(right_ctrl.get("by_pressed", false))
-		var r_edge := (r_menu and not _prev_right_menu_pressed) or (r_by and not _prev_right_by_pressed)
+		var r_menu_edge := r_menu and not _prev_right_menu_pressed
+		var r_by_edge := r_by and not _prev_right_by_pressed
 		_prev_right_menu_pressed = r_menu
 		_prev_right_by_pressed = r_by
-		if r_edge:
-			if _in_room:
+		if _in_room:
+			# Reserve right B button strictly for in-room Jump; only Menu button toggles/closes UI here.
+			if r_menu_edge:
 				if _main_menu_visible:
 					set_main_menu_visible(false)
 					close_main_menu_requested.emit()
+				elif _menu_expanded:
+					set_menu_expanded(false)
 				else:
 					set_main_menu_visible(true)
-					open_main_menu_requested.emit("rooms")
-			elif _main_menu_visible:
-				recenter_main_menu(hmd_pos, hmd_rot)
+					open_main_menu_requested.emit("worlds")
+		elif (r_menu_edge or r_by_edge) and _main_menu_visible:
+			recenter_main_menu(hmd_pos, hmd_rot)
 	else:
 		_prev_right_menu_pressed = false
 		_prev_right_by_pressed = false

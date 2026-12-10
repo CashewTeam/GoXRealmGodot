@@ -2,6 +2,7 @@ extends SceneTree
 
 const OpenXrRigScript = preload("res://src/xr/OpenXrRig.gd")
 const PoseSolverScript = preload("res://src/xr/XrWatchPoseSolver.gd")
+const MainMenuScript = preload("res://src/ui/menu/MainMenu.gd")
 const SpatialPanelScript = preload("res://src/xr/XrSpatialUiPanel.gd")
 const WatchRigScript = preload("res://src/xr/XrWatchUiRig.gd")
 const UiPointerScript = preload("res://src/xr/XrUiPointer.gd")
@@ -61,6 +62,8 @@ func _run_all() -> void:
 	if not await _test_main_menu_grip_drag_and_right_button():
 		return
 	if not _test_ergonomic_hand_aim_helper():
+		return
+	if not await _test_y_button_and_real_main_menu_trigger_click():
 		return
 	if not await _test_rig_and_pointer_e2e():
 		return
@@ -714,7 +717,7 @@ func _test_main_menu_grip_drag_and_right_button() -> bool:
 	if not _assert_near(mm.global_position.x, 0.0, 0.02, "right by_pressed in lobby recenters MainMenu"):
 		return false
 
-	# In room: right by_pressed toggles MainMenu off and emits close_main_menu_requested
+	# In room: right B (by_pressed) is reserved for Jump (must NOT close MainMenu), while right menu_pressed & left Y toggle MainMenu
 	var close_events := [0]
 	var open_events := [0]
 	rig.close_main_menu_requested.connect(func() -> void: close_events[0] += 1)
@@ -725,14 +728,19 @@ func _test_main_menu_grip_drag_and_right_button() -> bool:
 	rig.update_from_tracking(frame, 1.0 / 90.0)
 	frame["right_controller"]["by_pressed"] = true
 	rig.update_from_tracking(frame, 1.0 / 90.0)
-	if not _assert_true(not mm.visible and close_events[0] == 1, "right by_pressed in room closes MainMenu"):
+	if not _assert_true(mm.visible and close_events[0] == 0, "right by_pressed (B) in room does not close MainMenu (reserved for Jump)"):
 		return false
 
-	frame["right_controller"]["by_pressed"] = false
+	frame["right_controller"]["menu_pressed"] = true
 	rig.update_from_tracking(frame, 1.0 / 90.0)
-	frame["right_controller"]["by_pressed"] = true
+	if not _assert_true(not mm.visible and close_events[0] == 1, "right menu_pressed in room closes MainMenu"):
+		return false
+
+	frame["right_controller"]["menu_pressed"] = false
 	rig.update_from_tracking(frame, 1.0 / 90.0)
-	if not _assert_true(mm.visible and open_events[0] == 1, "right by_pressed in room reopens MainMenu"):
+	frame["right_controller"]["menu_pressed"] = true
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	if not _assert_true(mm.visible and open_events[0] == 1, "right menu_pressed in room reopens MainMenu"):
 		return false
 
 	scene_root.queue_free()
@@ -871,19 +879,19 @@ func _test_rig_and_pointer_e2e() -> bool:
 	if not _assert_true(expanded_events.size() == 1 and expanded_events[0] == true, "watch_expanded_changed(true) emitted"):
 		return false
 
-	# 3. Left controller by_pressed edge toggles expansion off
+	# 3. Left controller menu_pressed edge toggles expansion off
 	var ctrl_frame := {
 		"hmd_tracked": true,
 		"hmd_pos": hmd_pos,
 		"hmd_rot": Quaternion.IDENTITY,
 		"floor_y": 0.0,
-		"left_controller": { "tracked": true, "grip_pos": Vector3(-0.2, 1.25, -0.35), "grip_rot": Quaternion.IDENTITY, "by_pressed": true, "menu_pressed": false },
+		"left_controller": { "tracked": true, "grip_pos": Vector3(-0.2, 1.25, -0.35), "grip_rot": Quaternion.IDENTITY, "by_pressed": false, "menu_pressed": true },
 		"right_controller": { "tracked": false },
 		"left_hand": { "tracked": false },
 		"right_hand": { "tracked": false },
 	}
 	rig.update_from_tracking(ctrl_frame, 1.0 / 90.0)
-	if not _assert_true(not rig.is_menu_expanded(), "left controller by_pressed edge toggles deck closed"):
+	if not _assert_true(not rig.is_menu_expanded(), "left controller menu_pressed edge toggles deck closed"):
 		return false
 
 	# 4. Controller aim & click switches active pointer side when left clicks
@@ -926,9 +934,162 @@ func _test_rig_and_pointer_e2e() -> bool:
 	if not _assert_true(mm_clicked[0], "controller trigger > 0.7 press+release clicks MainMenu button"):
 		return false
 
-	var unmounted_mm := rig.unmount_main_menu()
-	if unmounted_mm != null:
-		unmounted_mm.queue_free()
+	scene_root.queue_free()
+	await process_frame
+	await process_frame
+	return true
+
+
+func _test_y_button_and_real_main_menu_trigger_click() -> bool:
+	var scene_root := Node3D.new()
+	root.add_child(scene_root)
+
+	var rig := WatchRigScript.new()
+	scene_root.add_child(rig)
+	var ptr := UiPointerScript.new()
+	scene_root.add_child(ptr)
+
+	var real_menu := MainMenuScript.new()
+	rig.mount_main_menu(real_menu)
+	await process_frame
+	await process_frame
+
+	if not _assert_true(real_menu.theme != null, "mounted MainMenu preserves/receives theme in SubViewport"):
+		return false
+
+	var mm_panel := rig.get_main_menu_panel()
+	if not _assert_true(mm_panel.get_sub_viewport().render_target_update_mode == SubViewport.UPDATE_DISABLED, "hidden panel SubViewport uses UPDATE_DISABLED"):
+		return false
+
+	var opened_tabs: Array[String] = []
+	var closed_cnt := [0]
+	rig.open_main_menu_requested.connect(func(tab: String) -> void: opened_tabs.append(tab))
+	rig.close_main_menu_requested.connect(func() -> void: closed_cnt[0] += 1)
+
+	# 1. In-room left controller Y button (by_pressed) opens Lobby MainMenu ("worlds") and collapses deck
+	var hmd_pos := Vector3(0.0, 1.6, 0.0)
+	rig.set_in_room(true)
+	rig.set_menu_expanded(true)
+	rig.set_main_menu_visible(false)
+	var frame := {
+		"hmd_tracked": true,
+		"hmd_pos": hmd_pos,
+		"hmd_rot": Quaternion.IDENTITY,
+		"floor_y": 0.0,
+		"left_controller": {
+			"tracked": true,
+			"aim_pos": Vector3(-0.2, 1.4, -0.2),
+			"aim_rot": Quaternion.IDENTITY,
+			"grip_pos": Vector3(-0.2, 1.35, -0.2),
+			"grip_rot": Quaternion.IDENTITY,
+			"trigger": 0.0,
+			"grip": 0.0,
+			"trigger_click": false,
+			"by_pressed": true,
+			"menu_pressed": false,
+			"stick": Vector2.ZERO,
+		},
+		"right_controller": { "tracked": false },
+		"left_hand": { "tracked": false },
+		"right_hand": { "tracked": false },
+	}
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	if not _assert_true(rig.is_main_menu_visible() and mm_panel.visible, "in-room left Y button opens Lobby MainMenu"):
+		return false
+	if not _assert_true(not rig.is_menu_expanded(), "opening Lobby MainMenu collapses Watch Deck"):
+		return false
+	if not _assert_true(opened_tabs.size() == 1 and opened_tabs[0] == "worlds", "Y button requests worlds tab"):
+		return false
+	if not _assert_true(mm_panel.get_sub_viewport().render_target_update_mode == SubViewport.UPDATE_ALWAYS, "visible panel SubViewport uses UPDATE_ALWAYS"):
+		return false
+
+	# Press Y again -> closes MainMenu
+	frame["left_controller"]["by_pressed"] = false
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	frame["left_controller"]["by_pressed"] = true
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	if not _assert_true(not rig.is_main_menu_visible() and closed_cnt[0] == 1, "second Y button closes MainMenu in-room"):
+		return false
+
+	# Open again and test trigger confirm click on real MainMenu "设置" tab with hysteresis (0.60 engage, 0.40 hold, 0.30 release)
+	frame["left_controller"]["by_pressed"] = false
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	frame["left_controller"]["by_pressed"] = true
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	await process_frame
+	await process_frame
+
+	var settings_btn: Button = real_menu._tab_buttons["settings"]
+	var btn_vp := settings_btn.get_global_rect().get_center()
+	var vp_sz := Vector2(mm_panel.get_pixel_size())
+	var ph_sz := mm_panel.get_physical_size()
+	var target_world := mm_panel.global_transform * Vector3(((btn_vp.x / vp_sz.x) - 0.5) * ph_sz.x, (0.5 - (btn_vp.y / vp_sz.y)) * ph_sz.y, 0.0)
+
+	var aim_origin := Vector3(0.2, 1.45, -0.1)
+	var click_frame := {
+		"hmd_tracked": true,
+		"hmd_pos": hmd_pos,
+		"hmd_rot": Quaternion.IDENTITY,
+		"floor_y": 0.0,
+		"left_controller": { "tracked": false },
+		"right_controller": {
+			"tracked": true,
+			"aim_pos": aim_origin,
+			"aim_rot": PoseSolverScript.look_at_neg_z(aim_origin, target_world),
+			"grip_pos": aim_origin,
+			"grip_rot": Quaternion.IDENTITY,
+			"trigger": 0.0,
+			"grip": 0.0,
+			"trigger_click": false,
+			"by_pressed": false,
+			"menu_pressed": false,
+			"stick": Vector2.ZERO,
+		},
+		"left_hand": { "tracked": false },
+		"right_hand": { "tracked": false },
+	}
+	var res_hover := ptr.update_from_tracking(click_frame, rig.get_interactive_panels(), 0.0)
+	if not _assert_true(bool(res_hover["pointing"]) and not bool(res_hover["pressed"]), "right controller hovers real MainMenu button"):
+		return false
+	await process_frame
+
+	# Engage at 0.60 analog trigger
+	click_frame["right_controller"]["trigger"] = 0.60
+	var res_press := ptr.update_from_tracking(click_frame, rig.get_interactive_panels(), 0.0)
+	if not _assert_true(bool(res_press["pressed"]), "trigger 0.60 engages controller click"):
+		return false
+	await process_frame
+
+	# Hold at 0.40 (> 0.35 release threshold)
+	click_frame["right_controller"]["trigger"] = 0.40
+	var res_hold := ptr.update_from_tracking(click_frame, rig.get_interactive_panels(), 0.0)
+	if not _assert_true(bool(res_hold["pressed"]), "trigger 0.40 maintains click via hysteresis"):
+		return false
+	await process_frame
+
+	# Release at 0.30 (< 0.35) -> clicks settings tab!
+	click_frame["right_controller"]["trigger"] = 0.30
+	var res_rel := ptr.update_from_tracking(click_frame, rig.get_interactive_panels(), 0.0)
+	if not _assert_true(not bool(res_rel["pressed"]), "trigger 0.30 releases controller click"):
+		return false
+	await process_frame
+	if not _assert_true(real_menu._current_tab == "settings", "controller trigger confirm switches real MainMenu tab to settings (got=%s)" % real_menu._current_tab):
+		return false
+
+	# In Lobby, Y button recenters MainMenu
+	rig.set_in_room(false)
+	rig.set_main_menu_visible(true)
+	mm_panel.global_position = Vector3(2.0, 1.5, -1.35)
+	frame["left_controller"]["by_pressed"] = false
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	frame["left_controller"]["by_pressed"] = true
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	if not _assert_near(mm_panel.global_position.x, 0.0, 0.02, "left Y button recenters MainMenu in lobby"):
+		return false
+
+	var unmounted := rig.unmount_main_menu()
+	if unmounted != null:
+		unmounted.queue_free()
 
 	scene_root.queue_free()
 	await process_frame

@@ -33,6 +33,7 @@ const PRONE_CAPSULE_RADIUS := 0.22
 const STAND_HEIGHT := 1.65
 const CROUCH_HEIGHT := 1.05
 const PRONE_HEIGHT := 0.48
+const XR_CROUCH_OFFSET_Y := -0.45
 const GLOBAL_ZERO_PREV_Y_EPS := -0.05
 
 var input_enabled: bool = false
@@ -67,6 +68,7 @@ var _capsule_posture: String = ""
 var _cam_height_factor: float = 1.0
 var _third_target_y: float = 1.35
 var _first_forward_offset: float = 0.12
+var _xr_crouch_offset_y: float = 0.0
 
 var camera: Camera3D = null
 var avatar_root: Node3D = null
@@ -103,6 +105,7 @@ func _setup_nodes() -> void:
 	if avatar_root == null:
 		avatar_root = Node3D.new()
 		avatar_root.name = "AvatarRoot"
+		avatar_root.visible = input_enabled
 		add_child(avatar_root)
 
 	if avatar_ctrl == null:
@@ -134,9 +137,13 @@ func _on_avatar_changed() -> void:
 
 func set_active(enabled: bool) -> void:
 	input_enabled = enabled
+	if avatar_root != null:
+		avatar_root.visible = enabled
 	if camera != null:
 		camera.current = enabled and not xr_active
 	if not enabled:
+		if hud_3d != null:
+			hud_3d.visible = false
 		release_mouse()
 		bot_controller.stop()
 		_bot_pending_jump = false
@@ -156,6 +163,7 @@ func bind_xr_nodes(
 
 func set_xr_active(active: bool) -> void:
 	xr_active = active
+	_xr_crouch_offset_y = 0.0
 	xr_locomotion_solver.reset()
 	_last_xr_frame.clear()
 	if active:
@@ -189,7 +197,7 @@ func calibrate_xr_height() -> Dictionary:
 		return {}
 	var frame := _last_xr_frame if not _last_xr_frame.is_empty() else xr_rig.sample_tracking_frame()
 	var hmd_p: Vector3 = frame.get("hmd_pos", Vector3(0.0, global_position.y + 1.6, 0.0))
-	var fl_y: float = float(frame.get("floor_y", global_position.y))
+	var fl_y: float = global_position.y
 	return avatar_ctrl.calibrate_xr_standing(hmd_p.y, fl_y)
 
 
@@ -318,6 +326,7 @@ func teleport_to(pos: Vector3, body_yaw: float, seat_camera_yaw: Variant = null)
 	if seat_camera_yaw is float or seat_camera_yaw is int:
 		cam_yaw = float(seat_camera_yaw)
 	if xr_active and xr_rig != null:
+		_xr_crouch_offset_y = 0.0
 		xr_rig.sync_to_seat(pos, body_yaw)
 		if avatar_ctrl != null:
 			avatar_ctrl.snap_xr_body_yaw(body_yaw, xr_rig.get_hmd_world_pos())
@@ -432,6 +441,7 @@ func _step_xr_frame(dt: float) -> void:
 	var ui_pointing_panel := false
 	if xr_watch_ui != null:
 		xr_watch_ui.update_from_tracking(frame, dt)
+	xr_rig.set_controller_visuals_visible(xr_watch_ui != null and xr_watch_ui.is_main_menu_visible())
 	if xr_ui_pointer != null and xr_watch_ui != null:
 		var ptr_res := xr_ui_pointer.update_from_tracking(frame, xr_watch_ui.get_interactive_panels(), dt)
 		ui_pointing_panel = bool(ptr_res.get("pointing", false)) and ptr_res.get("hit_panel", null) != null
@@ -450,6 +460,14 @@ func _step_xr_frame(dt: float) -> void:
 		"right_hand": frame.get("right_hand", {}),
 	}, Callable(self, "_raycast_xr_teleport_surface"))
 
+	if bool(loco_res.get("crouch_toggle_requested", false)):
+		set_posture("stand" if posture == "crouch" else "crouch")
+	_xr_crouch_offset_y = lerpf(
+		_xr_crouch_offset_y,
+		XR_CROUCH_OFFSET_Y if posture == "crouch" else 0.0,
+		1.0 - exp(-12.0 * dt)
+	)
+
 	var snap_rad := float(loco_res.get("snap_turn_rad", 0.0))
 	if absf(snap_rad) > 1e-6:
 		xr_rig.apply_snap_turn(snap_rad, global_position)
@@ -460,7 +478,7 @@ func _step_xr_frame(dt: float) -> void:
 		velocity = Vector3.ZERO
 		_was_grounded = true
 		_virtual_grounded = true
-		xr_rig.sync_origin_to_player(global_position)
+		xr_rig.sync_origin_to_player(Vector3(global_position.x, global_position.y + _xr_crouch_offset_y, global_position.z))
 		xr_rig.reset_room_walk_baseline()
 	else:
 		var move_delta: Vector3 = loco_res.get("move_delta_xz", Vector3.ZERO)
@@ -469,6 +487,12 @@ func _step_xr_frame(dt: float) -> void:
 		velocity.z = total_xz.z / maxf(dt, 1e-4)
 
 		var on_ground := is_on_floor() or _virtual_grounded
+		if bool(loco_res.get("jump_requested", false)) and on_ground:
+			if posture != "stand":
+				set_posture("stand")
+			velocity.y = JUMP_VELOCITY
+			_virtual_grounded = false
+			on_ground = false
 		if not on_ground:
 			velocity.y -= GRAVITY * dt
 		elif velocity.y < 0.0:
@@ -479,9 +503,10 @@ func _step_xr_frame(dt: float) -> void:
 		_virtual_grounded = false
 		_apply_floor_safety_clamp(prev_y)
 		_was_grounded = is_on_floor() or _virtual_grounded
-		xr_rig.sync_origin_to_player(global_position)
+		xr_rig.sync_origin_to_player(Vector3(global_position.x, global_position.y + _xr_crouch_offset_y, global_position.z))
 
 	frame = xr_rig.sample_tracking_frame()
+	frame["floor_y"] = global_position.y
 	_last_xr_frame = frame
 
 	if xr_locomotion_feedback != null:

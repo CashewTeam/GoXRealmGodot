@@ -509,10 +509,14 @@ func enter_xr_mode(viewport: Viewport = null, enable_passthrough: bool = false) 
 		xr_ui_pointer.visible = true
 	if local_player != null:
 		local_player.set_xr_active(true)
-	if xr_rig != null and not session_active:
-		xr_rig.sync_origin_to_player(Vector3.ZERO)
-		if xr_watch_ui != null:
-			xr_watch_ui.recenter_main_menu(xr_rig.get_hmd_world_pos(), xr_rig.get_hmd_world_rot())
+		if not session_active:
+			local_player.set_active(false)
+	if xr_rig != null:
+		xr_rig.set_controller_visuals_visible(xr_watch_ui != null and xr_watch_ui.is_main_menu_visible())
+		if not session_active:
+			xr_rig.sync_origin_to_player(Vector3.ZERO)
+			if xr_watch_ui != null:
+				xr_watch_ui.recenter_main_menu(xr_rig.get_hmd_world_pos(), xr_rig.get_hmd_world_rot())
 	return res
 
 
@@ -556,6 +560,7 @@ func _connect_bridge_signals() -> void:
 	if state != null:
 		state.connected.connect(_on_session_connected)
 		state.disconnected.connect(_on_session_disconnected)
+		state.room_left.connect(_on_session_disconnected)
 		state.player_joined.connect(_on_player_joined)
 		state.player_left.connect(_on_player_left)
 		state.avatar_updated.connect(_on_avatar_updated)
@@ -593,6 +598,7 @@ func _process(delta: float) -> void:
 		if xr_client_active and xr_rig != null:
 			if idle_camera != null and idle_camera.current:
 				idle_camera.current = false
+			xr_rig.set_controller_visuals_visible(xr_watch_ui != null and xr_watch_ui.is_main_menu_visible())
 			var frame := xr_rig.sample_tracking_frame()
 			if xr_watch_ui != null:
 				xr_watch_ui.update_from_tracking(frame, dt)

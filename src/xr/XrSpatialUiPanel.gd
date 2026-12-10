@@ -57,9 +57,10 @@ func _ensure_nodes() -> void:
 	_viewport.name = "UiViewport"
 	_viewport.size = _pixel_size
 	_viewport.transparent_bg = true
+	_viewport.handle_input_locally = true
 	_viewport.gui_disable_input = false
 	_viewport.gui_embed_subwindows = true
-	_viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	add_child(_viewport)
 
 	_quad_mesh = QuadMesh.new()
@@ -102,7 +103,7 @@ func _sync_active_state() -> void:
 		return
 	var active := visible and (not is_inside_tree() or is_visible_in_tree())
 	_collision_shape.disabled = not active
-	_viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE if active else SubViewport.UPDATE_DISABLED
+	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if active else SubViewport.UPDATE_DISABLED
 	if not active and _is_hovered:
 		clear_hover()
 

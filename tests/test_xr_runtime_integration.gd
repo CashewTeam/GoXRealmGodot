@@ -80,6 +80,15 @@ func _test_action_map() -> void:
 			hand_has_haptic = true
 	_assert(not hand_has_haptic, "hand_interaction_ext must NOT bind haptic output")
 
+	for pi in range(am.get_interaction_profile_count()):
+		var ip_all := am.get_interaction_profile(pi)
+		if ip_all == null:
+			continue
+		for bi in range(ip_all.get_binding_count()):
+			var b_all := ip_all.get_binding(bi)
+			if b_all != null:
+				_assert(not b_all.binding_path.ends_with("/input/system/click"), "reserved /input/system/click must not be bound: " + ip_all.interaction_profile_path)
+
 
 func _test_relaunch_args() -> void:
 	var dev_args := OpenXrManagerScript.build_relaunch_args(
@@ -141,6 +150,41 @@ func _test_rig_math() -> void:
 	var frame := rig.sample_tracking_frame()
 	for k in ["hmd_tracked", "hmd_pos", "hmd_rot", "hmd_local_pos", "hmd_local_rot", "floor_y", "left_controller", "right_controller", "left_hand", "right_hand"]:
 		_assert(frame.has(k), "frame missing key: " + k)
+
+	_assert(rig.left_controller_visual != null and rig.right_controller_visual != null, "OpenXrRig attaches Quest 3 controller visuals")
+	_assert(rig.left_controller_visual.is_using_official_model() and rig.right_controller_visual.is_using_official_model(), "controller visuals load official Meta Quest Touch Plus FBX models")
+	var l_sz := rig.left_controller_visual.get_visual_bounds_size()
+	var r_sz := rig.right_controller_visual.get_visual_bounds_size()
+	var l_max := maxf(l_sz.x, maxf(l_sz.y, l_sz.z))
+	var r_max := maxf(r_sz.x, maxf(r_sz.y, r_sz.z))
+	_assert(l_max >= 0.08 and l_max <= 0.20, "left Quest 3 model scaled to real meters (got=%.4f)" % l_max)
+	_assert(r_max >= 0.08 and r_max <= 0.20, "right Quest 3 model scaled to real meters (got=%.4f)" % r_max)
+	_assert(not rig.show_controller_visuals, "show_controller_visuals defaults to false (Main UI gated)")
+	_assert(not rig.left_controller_visual.visible and not rig.right_controller_visual.visible, "controller visuals stay hidden while XR inactive")
+
+	var pitched_dir := (OpenXrRigScript.apply_controller_aim_pitch_offset(Quaternion.IDENTITY) * Vector3(0.0, 0.0, -1.0)).normalized()
+	_assert(pitched_dir.y < -0.25 and pitched_dir.z < -0.85, "apply_controller_aim_pitch_offset pitches -Z ray downward (y=%.3f)" % pitched_dir.y)
+
+	rig.set_xr_active(true)
+	rig.sync_controller_visuals(
+		{ "tracked": true, "trigger": 0.9, "grip": 0.8, "stick": Vector2(0.5, -0.5), "ax_pressed": true, "by_pressed": false, "menu_pressed": false },
+		{ "tracked": true, "trigger": 0.0, "grip": 0.0, "stick": Vector2.ZERO, "ax_pressed": false, "by_pressed": true, "menu_pressed": false }
+	)
+	_assert(not rig.left_controller_visual.visible and not rig.right_controller_visual.visible, "controller visuals stay hidden when Main UI is closed")
+
+	rig.set_controller_visuals_visible(true)
+	rig.sync_controller_visuals(
+		{ "tracked": true, "trigger": 0.9, "grip": 0.8, "stick": Vector2(0.5, -0.5), "ax_pressed": true, "by_pressed": false, "menu_pressed": false },
+		{ "tracked": true, "trigger": 0.0, "grip": 0.0, "stick": Vector2.ZERO, "ax_pressed": false, "by_pressed": true, "menu_pressed": false }
+	)
+	_assert(rig.left_controller_visual.visible and rig.right_controller_visual.visible, "sync_controller_visuals shows visuals when Main UI open and tracked")
+
+	rig.set_controller_visuals_visible(false)
+	_assert(not rig.left_controller_visual.visible and not rig.right_controller_visual.visible, "set_controller_visuals_visible(false) hides controller visuals immediately")
+
+	rig.set_xr_active(false)
+	_assert(not rig.left_controller_visual.visible and not rig.right_controller_visual.visible, "set_xr_active(false) hides controller visuals")
+
 	rig.free()
 
 
@@ -154,6 +198,23 @@ func _test_scene_integration() -> void:
 	_assert(wc.xr_ui_pointer != null, "WorldController mounts XrUiPointer")
 	_assert(not wc.xr_client_active, "default desktop boot keeps xr_client_active=false")
 	_assert(wc.idle_camera != null and wc.idle_camera.current, "default desktop boot keeps idle_camera.current=true")
+	_assert(wc.local_player != null and wc.local_player.avatar_root != null, "WorldController initializes local_player.avatar_root")
+	_assert(not wc.local_player.avatar_root.visible, "lobby idle keeps local avatar_root hidden")
+
+	# XR lobby mode (not in room) must still keep local avatar_root hidden
+	wc.local_player.set_xr_active(true)
+	wc.local_player.set_active(false)
+	_assert(not wc.local_player.avatar_root.visible, "XR lobby (not in room) hides local avatar_root")
+
+	# Entering room activates & reveals local avatar_root; room_left hides it again
+	wc._on_session_connected({"playerId": 1, "seatIndex": 1, "players": []})
+	_assert(wc.session_active and wc.local_player.avatar_root.visible, "joining room reveals local avatar_root")
+	var app_state := root.get_node_or_null("AppState")
+	if app_state != null:
+		app_state.on_ws_room_left("test_leave")
+	else:
+		wc._on_session_disconnected("test_leave")
+	_assert(not wc.session_active and not wc.local_player.avatar_root.visible, "leaving room resets session_active and hides local avatar_root")
 
 	var qp := InWorldQuickPanelScript.new()
 	wc.xr_watch_ui.mount_quick_panel(qp)

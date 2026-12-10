@@ -123,6 +123,8 @@ var _controller_teleport_aiming: bool = false
 var _last_controller_teleport_preview: Dictionary = _empty_teleport_preview()
 
 var _right_stick_turn_armed: bool = true
+var _prev_right_by_pressed: bool = false
+var _prev_right_ax_pressed: bool = false
 
 var _left_pinch_tracker := _PinchTracker.new(
 	PINCH_ENGAGE_DIST_M,
@@ -164,6 +166,8 @@ func reset() -> void:
 	_controller_teleport_aiming = false
 	_last_controller_teleport_preview = _empty_teleport_preview()
 	_right_stick_turn_armed = true
+	_prev_right_by_pressed = false
+	_prev_right_ax_pressed = false
 	_left_pinch_tracker.reset()
 	_right_pinch_tracker.reset()
 	_left_hand_pinched = false
@@ -325,6 +329,21 @@ func step(input: Dictionary, raycast_surface_cb: Callable = Callable()) -> Dicti
 		snap_turn_rad = +SNAP_TURN_RAD
 		snapped_turn_deg = -45
 		_right_stick_turn_armed = false
+
+	# 2b. Right controller B=Jump / A=Crouch toggle (suppressed while aiming teleport)
+	var jump_requested := false
+	var crouch_toggle_requested := false
+	if right_ctrl_tracked:
+		var right_by := bool(right_ctrl.get("by_pressed", false))
+		var right_ax := bool(right_ctrl.get("ax_pressed", false))
+		if not _controller_teleport_aiming:
+			jump_requested = right_by and not _prev_right_by_pressed
+			crouch_toggle_requested = right_ax and not _prev_right_ax_pressed
+		_prev_right_by_pressed = right_by
+		_prev_right_ax_pressed = right_ax
+	else:
+		_prev_right_by_pressed = false
+		_prev_right_ax_pressed = false
 
 	# 3. Right hand thumb+middle pinch 45/90-deg snap turn on release
 	if snapped_turn_deg != 0:
@@ -501,6 +520,8 @@ func step(input: Dictionary, raycast_surface_cb: Callable = Callable()) -> Dicti
 		"teleport_preview": preview,
 		"left_hand_feedback": left_hand_feedback,
 		"right_hand_feedback": right_hand_feedback,
+		"jump_requested": jump_requested,
+		"crouch_toggle_requested": crouch_toggle_requested,
 	}
 
 
@@ -593,4 +614,6 @@ static func _empty_step_result() -> Dictionary:
 		"teleport_preview": _empty_teleport_preview(),
 		"left_hand_feedback": _empty_hand_feedback(),
 		"right_hand_feedback": _empty_hand_feedback(),
+		"jump_requested": false,
+		"crouch_toggle_requested": false,
 	}

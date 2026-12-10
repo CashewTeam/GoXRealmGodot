@@ -1,6 +1,8 @@
 class_name OpenXrRig
 extends XROrigin3D
 
+const XrControllerVisual3DScript = preload("res://src/xr/XrControllerVisual3D.gd")
+
 const HAND_TRACKER_LEFT := &"/user/hand_tracker/left"
 const HAND_TRACKER_RIGHT := &"/user/hand_tracker/right"
 const CTRL_TRACKER_LEFT := &"left_hand"
@@ -8,13 +10,20 @@ const CTRL_TRACKER_RIGHT := &"right_hand"
 const POSE_AIM := &"aim_pose"
 const POSE_GRIP := &"grip_pose"
 const HAND_INTERACTION_PROFILE := "/interaction_profiles/ext/hand_interaction_ext"
+const CONTROLLER_AIM_PITCH_OFFSET_DEG: float = -18.0
 
 var camera: XRCamera3D = null
 var left_controller: XRController3D = null
 var right_controller: XRController3D = null
 var left_grip_controller: XRController3D = null
 var right_grip_controller: XRController3D = null
+var left_controller_visual: XrControllerVisual3DScript = null
+var right_controller_visual: XrControllerVisual3DScript = null
+var show_controller_visuals: bool = false
 
+var _left_aim_tip: MeshInstance3D = null
+var _right_aim_tip: MeshInstance3D = null
+var _logged_tracker_sigs: Dictionary = {}
 var _has_prev_stage_xz: bool = false
 var _prev_stage_xz: Vector3 = Vector3.ZERO
 var _setup_done: bool = false
@@ -70,6 +79,45 @@ func ensure_setup() -> void:
 		right_grip_controller.show_when_tracked = false
 		add_child(right_grip_controller)
 
+	if left_controller_visual == null:
+		left_controller_visual = XrControllerVisual3DScript.new(true)
+		left_controller_visual.name = "LeftControllerVisual"
+		left_controller_visual.visible = false
+		left_grip_controller.add_child(left_controller_visual)
+
+	if right_controller_visual == null:
+		right_controller_visual = XrControllerVisual3DScript.new(false)
+		right_controller_visual.name = "RightControllerVisual"
+		right_controller_visual.visible = false
+		right_grip_controller.add_child(right_controller_visual)
+
+	if _left_aim_tip == null:
+		_left_aim_tip = _make_aim_tip(Color(0.22, 0.86, 1.0, 1.0))
+		_left_aim_tip.name = "LeftAimTip"
+		left_controller.add_child(_left_aim_tip)
+
+	if _right_aim_tip == null:
+		_right_aim_tip = _make_aim_tip(Color(0.22, 0.94, 0.72, 1.0))
+		_right_aim_tip.name = "RightAimTip"
+		right_controller.add_child(_right_aim_tip)
+
+
+static func _make_aim_tip(col: Color) -> MeshInstance3D:
+	var inst := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = 0.0055
+	sph.height = 0.011
+	sph.radial_segments = 10
+	sph.rings = 6
+	inst.mesh = sph
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = col
+	inst.material_override = mat
+	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	inst.visible = false
+	return inst
+
 
 func set_xr_active(active: bool) -> void:
 	ensure_setup()
@@ -77,7 +125,38 @@ func set_xr_active(active: bool) -> void:
 	current = active
 	if camera != null:
 		camera.current = active
+	if not active:
+		show_controller_visuals = false
+		_logged_tracker_sigs.clear()
+		if left_controller_visual != null:
+			left_controller_visual.sync_state(false)
+		if right_controller_visual != null:
+			right_controller_visual.sync_state(false)
+		if _left_aim_tip != null:
+			_left_aim_tip.visible = false
+		if _right_aim_tip != null:
+			_right_aim_tip.visible = false
 	reset_room_walk_baseline()
+
+
+static func apply_controller_aim_pitch_offset(
+	raw_rot: Quaternion,
+	pitch_deg: float = CONTROLLER_AIM_PITCH_OFFSET_DEG
+) -> Quaternion:
+	return (raw_rot.normalized() * Quaternion(Vector3.RIGHT, deg_to_rad(pitch_deg))).normalized()
+
+
+func set_controller_visuals_visible(enabled: bool) -> void:
+	show_controller_visuals = enabled
+	if not enabled:
+		if left_controller_visual != null:
+			left_controller_visual.sync_state(false)
+		if right_controller_visual != null:
+			right_controller_visual.sync_state(false)
+		if _left_aim_tip != null:
+			_left_aim_tip.visible = false
+		if _right_aim_tip != null:
+			_right_aim_tip.visible = false
 
 
 func reset_room_walk_baseline() -> void:
@@ -197,6 +276,7 @@ func sample_tracking_frame() -> Dictionary:
 
 	var left_ctrl := _sample_controller_side(left_controller, left_grip_controller, CTRL_TRACKER_LEFT, left_hand, origin_xf, origin_rot)
 	var right_ctrl := _sample_controller_side(right_controller, right_grip_controller, CTRL_TRACKER_RIGHT, right_hand, origin_xf, origin_rot)
+	sync_controller_visuals(left_ctrl, right_ctrl)
 
 	return {
 		"hmd_tracked": hmd_tracked,
@@ -379,6 +459,47 @@ func _sample_hand_side(
 	}
 
 
+func sync_controller_visuals(left_ctrl: Dictionary, right_ctrl: Dictionary) -> void:
+	var allow := visible and show_controller_visuals
+	var l_tracked := allow and bool(left_ctrl.get("tracked", false))
+	var r_tracked := allow and bool(right_ctrl.get("tracked", false))
+	if left_controller_visual != null:
+		left_controller_visual.sync_state(
+			l_tracked,
+			float(left_ctrl.get("trigger", 0.0)),
+			float(left_ctrl.get("grip", 0.0)),
+			left_ctrl.get("stick", Vector2.ZERO) as Vector2,
+			bool(left_ctrl.get("ax_pressed", false)),
+			bool(left_ctrl.get("by_pressed", false)),
+			bool(left_ctrl.get("menu_pressed", false))
+		)
+	if right_controller_visual != null:
+		right_controller_visual.sync_state(
+			r_tracked,
+			float(right_ctrl.get("trigger", 0.0)),
+			float(right_ctrl.get("grip", 0.0)),
+			right_ctrl.get("stick", Vector2.ZERO) as Vector2,
+			bool(right_ctrl.get("ax_pressed", false)),
+			bool(right_ctrl.get("by_pressed", false)),
+			bool(right_ctrl.get("menu_pressed", false))
+		)
+	if _left_aim_tip != null:
+		_left_aim_tip.visible = l_tracked
+	if _right_aim_tip != null:
+		_right_aim_tip.visible = r_tracked
+
+
+func _find_fallback_tracker_pose(tracker_obj: Variant) -> XRPose:
+	if tracker_obj == null or not (tracker_obj is XRPositionalTracker):
+		return null
+	var pt := tracker_obj as XRPositionalTracker
+	for pose_name: StringName in [POSE_AIM, POSE_GRIP, &"aim", &"grip", &"default"]:
+		var pose := pt.get_pose(pose_name)
+		if pose != null and pose.has_tracking_data:
+			return pose
+	return null
+
+
 func _sample_controller_side(
 	aim_node: XRController3D,
 	grip_node: XRController3D,
@@ -406,12 +527,26 @@ func _sample_controller_side(
 		if tracker_obj.profile == HAND_INTERACTION_PROFILE:
 			is_hand_interaction_only = true
 
-	if aim_node != null and aim_node.get_is_active() and aim_node.get_has_tracking_data() and not is_hand_interaction_only:
-		tracked = true
-		aim_local_pos = aim_node.position * world_scale
-		aim_local_rot = aim_node.quaternion.normalized()
+	var aim_has_pose := aim_node != null and aim_node.get_is_active() and aim_node.get_has_tracking_data()
+	var grip_has_pose := grip_node != null and grip_node.get_is_active() and grip_node.get_has_tracking_data()
+	var fallback_pose: XRPose = null
+	if not is_hand_interaction_only and not aim_has_pose and not grip_has_pose:
+		fallback_pose = _find_fallback_tracker_pose(tracker_obj)
 
-		if grip_node != null and grip_node.get_has_tracking_data():
+	if not is_hand_interaction_only and (aim_has_pose or grip_has_pose or fallback_pose != null):
+		tracked = true
+		if aim_has_pose:
+			aim_local_pos = aim_node.position * world_scale
+			aim_local_rot = aim_node.quaternion.normalized()
+		elif grip_has_pose:
+			aim_local_pos = grip_node.position * world_scale
+			aim_local_rot = grip_node.quaternion.normalized()
+		else:
+			aim_local_pos = fallback_pose.transform.origin * world_scale
+			aim_local_rot = fallback_pose.transform.basis.orthonormalized().get_rotation_quaternion().normalized()
+		aim_local_rot = apply_controller_aim_pitch_offset(aim_local_rot)
+
+		if grip_has_pose:
 			grip_local_pos = grip_node.position * world_scale
 			grip_local_rot = grip_node.quaternion.normalized()
 		elif tracker_obj != null and tracker_obj is XRPositionalTracker:
@@ -426,13 +561,37 @@ func _sample_controller_side(
 			grip_local_pos = aim_local_pos
 			grip_local_rot = aim_local_rot
 
-		stick = aim_node.get_vector2(&"primary")
-		trigger = clampf(aim_node.get_float(&"trigger"), 0.0, 1.0)
-		grip = clampf(aim_node.get_float(&"grip"), 0.0, 1.0)
-		trigger_click = aim_node.is_button_pressed(&"trigger_click") or trigger > 0.85
-		ax_pressed = aim_node.is_button_pressed(&"ax_button")
-		by_pressed = aim_node.is_button_pressed(&"by_button")
-		menu_pressed = aim_node.is_button_pressed(&"menu_button")
+		if not grip_has_pose and grip_node != null:
+			var inv_scale := 1.0 / maxf(world_scale, 1e-4)
+			grip_node.position = grip_local_pos * inv_scale
+			grip_node.quaternion = grip_local_rot
+		if not aim_has_pose and aim_node != null:
+			var inv_scale_aim := 1.0 / maxf(world_scale, 1e-4)
+			aim_node.position = aim_local_pos * inv_scale_aim
+			aim_node.quaternion = aim_local_rot
+
+		if aim_node != null:
+			stick = aim_node.get_vector2(&"primary")
+			trigger = clampf(aim_node.get_float(&"trigger"), 0.0, 1.0)
+			grip = clampf(aim_node.get_float(&"grip"), 0.0, 1.0)
+			trigger_click = aim_node.is_button_pressed(&"trigger_click") or aim_node.is_button_pressed(&"trigger") or trigger >= 0.55
+			ax_pressed = aim_node.is_button_pressed(&"ax_button")
+			by_pressed = aim_node.is_button_pressed(&"by_button")
+			menu_pressed = aim_node.is_button_pressed(&"menu_button")
+
+	if visible:
+		var sig := "%s|%s|aim=%s|grip=%s|fb=%s|tracked=%s" % [
+			str(tracker_name),
+			str(tracker_obj.profile if tracker_obj != null else "null"),
+			str(aim_has_pose),
+			str(grip_has_pose),
+			str(fallback_pose != null),
+			str(tracked),
+		]
+		var key := str(tracker_name)
+		if str(_logged_tracker_sigs.get(key, "")) != sig:
+			_logged_tracker_sigs[key] = sig
+			print("[OpenXrRig] ", sig)
 
 	var aim_pos := origin_xf * aim_local_pos
 	var aim_rot := (origin_rot * aim_local_rot).normalized()
