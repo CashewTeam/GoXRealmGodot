@@ -12,6 +12,7 @@ const XrSpatialUiPanelScript = preload("res://src/xr/XrSpatialUiPanel.gd")
 
 signal watch_expanded_changed(expanded: bool)
 signal open_main_menu_requested(tab_id: String)
+signal close_main_menu_requested()
 signal locomotion_mode_changed(mode: int)
 signal calibrate_height_requested()
 signal exit_xr_requested()
@@ -62,6 +63,8 @@ var _current_root_pos: Vector3 = Vector3.ZERO
 var _last_anchor_source: int = AnchorSource.NONE
 var _prev_left_menu_pressed: bool = false
 var _prev_left_by_pressed: bool = false
+var _prev_right_menu_pressed: bool = false
+var _prev_right_by_pressed: bool = false
 var _last_hmd_pos: Vector3 = Vector3(0.0, 1.6, 0.0)
 var _last_hmd_rot: Quaternion = Quaternion.IDENTITY
 
@@ -109,6 +112,7 @@ func _ensure_rig_nodes() -> void:
 
 	_main_menu_panel = XrSpatialUiPanelScript.new()
 	_main_menu_panel.name = "MainMenuFloatingPanel"
+	_main_menu_panel.grip_repositionable = true
 	_main_menu_panel.configure(Vector2i(1280, 800), Vector2(1.45, 0.91))
 	_main_menu_panel.position = Vector3(0.0, 1.50, -MAIN_MENU_DISTANCE_M)
 	_main_menu_panel.quaternion = XrWatchPoseSolverScript.look_at_pos_z(
@@ -404,6 +408,13 @@ func recenter_main_menu(hmd_pos: Vector3, hmd_rot: Quaternion) -> void:
 func update_from_tracking(frame: Dictionary, dt: float) -> void:
 	_ensure_rig_nodes()
 
+	var hmd_tracked := bool(frame.get("hmd_tracked", false))
+	var hmd_pos: Vector3 = frame.get("hmd_pos", _last_hmd_pos)
+	var hmd_rot: Quaternion = frame.get("hmd_rot", _last_hmd_rot)
+	if hmd_tracked:
+		_last_hmd_pos = hmd_pos
+		_last_hmd_rot = hmd_rot
+
 	var left_ctrl: Dictionary = frame.get("left_controller", {})
 	var left_ctrl_tracked := bool(left_ctrl.get("tracked", false))
 	if left_ctrl_tracked:
@@ -418,12 +429,26 @@ func update_from_tracking(frame: Dictionary, dt: float) -> void:
 		_prev_left_menu_pressed = false
 		_prev_left_by_pressed = false
 
-	var hmd_tracked := bool(frame.get("hmd_tracked", false))
-	var hmd_pos: Vector3 = frame.get("hmd_pos", _last_hmd_pos)
-	var hmd_rot: Quaternion = frame.get("hmd_rot", _last_hmd_rot)
-	if hmd_tracked:
-		_last_hmd_pos = hmd_pos
-		_last_hmd_rot = hmd_rot
+	var right_ctrl: Dictionary = frame.get("right_controller", {})
+	if bool(right_ctrl.get("tracked", false)):
+		var r_menu := bool(right_ctrl.get("menu_pressed", false))
+		var r_by := bool(right_ctrl.get("by_pressed", false))
+		var r_edge := (r_menu and not _prev_right_menu_pressed) or (r_by and not _prev_right_by_pressed)
+		_prev_right_menu_pressed = r_menu
+		_prev_right_by_pressed = r_by
+		if r_edge:
+			if _in_room:
+				if _main_menu_visible:
+					set_main_menu_visible(false)
+					close_main_menu_requested.emit()
+				else:
+					set_main_menu_visible(true)
+					open_main_menu_requested.emit("rooms")
+			elif _main_menu_visible:
+				recenter_main_menu(hmd_pos, hmd_rot)
+	else:
+		_prev_right_menu_pressed = false
+		_prev_right_by_pressed = false
 
 	if _main_menu_visible and _main_menu_needs_placement and hmd_tracked:
 		recenter_main_menu(hmd_pos, hmd_rot)

@@ -189,8 +189,11 @@ func sample_tracking_frame() -> Dictionary:
 		var ts := iface.get_tracking_status()
 		hmd_tracked = (ts != XRInterface.XR_NOT_TRACKING)
 
-	var left_hand := _sample_hand_side(HAND_TRACKER_LEFT, origin_xf, origin_rot)
-	var right_hand := _sample_hand_side(HAND_TRACKER_RIGHT, origin_xf, origin_rot)
+	var left_hand := _sample_hand_side(HAND_TRACKER_LEFT, origin_xf, origin_rot, hmd_local_pos, hmd_local_rot, true)
+	var right_hand := _sample_hand_side(HAND_TRACKER_RIGHT, origin_xf, origin_rot, hmd_local_pos, hmd_local_rot, false)
+
+	_apply_hand_interaction_ext_overlay(left_controller, CTRL_TRACKER_LEFT, left_hand, origin_xf, origin_rot)
+	_apply_hand_interaction_ext_overlay(right_controller, CTRL_TRACKER_RIGHT, right_hand, origin_xf, origin_rot)
 
 	var left_ctrl := _sample_controller_side(left_controller, left_grip_controller, CTRL_TRACKER_LEFT, left_hand, origin_xf, origin_rot)
 	var right_ctrl := _sample_controller_side(right_controller, right_grip_controller, CTRL_TRACKER_RIGHT, right_hand, origin_xf, origin_rot)
@@ -209,7 +212,105 @@ func sample_tracking_frame() -> Dictionary:
 	}
 
 
-func _sample_hand_side(tracker_name: StringName, origin_xf: Transform3D, origin_rot: Quaternion) -> Dictionary:
+func trigger_haptic(side: String, frequency: float = 0.0, amplitude: float = 0.25, duration_sec: float = 0.025) -> void:
+	ensure_setup()
+	var is_left := (side == "left")
+	var ctrl: XRController3D = left_controller if is_left else right_controller
+	var tracker_name: StringName = CTRL_TRACKER_LEFT if is_left else CTRL_TRACKER_RIGHT
+	if ctrl == null or not ctrl.get_is_active() or not ctrl.get_has_tracking_data():
+		return
+	var tracker_obj := XRServer.get_tracker(tracker_name)
+	if tracker_obj != null and tracker_obj.profile == HAND_INTERACTION_PROFILE:
+		return
+	ctrl.trigger_haptic_pulse(&"haptic", frequency, clampf(amplitude, 0.0, 1.0), maxf(duration_sec, 0.005), 0.0)
+
+
+static func _joint_origin(joint_val: Variant) -> Vector3:
+	if joint_val is Transform3D:
+		return (joint_val as Transform3D).origin
+	if joint_val is Vector3:
+		return joint_val as Vector3
+	return Vector3.ZERO
+
+
+static func compute_ergonomic_hand_aim_local(
+	joints_local: Dictionary,
+	hmd_local_pos: Vector3,
+	hmd_local_rot: Quaternion,
+	is_left: bool
+) -> Dictionary:
+	var aim_local_origin := Vector3.ZERO
+	if joints_local.has(XRHandTracker.HAND_JOINT_THUMB_TIP) and joints_local.has(XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP):
+		var thumb_pos := _joint_origin(joints_local[XRHandTracker.HAND_JOINT_THUMB_TIP])
+		var index_pos := _joint_origin(joints_local[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP])
+		aim_local_origin = (thumb_pos + index_pos) * 0.5
+	elif joints_local.has(XRHandTracker.HAND_JOINT_PALM):
+		aim_local_origin = _joint_origin(joints_local[XRHandTracker.HAND_JOINT_PALM])
+	elif joints_local.has(XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL):
+		aim_local_origin = _joint_origin(joints_local[XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL])
+	elif joints_local.has(XRHandTracker.HAND_JOINT_WRIST):
+		aim_local_origin = _joint_origin(joints_local[XRHandTracker.HAND_JOINT_WRIST])
+
+	var palm_dir := Vector3(0.0, 0.0, -1.0)
+	if joints_local.has(XRHandTracker.HAND_JOINT_WRIST) and joints_local.has(XRHandTracker.HAND_JOINT_MIDDLE_FINGER_METACARPAL):
+		var dir := _joint_origin(joints_local[XRHandTracker.HAND_JOINT_MIDDLE_FINGER_METACARPAL]) - _joint_origin(joints_local[XRHandTracker.HAND_JOINT_WRIST])
+		if dir.length_squared() > 1e-6:
+			palm_dir = dir.normalized()
+
+	var shoulder_offset := Vector3(-0.18 if is_left else 0.18, -0.22, 0.05)
+	var shoulder_local := hmd_local_pos + hmd_local_rot.normalized() * shoulder_offset
+	var shoulder_vec := aim_local_origin - shoulder_local
+	var aim_local_forward := palm_dir
+	var aim_source := "wrist_metacarpal"
+	if shoulder_vec.length() > 0.12:
+		var blended := shoulder_vec.normalized() * 0.65 + palm_dir * 0.35
+		if blended.length_squared() > 1e-6:
+			aim_local_forward = blended.normalized()
+			aim_source = "shoulder_palm_blend"
+
+	return {
+		"origin": aim_local_origin,
+		"forward": aim_local_forward,
+		"aim_source": aim_source,
+	}
+
+
+func _apply_hand_interaction_ext_overlay(
+	aim_node: XRController3D,
+	tracker_name: StringName,
+	hand_data: Dictionary,
+	origin_xf: Transform3D,
+	origin_rot: Quaternion
+) -> void:
+	var tracker_obj := XRServer.get_tracker(tracker_name)
+	if tracker_obj == null or tracker_obj.profile != HAND_INTERACTION_PROFILE:
+		return
+	if aim_node == null or not aim_node.get_is_active() or not aim_node.get_has_tracking_data():
+		return
+
+	hand_data["tracked"] = true
+	var aim_local_pos := aim_node.position * world_scale
+	var aim_local_rot := aim_node.quaternion.normalized()
+	var aim_local_fwd := (aim_local_rot * Vector3(0.0, 0.0, -1.0)).normalized()
+	hand_data["aim_local_origin"] = aim_local_pos
+	hand_data["aim_local_forward"] = aim_local_fwd
+	hand_data["aim_origin"] = origin_xf * aim_local_pos
+	hand_data["aim_forward"] = (origin_rot * aim_local_fwd).normalized()
+	hand_data["ext_aim_valid"] = true
+	hand_data["aim_source"] = "hand_interaction_ext"
+	var pinch_val := clampf(aim_node.get_float(&"trigger"), 0.0, 1.0)
+	hand_data["ext_pinch_value"] = pinch_val
+	hand_data["ext_pinch_pressed"] = aim_node.is_button_pressed(&"trigger_click") or pinch_val > 0.75
+
+
+func _sample_hand_side(
+	tracker_name: StringName,
+	origin_xf: Transform3D,
+	origin_rot: Quaternion,
+	hmd_local_pos: Vector3,
+	hmd_local_rot: Quaternion,
+	is_left: bool
+) -> Dictionary:
 	var joints_world: Dictionary = {}
 	var joints_local: Dictionary = {}
 	var empty := {
@@ -220,6 +321,10 @@ func _sample_hand_side(tracker_name: StringName, origin_xf: Transform3D, origin_
 		"aim_forward": Vector3(0.0, 0.0, -1.0),
 		"aim_local_origin": Vector3.ZERO,
 		"aim_local_forward": Vector3(0.0, 0.0, -1.0),
+		"ext_aim_valid": false,
+		"ext_pinch_value": 0.0,
+		"ext_pinch_pressed": false,
+		"aim_source": "none",
 	}
 
 	var tracker := XRServer.get_tracker(tracker_name)
@@ -252,19 +357,9 @@ func _sample_hand_side(tracker_name: StringName, origin_xf: Transform3D, origin_
 	if not joints_world.has(XRHandTracker.HAND_JOINT_WRIST):
 		return empty
 
-	var aim_local_origin := Vector3.ZERO
-	if joints_local.has(XRHandTracker.HAND_JOINT_PALM):
-		aim_local_origin = (joints_local[XRHandTracker.HAND_JOINT_PALM] as Transform3D).origin
-	elif joints_local.has(XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL):
-		aim_local_origin = (joints_local[XRHandTracker.HAND_JOINT_INDEX_FINGER_METACARPAL] as Transform3D).origin
-	else:
-		aim_local_origin = (joints_local[XRHandTracker.HAND_JOINT_WRIST] as Transform3D).origin
-
-	var aim_local_forward := Vector3(0.0, 0.0, -1.0)
-	if joints_local.has(XRHandTracker.HAND_JOINT_MIDDLE_FINGER_METACARPAL):
-		var dir := (joints_local[XRHandTracker.HAND_JOINT_MIDDLE_FINGER_METACARPAL] as Transform3D).origin - (joints_local[XRHandTracker.HAND_JOINT_WRIST] as Transform3D).origin
-		if dir.length_squared() > 1e-6:
-			aim_local_forward = dir.normalized()
+	var aim_res := compute_ergonomic_hand_aim_local(joints_local, hmd_local_pos, hmd_local_rot, is_left)
+	var aim_local_origin: Vector3 = aim_res["origin"]
+	var aim_local_forward: Vector3 = aim_res["forward"]
 
 	var aim_origin := origin_xf * aim_local_origin
 	var aim_forward := (origin_rot * aim_local_forward).normalized()
@@ -277,6 +372,10 @@ func _sample_hand_side(tracker_name: StringName, origin_xf: Transform3D, origin_
 		"aim_forward": aim_forward,
 		"aim_local_origin": aim_local_origin,
 		"aim_local_forward": aim_local_forward,
+		"ext_aim_valid": false,
+		"ext_pinch_value": 0.0,
+		"ext_pinch_pressed": false,
+		"aim_source": str(aim_res.get("aim_source", "wrist_metacarpal")),
 	}
 
 

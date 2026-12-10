@@ -1,5 +1,6 @@
 extends SceneTree
 
+const OpenXrRigScript = preload("res://src/xr/OpenXrRig.gd")
 const PoseSolverScript = preload("res://src/xr/XrWatchPoseSolver.gd")
 const SpatialPanelScript = preload("res://src/xr/XrSpatialUiPanel.gd")
 const WatchRigScript = preload("res://src/xr/XrWatchUiRig.gd")
@@ -48,6 +49,18 @@ func _run_all() -> void:
 	if not _test_left_controller_grip_to_wrist():
 		return
 	if not await _test_spatial_panel_mapping_and_mount():
+		return
+	if not await _test_analytic_ray_intersection():
+		return
+	if not await _test_click_deadzone_and_slider_drag():
+		return
+	if not await _test_controller_and_hand_scrolling():
+		return
+	if not await _test_dual_hand_hover_switch_and_haptics():
+		return
+	if not await _test_main_menu_grip_drag_and_right_button():
+		return
+	if not _test_ergonomic_hand_aim_helper():
 		return
 	if not await _test_rig_and_pointer_e2e():
 		return
@@ -326,6 +339,427 @@ func _test_spatial_panel_mapping_and_mount() -> bool:
 	scene_root.queue_free()
 	await process_frame
 	await process_frame
+	return true
+
+
+func _test_analytic_ray_intersection() -> bool:
+	var scene_root := Node3D.new()
+	root.add_child(scene_root)
+	await process_frame
+
+	# Scaled parent (0.5 like WristContainer) + rotated panel
+	var parent_holder := Node3D.new()
+	parent_holder.scale = Vector3(0.5, 0.5, 0.5)
+	scene_root.add_child(parent_holder)
+
+	var p_near := SpatialPanelScript.new()
+	p_near.configure(Vector2i(400, 200), Vector2(2.0, 1.0)) # world size 1.0m x 0.5m
+	parent_holder.add_child(p_near)
+	p_near.global_position = Vector3(0.0, 1.5, -1.0)
+	p_near.global_basis = Basis(Quaternion(Vector3.UP, deg_to_rad(30.0))).scaled(Vector3(0.5, 0.5, 0.5))
+
+	var p_far := SpatialPanelScript.new()
+	p_far.configure(Vector2i(400, 200), Vector2(2.0, 1.0))
+	scene_root.add_child(p_far)
+	p_far.global_position = Vector3(0.0, 1.5, -2.0)
+
+	await process_frame
+
+	var origin := Vector3(0.0, 1.5, 0.0)
+	var front_hit := p_near.intersect_ray(origin, Vector3(0.0, 0.0, -1.0), 4.0, false)
+	if not _assert_true(not front_hit.is_empty(), "analytic front hit succeeds on scaled+rotated panel"):
+		return false
+	if not _assert_near(float(front_hit["distance"]), 1.0, 0.002, "analytic world distance ignores parent 0.5 scale"):
+		return false
+	if not _assert_near((front_hit["viewport_pos"] as Vector2).x, 200.0, 0.5, "center hit maps to viewport center x"):
+		return false
+
+	# Backface rejection from behind panel
+	var back_hit := p_near.intersect_ray(Vector3(0.0, 1.5, -3.0), Vector3(0.0, 0.0, 1.0), 4.0, false)
+	if not _assert_true(back_hit.is_empty(), "analytic ray rejects back-facing panel hit"):
+		return false
+
+	# Miss outside bounds
+	var miss_hit := p_near.intersect_ray(Vector3(0.8, 1.5, 0.0), Vector3(0.0, 0.0, -1.0), 4.0, false)
+	if not _assert_true(miss_hit.is_empty(), "analytic ray outside scaled bounds misses"):
+		return false
+
+	# Pointer picks closest of two overlapping panels immediately without physics ticks
+	var ptr := UiPointerScript.new()
+	scene_root.add_child(ptr)
+	var frame := {
+		"hmd_tracked": true,
+		"hmd_pos": origin,
+		"hmd_rot": Quaternion.IDENTITY,
+		"left_controller": { "tracked": false },
+		"right_controller": {
+			"tracked": true,
+			"aim_pos": origin,
+			"aim_rot": Quaternion.IDENTITY,
+			"grip_pos": origin,
+			"grip_rot": Quaternion.IDENTITY,
+			"trigger": 0.0,
+			"grip": 0.0,
+			"trigger_click": false,
+			"stick": Vector2.ZERO,
+		},
+		"left_hand": { "tracked": false },
+		"right_hand": { "tracked": false },
+	}
+	var ptr_res := ptr.update_from_tracking(frame, [p_far, p_near], 0.0)
+	if not _assert_true(bool(ptr_res["pointing"]) and ptr_res["hit_panel"] == p_near, "pointer picks closest panel analytically on first frame"):
+		return false
+
+	scene_root.queue_free()
+	await process_frame
+	await process_frame
+	return true
+
+
+func _test_click_deadzone_and_slider_drag() -> bool:
+	var scene_root := Node3D.new()
+	root.add_child(scene_root)
+	await process_frame
+
+	var panel := SpatialPanelScript.new()
+	panel.configure(Vector2i(400, 200), Vector2(2.0, 1.0)) # 200 px per meter
+	scene_root.add_child(panel)
+	panel.global_position = Vector3(0.0, 0.0, -1.0)
+
+	var ui := Control.new()
+	var vbox := VBoxContainer.new()
+	vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	ui.add_child(vbox)
+
+	var btn := Button.new()
+	btn.text = "JitterTest"
+	btn.custom_minimum_size = Vector2(360, 80)
+	vbox.add_child(btn)
+
+	var slider := HSlider.new()
+	slider.min_value = 0.0
+	slider.max_value = 100.0
+	slider.step = 1.0
+	slider.value = 50.0
+	slider.custom_minimum_size = Vector2(360, 60)
+	vbox.add_child(slider)
+
+	panel.mount_control(ui)
+	var clicks := [0]
+	btn.pressed.connect(func() -> void: clicks[0] += 1)
+	await process_frame
+	await process_frame
+
+	# 1. Button press with ~10px jitter (< 14px deadzone) must still click
+	var btn_world := Vector3(0.0, 0.25, -1.0) # ~y=50px
+	var jitter_world := Vector3(0.05, 0.25, -1.0) # +10px x jitter
+	panel.dispatch_pointer(btn_world, true, true, false, 0.0, false)
+	await process_frame
+	panel.dispatch_pointer(jitter_world, true, false, false, 0.0, false)
+	await process_frame
+	panel.dispatch_pointer(jitter_world, false, false, true, 0.0, false)
+	await process_frame
+	if not _assert_true(clicks[0] == 1, "button press + 10px jitter still clicks button"):
+		return false
+
+	# 2. HSlider drag past 14px deadzone updates slider value
+	var slider_mid := Vector3(0.0, -0.05, -1.0)
+	var slider_right := Vector3(0.50, -0.05, -1.0) # +100px
+	panel.dispatch_pointer(slider_mid, false, false, false, 0.0, false)
+	await process_frame
+	panel.dispatch_pointer(slider_mid, true, true, false, 0.0, false)
+	await process_frame
+	panel.dispatch_pointer(slider_right, true, false, false, 0.0, false)
+	await process_frame
+	panel.dispatch_pointer(slider_right, false, false, true, 0.0, false)
+	await process_frame
+	if not _assert_true(slider.value > 65.0, "HSlider drag past deadzone increases value (got=%f)" % slider.value):
+		return false
+
+	scene_root.queue_free()
+	await process_frame
+	await process_frame
+	return true
+
+
+func _test_controller_and_hand_scrolling() -> bool:
+	var scene_root := Node3D.new()
+	root.add_child(scene_root)
+	await process_frame
+
+	var panel := SpatialPanelScript.new()
+	panel.configure(Vector2i(400, 300), Vector2(1.0, 0.75)) # 400 px per meter
+	scene_root.add_child(panel)
+	panel.global_position = Vector3(0.0, 0.0, -1.0)
+
+	var scroll := ScrollContainer.new()
+	scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(list)
+
+	var btn_clicks := [0]
+	for i in range(18):
+		var b := Button.new()
+		b.text = "Row %d" % i
+		b.custom_minimum_size = Vector2(340, 48)
+		b.mouse_filter = Control.MOUSE_FILTER_PASS
+		b.pressed.connect(func() -> void: btn_clicks[0] += 1)
+		list.add_child(b)
+
+	panel.mount_control(scroll)
+	await process_frame
+	await process_frame
+
+	# 1. Controller stick scroll down (negative scroll_delta -> WHEEL_DOWN)
+	var center_pt := Vector3(0.0, 0.0, -1.0)
+	for _i in range(4):
+		panel.dispatch_pointer(center_pt, false, false, false, -1.2, false)
+		await process_frame
+	var stick_scroll := scroll.scroll_vertical
+	if not _assert_true(stick_scroll > 0, "controller stick scroll_delta scrolls ScrollContainer (got=%d)" % stick_scroll):
+		return false
+
+	# Reset scroll to 0
+	scroll.scroll_vertical = 0
+	await process_frame
+
+	# 2. Bare-hand pinch-drag upward swipe -> scrolls ScrollContainer DOWN without clicking row button
+	panel.dispatch_pointer(Vector3(0.0, -0.05, -1.0), true, true, false, 0.0, true)
+	await process_frame
+	panel.dispatch_pointer(Vector3(0.0, 0.08, -1.0), true, false, false, 0.0, true) # +52px upward swipe
+	await process_frame
+	panel.dispatch_pointer(Vector3(0.0, 0.16, -1.0), true, false, false, 0.0, true) # +32px more
+	await process_frame
+	panel.dispatch_pointer(Vector3(0.0, 0.16, -1.0), false, false, true, 0.0, true)
+	await process_frame
+	if not _assert_true(scroll.scroll_vertical > 0, "bare-hand vertical pinch-drag scrolls ScrollContainer (got=%d)" % scroll.scroll_vertical):
+		return false
+	if not _assert_true(btn_clicks[0] == 0, "bare-hand pinch-drag scroll cancels button click (clicks=%d)" % btn_clicks[0]):
+		return false
+
+	scene_root.queue_free()
+	await process_frame
+	await process_frame
+	return true
+
+
+func _test_dual_hand_hover_switch_and_haptics() -> bool:
+	var scene_root := Node3D.new()
+	root.add_child(scene_root)
+	await process_frame
+
+	var panel := SpatialPanelScript.new()
+	panel.configure(Vector2i(400, 200), Vector2(1.0, 0.5))
+	scene_root.add_child(panel)
+	panel.global_position = Vector3(0.0, 1.5, -1.2)
+
+	var ptr := UiPointerScript.new()
+	scene_root.add_child(ptr)
+
+	var haptics: Array = []
+	ptr.haptic_callback = func(side: String, amp: float, dur: float) -> void:
+		haptics.append({ "side": side, "amp": amp, "dur": dur })
+
+	# Both controllers tracked; pointer starts on right (aiming away), left aims directly at panel -> auto-switch to left!
+	var away_rot := PoseSolverScript.look_at_neg_z(Vector3(0.2, 1.5, 0.0), Vector3(3.0, 1.5, 0.0))
+	var panel_rot := PoseSolverScript.look_at_neg_z(Vector3(-0.2, 1.5, 0.0), panel.global_position)
+	var frame := {
+		"hmd_tracked": true,
+		"hmd_pos": Vector3(0.0, 1.6, 0.0),
+		"hmd_rot": Quaternion.IDENTITY,
+		"left_controller": {
+			"tracked": true,
+			"aim_pos": Vector3(-0.2, 1.5, 0.0),
+			"aim_rot": panel_rot,
+			"grip_pos": Vector3(-0.2, 1.5, 0.0),
+			"grip_rot": Quaternion.IDENTITY,
+			"trigger": 0.0,
+			"grip": 0.0,
+			"trigger_click": false,
+			"stick": Vector2.ZERO,
+		},
+		"right_controller": {
+			"tracked": true,
+			"aim_pos": Vector3(0.2, 1.5, 0.0),
+			"aim_rot": away_rot,
+			"grip_pos": Vector3(0.2, 1.5, 0.0),
+			"grip_rot": Quaternion.IDENTITY,
+			"trigger": 0.0,
+			"grip": 0.0,
+			"trigger_click": false,
+			"stick": Vector2.ZERO,
+		},
+		"left_hand": { "tracked": false },
+		"right_hand": { "tracked": false },
+	}
+	var hover_res := ptr.update_from_tracking(frame, [panel], 0.0)
+	if not _assert_true(bool(hover_res["pointing"]) and hover_res["active_side"] == "left", "inactive left hand aiming at panel auto-switches active_side"):
+		return false
+	if not _assert_true(haptics.size() == 1 and haptics[0]["side"] == "left", "hover-enter fires controller haptic"):
+		return false
+
+	# Left presses trigger -> locked to left even if right now aims at panel
+	frame["left_controller"]["trigger"] = 0.9
+	frame["right_controller"]["aim_rot"] = PoseSolverScript.look_at_neg_z(Vector3(0.2, 1.5, 0.0), panel.global_position)
+	var press_res := ptr.update_from_tracking(frame, [panel], 0.0)
+	if not _assert_true(press_res["active_side"] == "left" and bool(press_res["pressed"]), "pressed left hand stays active"):
+		return false
+	if not _assert_true(haptics.size() == 2 and float(haptics[1]["amp"]) >= 0.25, "trigger press fires click haptic"):
+		return false
+
+	# Bare hand with hand_interaction_ext pinch (no skeleton tips) clicks cleanly WITHOUT controller haptics
+	haptics.clear()
+	var ext_btn := Button.new()
+	ext_btn.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	panel.mount_control(ext_btn)
+	var ext_clicked := [false]
+	ext_btn.pressed.connect(func() -> void: ext_clicked[0] = true)
+	await process_frame
+
+	var hand_dir := (panel.global_position - Vector3(0.15, 1.5, -0.1)).normalized()
+	var ext_frame := {
+		"hmd_tracked": true,
+		"hmd_pos": Vector3(0.0, 1.6, 0.0),
+		"hmd_rot": Quaternion.IDENTITY,
+		"left_controller": { "tracked": false },
+		"right_controller": { "tracked": false },
+		"left_hand": { "tracked": false },
+		"right_hand": {
+			"tracked": true,
+			"joints_world": {},
+			"aim_origin": Vector3(0.15, 1.5, -0.1),
+			"aim_forward": hand_dir,
+			"ext_pinch_value": 0.9,
+			"ext_pinch_pressed": true,
+		},
+	}
+	var ext_press := ptr.update_from_tracking(ext_frame, [panel], 0.0)
+	if not _assert_true(bool(ext_press["pointing"]) and bool(ext_press["pressed"]) and ext_press["input_mode"] == "hand", "hand_interaction_ext pinch engages hand press"):
+		return false
+	await process_frame
+	ext_frame["right_hand"]["ext_pinch_value"] = 0.0
+	ext_frame["right_hand"]["ext_pinch_pressed"] = false
+	ptr.update_from_tracking(ext_frame, [panel], 0.0)
+	await process_frame
+	if not _assert_true(ext_clicked[0], "hand_interaction_ext pinch press+release clicks button"):
+		return false
+	if not _assert_true(haptics.is_empty(), "bare-hand input must not trigger controller haptics"):
+		return false
+
+	scene_root.queue_free()
+	await process_frame
+	await process_frame
+	return true
+
+
+func _test_main_menu_grip_drag_and_right_button() -> bool:
+	var scene_root := Node3D.new()
+	root.add_child(scene_root)
+
+	var rig := WatchRigScript.new()
+	scene_root.add_child(rig)
+	var ptr := UiPointerScript.new()
+	scene_root.add_child(ptr)
+	await process_frame
+
+	var hmd_pos := Vector3(0.0, 1.6, 0.0)
+	rig.set_in_room(false)
+	rig.set_main_menu_visible(true)
+	var frame := {
+		"hmd_tracked": true,
+		"hmd_pos": hmd_pos,
+		"hmd_rot": Quaternion.IDENTITY,
+		"floor_y": 0.0,
+		"left_controller": { "tracked": false },
+		"right_controller": {
+			"tracked": true,
+			"aim_pos": Vector3(0.2, 1.5, 0.0),
+			"aim_rot": PoseSolverScript.look_at_neg_z(Vector3(0.2, 1.5, 0.0), Vector3(0.0, 1.55, -1.35)),
+			"grip_pos": Vector3(0.2, 1.5, 0.0),
+			"grip_rot": Quaternion.IDENTITY,
+			"trigger": 0.0,
+			"grip": 0.0,
+			"trigger_click": false,
+			"by_pressed": false,
+			"menu_pressed": false,
+			"stick": Vector2.ZERO,
+		},
+		"left_hand": { "tracked": false },
+		"right_hand": { "tracked": false },
+	}
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	var mm := rig.get_main_menu_panel()
+	var initial_x := mm.global_position.x
+
+	# Hold right grip > 0.75 while rotating right controller rightward -> MainMenuFloatingPanel follows!
+	frame["right_controller"]["grip"] = 0.9
+	frame["right_controller"]["aim_rot"] = PoseSolverScript.look_at_neg_z(Vector3(0.2, 1.5, 0.0), Vector3(0.0, 1.55, -1.35))
+	ptr.update_from_tracking(frame, rig.get_interactive_panels(), 0.0) # snap ray & start grip drag
+	frame["right_controller"]["aim_rot"] = PoseSolverScript.look_at_neg_z(Vector3(0.2, 1.5, 0.0), Vector3(0.9, 1.55, -1.10))
+	var drag_res := ptr.update_from_tracking(frame, rig.get_interactive_panels(), 0.0) # dt=0 snaps smoothed ray immediately
+	if not _assert_true(bool(drag_res.get("grip_dragging", false)), "grip > 0.75 starts grip_dragging on MainMenuFloatingPanel"):
+		return false
+	if not _assert_true(mm.global_position.x > initial_x + 0.1, "grip drag moves MainMenuFloatingPanel toward right ray"):
+		return false
+	var mm_front := (mm.global_basis.get_rotation_quaternion() * Vector3(0.0, 0.0, 1.0)).normalized()
+	if not _assert_true(mm_front.dot((hmd_pos - mm.global_position).normalized()) > 0.95, "grip-dragged MainMenu still faces HMD"):
+		return false
+
+	# Right controller by_pressed in Lobby recenters MainMenu back in front of HMD
+	frame["right_controller"]["grip"] = 0.0
+	ptr.update_from_tracking(frame, rig.get_interactive_panels(), 0.016)
+	frame["right_controller"]["by_pressed"] = true
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	if not _assert_near(mm.global_position.x, 0.0, 0.02, "right by_pressed in lobby recenters MainMenu"):
+		return false
+
+	# In room: right by_pressed toggles MainMenu off and emits close_main_menu_requested
+	var close_events := [0]
+	var open_events := [0]
+	rig.close_main_menu_requested.connect(func() -> void: close_events[0] += 1)
+	rig.open_main_menu_requested.connect(func(_tab: String) -> void: open_events[0] += 1)
+
+	rig.set_in_room(true)
+	frame["right_controller"]["by_pressed"] = false
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	frame["right_controller"]["by_pressed"] = true
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	if not _assert_true(not mm.visible and close_events[0] == 1, "right by_pressed in room closes MainMenu"):
+		return false
+
+	frame["right_controller"]["by_pressed"] = false
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	frame["right_controller"]["by_pressed"] = true
+	rig.update_from_tracking(frame, 1.0 / 90.0)
+	if not _assert_true(mm.visible and open_events[0] == 1, "right by_pressed in room reopens MainMenu"):
+		return false
+
+	scene_root.queue_free()
+	await process_frame
+	await process_frame
+	return true
+
+
+func _test_ergonomic_hand_aim_helper() -> bool:
+	var joints := {
+		XRHandTracker.HAND_JOINT_WRIST: Transform3D(Basis.IDENTITY, Vector3(0.15, 1.32, -0.32)),
+		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_METACARPAL: Transform3D(Basis.IDENTITY, Vector3(0.15, 1.34, -0.39)),
+		XRHandTracker.HAND_JOINT_THUMB_TIP: Transform3D(Basis.IDENTITY, Vector3(0.14, 1.38, -0.44)),
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP: Transform3D(Basis.IDENTITY, Vector3(0.16, 1.38, -0.44)),
+	}
+	var aim := OpenXrRigScript.compute_ergonomic_hand_aim_local(
+		joints,
+		Vector3(0.0, 1.6, 0.0),
+		Quaternion.IDENTITY,
+		false
+	)
+	if not _assert_vec3_near(aim["origin"], Vector3(0.15, 1.38, -0.44), 1e-4, "ergonomic aim origin uses thumb-index midpoint"):
+		return false
+	if not _assert_true(str(aim["aim_source"]) == "shoulder_palm_blend", "ergonomic aim blends shoulder and palm"):
+		return false
+	if not _assert_true((aim["forward"] as Vector3).z < -0.5 and is_equal_approx((aim["forward"] as Vector3).length(), 1.0), "ergonomic forward points forward & normalized"):
+		return false
 	return true
 
 

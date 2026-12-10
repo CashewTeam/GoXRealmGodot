@@ -752,6 +752,8 @@ func enter_xr_mode() -> void:
 	if watch_ui != null:
 		if not watch_ui.open_main_menu_requested.is_connected(_on_xr_open_main_menu_requested):
 			watch_ui.open_main_menu_requested.connect(_on_xr_open_main_menu_requested)
+		if not watch_ui.close_main_menu_requested.is_connected(_on_xr_close_main_menu_requested):
+			watch_ui.close_main_menu_requested.connect(_on_xr_close_main_menu_requested)
 		if not watch_ui.exit_xr_requested.is_connected(exit_xr_mode):
 			watch_ui.exit_xr_requested.connect(exit_xr_mode)
 
@@ -811,3 +813,10 @@ func _on_xr_open_main_menu_requested(tab_id: String) -> void:
 	if world_ctrl != null and world_ctrl.xr_watch_ui != null:
 		world_ctrl.xr_watch_ui.set_menu_expanded(false)
 		world_ctrl.xr_watch_ui.set_main_menu_visible(true)
+
+
+func _on_xr_close_main_menu_requested() -> void:
+	if _main_menu != null:
+		_main_menu.close_menu()
+	if world_ctrl != null and world_ctrl.xr_watch_ui != null:
+		world_ctrl.xr_watch_ui.set_main_menu_visible(false)

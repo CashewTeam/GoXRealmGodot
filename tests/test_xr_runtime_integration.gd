@@ -39,20 +39,46 @@ func _test_action_map() -> void:
 	_assert(am.get_action_set_count() >= 1, "action_set count >= 1")
 	var aset := am.find_action_set("default")
 	_assert(aset != null, "default action set present")
-	_assert(aset.get_action_count() == 9, "default action set has 9 actions")
+	_assert(aset.get_action_count() == 10, "default action set has 10 actions")
+	var haptic_act: OpenXRAction = null
+	for act_var: Variant in aset.get_actions():
+		if act_var is OpenXRAction and (act_var as OpenXRAction).resource_name == "haptic":
+			haptic_act = act_var as OpenXRAction
+			break
+	_assert(haptic_act != null, "default action set has haptic action")
+	_assert(haptic_act != null and int(haptic_act.action_type) == 4, "haptic action type == 4 (haptic output)")
 
-	var expected_profiles := [
+	var physical_profiles := [
 		"/interaction_profiles/valve/index_controller",
 		"/interaction_profiles/htc/vive_controller",
 		"/interaction_profiles/oculus/touch_controller",
 		"/interaction_profiles/bytedance/pico4_controller",
 		"/interaction_profiles/khr/simple_controller",
-		"/interaction_profiles/ext/hand_interaction_ext",
 	]
-	for p in expected_profiles:
+	for p in physical_profiles:
 		var ip := am.find_interaction_profile(p)
 		_assert(ip != null, "missing profile: " + p)
-		_assert(ip.get_binding_count() >= 10, "profile has bindings: " + p)
+		_assert(ip.get_binding_count() >= 12, "profile has bindings: " + p)
+		var has_l_haptic := false
+		var has_r_haptic := false
+		for bi in range(ip.get_binding_count()):
+			var bp := ip.get_binding(bi)
+			if bp != null and bp.action != null and bp.action.resource_name == "haptic":
+				if bp.binding_path == "/user/hand/left/output/haptic":
+					has_l_haptic = true
+				elif bp.binding_path == "/user/hand/right/output/haptic":
+					has_r_haptic = true
+		_assert(has_l_haptic and has_r_haptic, "profile missing left/right haptic output bindings: " + p)
+
+	var hand_ip := am.find_interaction_profile("/interaction_profiles/ext/hand_interaction_ext")
+	_assert(hand_ip != null, "missing profile: /interaction_profiles/ext/hand_interaction_ext")
+	_assert(hand_ip.get_binding_count() >= 10, "hand_interaction_ext has bindings")
+	var hand_has_haptic := false
+	for bi in range(hand_ip.get_binding_count()):
+		var bp := hand_ip.get_binding(bi)
+		if bp != null and bp.action != null and bp.action.resource_name == "haptic":
+			hand_has_haptic = true
+	_assert(not hand_has_haptic, "hand_interaction_ext must NOT bind haptic output")
 
 
 func _test_relaunch_args() -> void:

@@ -483,6 +483,7 @@ func _build_xr_nodes() -> void:
 	xr_ui_pointer = XrUiPointerScript.new()
 	xr_ui_pointer.name = "XrUiPointer"
 	xr_ui_pointer.visible = false
+	xr_ui_pointer.bind_xr_rig(xr_rig)
 	add_child(xr_ui_pointer)
 
 	if local_player != null:
