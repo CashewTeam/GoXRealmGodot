@@ -23,6 +23,8 @@ var _curr_bone_quats: Dictionary = {} # bone_name -> Quaternion
 var _target_hips_pos: Vector3 = Vector3(0.0, 0.9, 0.0)
 var _target_bone_quats: Dictionary = {} # bone_name -> Quaternion
 var _has_evaluated: bool = false
+var _time_since_gait: float = 99.0
+var _last_gait_phase: float = 0.0
 
 
 func _init(custom_anim_set: Dictionary = {}) -> void:
@@ -63,7 +65,7 @@ static func _evaluate_wave(phase: float, wave_shape: String) -> float:
 			return sin(phase)
 
 
-static func _accumulate_waves(base_val: Variant, waves_val: Variant, phase: float) -> Vector3:
+static func _accumulate_waves(base_val: Variant, waves_val: Variant, phase: float, amp_scale: float = 1.0) -> Vector3:
 	var x := 0.0
 	var y := 0.0
 	var z := 0.0
@@ -81,7 +83,7 @@ static func _accumulate_waves(base_val: Variant, waves_val: Variant, phase: floa
 			var offset := float(w.get("phaseOffset", 0.0))
 			var amp := float(w.get("amp", 0.0))
 			var shape := str(w.get("wave", "sin"))
-			var delta := amp * _evaluate_wave(phase * freq_mul + offset, shape)
+			var delta := amp * amp_scale * _evaluate_wave(phase * freq_mul + offset, shape)
 			var axis := str(w.get("axis", "x"))
 			if axis == "x":
 				x += delta
@@ -103,6 +105,8 @@ func reset(state_name: String = "idle") -> void:
 	_curr_bone_quats.clear()
 	_target_bone_quats.clear()
 	_has_evaluated = false
+	_time_since_gait = 99.0
+	_last_gait_phase = 0.0
 
 
 func lookup_transition_duration(from_state: String, to_state: String) -> float:
@@ -145,7 +149,8 @@ func resolve_state(input: Dictionary, dt: float) -> String:
 		return "jumpAir"
 
 	_jump_start_timer = 0.0
-	var moving := move_speed > 0.2
+	var was_moving := current_state == "walk" or current_state == "run" or current_state == "crouchWalk" or current_state == "proneCrawl"
+	var moving := move_speed > (0.14 if was_moving else 0.28)
 
 	if posture == "prone":
 		_land_timer = 0.0
@@ -164,7 +169,8 @@ func resolve_state(input: Dictionary, dt: float) -> String:
 
 	if not moving:
 		return "idle"
-	if is_sprinting or move_speed > 5.0:
+	var run_thresh := 4.5 if current_state == "run" else 5.2
+	if is_sprinting or move_speed > run_thresh:
 		return "run"
 	return "walk"
 
@@ -174,7 +180,8 @@ func evaluate_pose(
 	phase: float,
 	rest_hips_pos: Vector3,
 	look_pitch: float,
-	out_quats: Dictionary
+	out_quats: Dictionary,
+	wave_amp_scale: float = 1.0
 ) -> Vector3:
 	var states_dict: Dictionary = anim_set.get("states", {})
 	var clip: Dictionary = states_dict.get(state_name, states_dict.get("idle", {}))
@@ -183,7 +190,7 @@ func evaluate_pose(
 		return rest_hips_pos
 
 	var hips_spec: Dictionary = clip.get("hipsPosition", {})
-	var h_delta := _accumulate_waves(hips_spec.get("offset", null), hips_spec.get("waves", null), phase)
+	var h_delta := _accumulate_waves(hips_spec.get("offset", null), hips_spec.get("waves", null), phase, wave_amp_scale)
 	var y_scale := float(hips_spec.get("yScale", 1.0))
 	var out_hips := Vector3(
 		rest_hips_pos.x + h_delta.x,
@@ -196,7 +203,7 @@ func evaluate_pose(
 	if typeof(bones_dict) == TYPE_DICTIONARY:
 		for bone_key in (bones_dict as Dictionary).keys():
 			var track: Dictionary = bones_dict[bone_key]
-			var rot_vec := _accumulate_waves(track.get("base", null), track.get("waves", null), phase)
+			var rot_vec := _accumulate_waves(track.get("base", null), track.get("waves", null), phase, wave_amp_scale)
 			out_quats[str(bone_key)] = quat_from_euler_xyz(rot_vec.x, rot_vec.y, rot_vec.z)
 
 	var hand_profiles: Variant = anim_set.get("handProfiles", {})
@@ -250,18 +257,32 @@ func update(
 
 		var prev_gait := str(prev_clip.get("syncPhaseGroup", ""))
 		var next_gait := str(next_clip.get("syncPhaseGroup", ""))
+		var keep_recent_gait := next_gait == "gait" and _time_since_gait <= 0.45
 		if prev_gait.is_empty() or prev_gait != next_gait:
-			state_phase = 0.0
+			state_phase = _last_gait_phase if keep_recent_gait else 0.0
 		current_state = next_state
 
 	var active_clip: Dictionary = states_dict.get(current_state, states_dict.get("idle", {}))
+	var in_gait := str(active_clip.get("syncPhaseGroup", "")) == "gait"
+	if in_gait:
+		_time_since_gait = 0.0
+	else:
+		_time_since_gait = minf(99.0, _time_since_gait + safe_dt)
+
 	var freq := float(active_clip.get("freq", 2.0))
 	var speed_scale := float(active_clip.get("speedFreqScale", 0.0))
 	var move_speed := maxf(0.0, float(input.get("move_speed", 0.0)))
-	state_phase += safe_dt * (freq + speed_scale * move_speed)
+	var cadence_scale := 1.0
+	var wave_amp_scale := 1.0
+	if current_state == "walk":
+		cadence_scale = clampf(0.45 + 0.55 * (move_speed / 3.6), 0.45, 1.0)
+		wave_amp_scale = clampf(0.35 + 0.65 * (move_speed / 2.8), 0.35, 1.0)
+	state_phase += safe_dt * (freq + speed_scale * move_speed) * cadence_scale
+	if in_gait:
+		_last_gait_phase = state_phase
 
 	var look_pitch := float(input.get("look_pitch", 0.0))
-	_target_hips_pos = evaluate_pose(current_state, state_phase, rest_hips_pos, look_pitch, _target_bone_quats)
+	_target_hips_pos = evaluate_pose(current_state, state_phase, rest_hips_pos, look_pitch, _target_bone_quats, wave_amp_scale)
 
 	var alpha := 1.0
 	if _blend_duration > 0.0 and _blend_elapsed < _blend_duration:

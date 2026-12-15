@@ -6,6 +6,12 @@ const BotPathfinder = preload("res://src/bot/BotPathfinder.gd")
 const ARRIVAL_STOP_RADIUS: float = 0.12
 const ARRIVAL_SLOW_RADIUS: float = 0.85
 const FOLLOW_HYSTERESIS: float = 0.18
+const FOLLOW_STOP_TOLERANCE: float = 0.08
+const FOLLOW_RESUME_HYSTERESIS: float = 0.40
+const FOLLOW_SLOW_RADIUS: float = 1.20
+const FOLLOW_SPRINT_ENTER_DIST: float = 3.20
+const FOLLOW_SPRINT_EXIT_DIST: float = 2.10
+const FOLLOW_MIN_APPROACH_SPEED: float = 0.55
 const WAYPOINT_REACH_RADIUS: float = 0.30
 const REPLAN_GOAL_SHIFT: float = 0.65
 const REPLAN_COOLDOWN_SEC: float = 0.45
@@ -32,6 +38,10 @@ var _path_blocked: bool = false
 var _stuck_timer: float = 0.0
 var _last_progress_pos: Variant = null # Vector3 or null
 var _teleport_cooldown: float = 0.0
+var _follow_prev_target: Variant = null # Vector3 or null
+var _follow_vel_xz: Vector2 = Vector2.ZERO
+var _follow_sample_accum: float = 0.0
+var _follow_sprinting: bool = false
 
 var _joy_x: float = 0.0
 var _joy_z: float = 0.0
@@ -63,6 +73,33 @@ func _reset_navigation_state() -> void:
 	_path_blocked = false
 	_stuck_timer = 0.0
 	_last_progress_pos = null
+	_follow_prev_target = null
+	_follow_vel_xz = Vector2.ZERO
+	_follow_sample_accum = 0.0
+	_follow_sprinting = false
+
+
+func _update_follow_target_velocity(target: Vector3, dt: float) -> void:
+	if not (_follow_prev_target is Vector3):
+		_follow_prev_target = target
+		_follow_vel_xz = Vector2.ZERO
+		_follow_sample_accum = 0.0
+		return
+	var prev: Vector3 = _follow_prev_target
+	_follow_sample_accum += dt
+	var move_delta := Vector2(target.x - prev.x, target.z - prev.z)
+	if move_delta.length_squared() > 1e-6 or _follow_sample_accum >= 0.12:
+		var sample_dt := maxf(_follow_sample_accum, 0.016)
+		var inst_vel := move_delta / sample_dt
+		var inst_speed := inst_vel.length()
+		if inst_speed > 8.0:
+			inst_vel = inst_vel * (8.0 / inst_speed)
+		var vel_alpha := 1.0 - exp(-sample_dt / 0.16)
+		_follow_vel_xz = _follow_vel_xz.lerp(inst_vel, vel_alpha)
+		if _follow_vel_xz.length_squared() < 1e-4 and move_delta.length_squared() <= 1e-6:
+			_follow_vel_xz = Vector2.ZERO
+		_follow_prev_target = target
+		_follow_sample_accum = 0.0
 
 
 func _effective_teleport_distance() -> float:
@@ -350,6 +387,9 @@ func step(dt: float, ctx: Dictionary) -> Dictionary:
 		if not (target_var is Vector3):
 			return _idle_output()
 		var target: Vector3 = target_var
+		_update_follow_target_velocity(target, safe_dt)
+		var walk_speed := maxf(0.1, float(ctx.get("walk_speed", 3.6)))
+
 		var dx := target.x - local_pos.x
 		var dy := target.y - local_pos.y
 		var dz := target.z - local_pos.z
@@ -358,17 +398,31 @@ func step(dt: float, ctx: Dictionary) -> Dictionary:
 		var face_yaw := atan2(dx, dz) if dist > 1e-3 else local_yaw
 		var target_head_y := target.y + 1.48
 		var look_pitch := clampf(-atan2(target_head_y - eye_y, maxf(0.25, dist)), -1.2, 1.2)
+		var target_away_speed := ((_follow_vel_xz.x * dx + _follow_vel_xz.y * dz) / dist) if dist > 1e-4 else 0.0
 
 		var has_clear_line := true
 		if nav_world != null:
 			var seg_clear := nav_world.can_traverse_segment(local_pos.x, local_pos.y, local_pos.z, target.x, target.z, posture_height, 0.0)
 			has_clear_line = bool(seg_clear.get("passable", false))
 
-		if dist <= follow_distance + FOLLOW_HYSTERESIS and absf(dy) <= 1.2 and has_clear_line:
+		var direct_level := absf(dy) <= 1.2 and has_clear_line
+		var should_hold_arrived := false
+		if direct_level:
+			if arrived:
+				should_hold_arrived = dist <= follow_distance + FOLLOW_RESUME_HYSTERESIS
+			else:
+				var target_moving_away := target_away_speed > 0.22
+				var too_close := dist <= maxf(0.45, follow_distance - 0.15)
+				should_hold_arrived = too_close or (dist <= follow_distance + FOLLOW_STOP_TOLERANCE and not target_moving_away)
+
+		if should_hold_arrived:
 			arrived = true
+			_follow_sprinting = false
 			_stuck_timer = 0.0
 			_last_progress_pos = local_pos
 			_path_blocked = false
+			_waypoints.clear()
+			_waypoint_index = 0
 			return {
 				"world_move_x": 0.0,
 				"world_move_z": 0.0,
@@ -385,7 +439,14 @@ func step(dt: float, ctx: Dictionary) -> Dictionary:
 		var stuck := false
 		if nav_world != null:
 			stuck = _update_stuck_progress(local_pos, safe_dt)
-			_ensure_navigation_path(nav_world, local_pos, target, follow_distance, posture_height, stuck)
+			if direct_level:
+				# Clear line of sight: steer directly toward the live target instead of stale 0.45s waypoints.
+				_waypoints.clear()
+				_waypoint_index = 0
+				_path_blocked = false
+				_last_planned_goal = target
+			else:
+				_ensure_navigation_path(nav_world, local_pos, target, follow_distance, posture_height, stuck)
 
 		var tp_threshold := _effective_teleport_distance()
 		var needs_dist_tp := dist_3d >= tp_threshold
@@ -434,8 +495,15 @@ func step(dt: float, ctx: Dictionary) -> Dictionary:
 		var steer_x := target.x
 		var steer_z := target.z
 		var is_final_leg := true
-		if nav_world != null:
+		if nav_world != null and not direct_level:
 			var wp: Variant = _advance_waypoint(local_pos)
+			if wp is Vector3:
+				var wp_v: Vector3 = wp
+				var wp_dist := BotPathfinder.hypot2(wp_v.x - local_pos.x, wp_v.z - local_pos.z)
+				if _waypoint_index >= _waypoints.size() - 1 and wp_dist <= WAYPOINT_REACH_RADIUS and dist > follow_distance + FOLLOW_STOP_TOLERANCE:
+					_replan_cooldown = 0.0
+					_ensure_navigation_path(nav_world, local_pos, target, follow_distance, posture_height, true)
+					wp = _advance_waypoint(local_pos)
 			if wp is Vector3:
 				steer_x = (wp as Vector3).x
 				steer_z = (wp as Vector3).z
@@ -460,8 +528,25 @@ func step(dt: float, ctx: Dictionary) -> Dictionary:
 		var dir_x := step_dx / step_dist
 		var dir_z := step_dz / step_dist
 		var remaining := maxf(0.0, dist - follow_distance)
-		var speed_mult := clampf(remaining / ARRIVAL_SLOW_RADIUS, 0.3, 1.0) if (is_final_leg and remaining < ARRIVAL_SLOW_RADIUS) else 1.0
-		var should_sprint := sprint or remaining > 3.0
+		if sprint:
+			_follow_sprinting = true
+		elif _follow_sprinting:
+			if remaining < FOLLOW_SPRINT_EXIT_DIST:
+				_follow_sprinting = false
+		else:
+			if remaining > FOLLOW_SPRINT_ENTER_DIST:
+				_follow_sprinting = true
+		var should_sprint := _follow_sprinting
+
+		var speed_mult := 1.0
+		if is_final_leg and not should_sprint:
+			var ff_speed := clampf(target_away_speed, 0.0, walk_speed)
+			var gap_ratio := clampf(remaining / FOLLOW_SLOW_RADIUS, 0.0, 1.0)
+			var desired_speed := clampf(ff_speed + gap_ratio * (walk_speed - ff_speed * 0.65), 0.0, walk_speed)
+			if remaining > FOLLOW_STOP_TOLERANCE and desired_speed < FOLLOW_MIN_APPROACH_SPEED:
+				desired_speed = minf(walk_speed, FOLLOW_MIN_APPROACH_SPEED)
+			speed_mult = clampf(desired_speed / walk_speed, 0.0, 1.0)
+
 		var move_yaw := face_yaw if (is_final_leg and has_clear_line) else atan2(dir_x, dir_z)
 		return {
 			"world_move_x": dir_x,

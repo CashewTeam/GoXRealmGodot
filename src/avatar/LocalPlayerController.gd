@@ -82,6 +82,7 @@ var bot_look_pitch: float = 0.0
 var bot_nav_world: BotPathfinder.BotNavWorld = null
 var get_remote_player_pos_cb: Callable = Callable()
 var _bot_pending_jump: bool = false
+var _bot_horiz_vel: Vector2 = Vector2.ZERO
 
 
 func _ready() -> void:
@@ -147,6 +148,7 @@ func set_active(enabled: bool) -> void:
 		release_mouse()
 		bot_controller.stop()
 		_bot_pending_jump = false
+		_bot_horiz_vel = Vector2.ZERO
 
 
 func bind_xr_nodes(
@@ -208,6 +210,7 @@ func set_bot_control_active(active: bool) -> void:
 		release_mouse()
 	else:
 		_bot_pending_jump = false
+		_bot_horiz_vel = Vector2.ZERO
 
 
 func set_bot_move_command(cmd: Dictionary) -> Dictionary:
@@ -318,6 +321,7 @@ func release_mouse() -> void:
 func teleport_to(pos: Vector3, body_yaw: float, seat_camera_yaw: Variant = null) -> void:
 	global_position = pos
 	velocity = Vector3.ZERO
+	_bot_horiz_vel = Vector2.ZERO
 	_was_grounded = true
 	_virtual_grounded = false
 	if avatar_root != null:
@@ -536,15 +540,18 @@ func _step_movement(dt: float) -> Dictionary:
 		_sync_collision_capsule_to_posture()
 	var is_moving := false
 	var is_sprinting := false
+	var bot_sprint_cmd := false
 	var active_speed := 0.0
 	var wants_jump := false
 
 	if bot_control_active:
+		var base_walk_speed := PRONE_SPEED if posture == "prone" else (CROUCH_SPEED if posture == "crouch" else WALK_SPEED)
 		var bot_out := bot_controller.step(dt, {
 			"local_pos": global_position,
 			"local_yaw": get_body_yaw(),
 			"eye_height": get_eye_height(),
 			"posture_height": get_posture_height(),
+			"walk_speed": base_walk_speed,
 			"nav_world": bot_nav_world,
 			"get_player_pos": get_remote_player_pos_cb,
 		})
@@ -562,19 +569,29 @@ func _step_movement(dt: float) -> Dictionary:
 			wants_jump = _bot_pending_jump
 			_bot_pending_jump = false
 		else:
-			var bot_sprint := bool(bot_out.get("sprint", false))
-			var base_speed := PRONE_SPEED if posture == "prone" else (CROUCH_SPEED if posture == "crouch" else (SPRINT_SPEED if bot_sprint else WALK_SPEED))
+			bot_sprint_cmd = bool(bot_out.get("sprint", false))
+			var base_speed := PRONE_SPEED if posture == "prone" else (CROUCH_SPEED if posture == "crouch" else (SPRINT_SPEED if bot_sprint_cmd else WALK_SPEED))
 			var mult := float(bot_out.get("speed_multiplier", 0.0))
-			active_speed = base_speed * mult
-			velocity.x = float(bot_out.get("world_move_x", 0.0)) * active_speed
-			velocity.z = float(bot_out.get("world_move_z", 0.0)) * active_speed
-			is_moving = absf(velocity.x) > 0.01 or absf(velocity.z) > 0.01
-			is_sprinting = bot_sprint and is_moving and posture == "stand"
+			var desired_speed := base_speed * mult
+			var desired_vel := Vector2(
+				float(bot_out.get("world_move_x", 0.0)) * desired_speed,
+				float(bot_out.get("world_move_z", 0.0)) * desired_speed
+			)
+			var smooth_rate := 11.0 if desired_speed < 0.05 else 9.0
+			var v_alpha := 1.0 - exp(-smooth_rate * dt)
+			_bot_horiz_vel = _bot_horiz_vel.lerp(desired_vel, v_alpha)
+			if desired_speed < 0.05 and _bot_horiz_vel.length() < 0.04:
+				_bot_horiz_vel = Vector2.ZERO
+			velocity.x = _bot_horiz_vel.x
+			velocity.z = _bot_horiz_vel.y
+			active_speed = _bot_horiz_vel.length()
+			is_moving = active_speed > 0.01
+			is_sprinting = bot_sprint_cmd and active_speed > (WALK_SPEED + 0.6) and posture == "stand"
 
 			var target_body_yaw: Variant = bot_out.get("target_body_yaw", null)
 			if target_body_yaw != null and avatar_root != null:
 				var target_q := Quaternion(Vector3.UP, float(target_body_yaw))
-				avatar_root.quaternion = avatar_root.quaternion.slerp(target_q, 1.0 - exp(-14.0 * dt))
+				avatar_root.quaternion = avatar_root.quaternion.slerp(target_q, 1.0 - exp(-10.0 * dt))
 
 			var target_cam_yaw: Variant = bot_out.get("target_cam_yaw", null)
 			if target_cam_yaw != null:
@@ -652,6 +669,10 @@ func _step_movement(dt: float) -> Dictionary:
 
 	var prev_y := global_position.y
 	move_and_slide()
+	if bot_control_active:
+		_bot_horiz_vel = Vector2(velocity.x, velocity.z)
+		active_speed = _bot_horiz_vel.length()
+		is_sprinting = bot_sprint_cmd and active_speed > (WALK_SPEED + 0.6) and posture == "stand"
 	_virtual_grounded = false
 	_apply_floor_safety_clamp(prev_y)
 

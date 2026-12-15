@@ -22,6 +22,8 @@ func _init() -> void:
 		return
 	if not _test_seed_san_animation_and_vmc():
 		return
+	if not _test_gait_hysteresis_and_slow_walk():
+		return
 	print("ALL CharacterAnimator TESTS PASSED")
 	quit(0)
 
@@ -99,4 +101,55 @@ func _test_seed_san_animation_and_vmc() -> bool:
 		return false
 
 	av.root.free()
+	return true
+
+
+func _test_gait_hysteresis_and_slow_walk() -> bool:
+	var anim := CharacterAnimatorScript.new()
+
+	# 1. Hysteresis prevents idle <-> walk chatter around 0.20 m/s
+	var s0 := anim.update(null, Vector3(0.0, 0.9, 0.0), 0.016, {"move_speed": 0.0, "is_grounded": true, "posture": "stand"})
+	if not _assert_true(s0 == "idle", "expected initial idle"):
+		return false
+	var s1 := anim.update(null, Vector3(0.0, 0.9, 0.0), 0.016, {"move_speed": 0.20, "is_grounded": true, "posture": "stand"})
+	if not _assert_true(s1 == "idle", "0.20 m/s from idle must stay idle due to start threshold 0.28"):
+		return false
+	var s2 := anim.update(null, Vector3(0.0, 0.9, 0.0), 0.016, {"move_speed": 1.2, "is_grounded": true, "posture": "stand"})
+	if not _assert_true(s2 == "walk", "1.2 m/s must enter walk"):
+		return false
+	var s3 := anim.update(null, Vector3(0.0, 0.9, 0.0), 0.016, {"move_speed": 0.20, "is_grounded": true, "posture": "stand"})
+	if not _assert_true(s3 == "walk", "0.20 m/s while already walking must stay walk due to stop threshold 0.14"):
+		return false
+
+	# Advance walk phase, briefly pause (< 0.45s), then resume -> gait phase continues instead of resetting to 0
+	for _i in range(15):
+		anim.update(null, Vector3(0.0, 0.9, 0.0), 0.02, {"move_speed": 2.4, "is_grounded": true, "posture": "stand"})
+	var phase_before_pause := anim.state_phase
+	if not _assert_true(phase_before_pause > 1.0, "walk phase should advance"):
+		return false
+	for _i in range(5):
+		anim.update(null, Vector3(0.0, 0.9, 0.0), 0.02, {"move_speed": 0.0, "is_grounded": true, "posture": "stand"})
+	var s_resume := anim.update(null, Vector3(0.0, 0.9, 0.0), 0.02, {"move_speed": 2.4, "is_grounded": true, "posture": "stand"})
+	if not _assert_true(s_resume == "walk", "should resume walk after brief pause"):
+		return false
+	if not _assert_true(anim.state_phase >= phase_before_pause, "brief pause (<0.45s) should preserve walk gait phase instead of snapping to 0"):
+		return false
+
+	# 2. Slow walk cadence and amplitude are gentler than full 3.6 m/s walk
+	var anim_slow := CharacterAnimatorScript.new()
+	var anim_full := CharacterAnimatorScript.new()
+	anim_slow.update(null, Vector3(0.0, 0.9, 0.0), 0.05, {"move_speed": 0.9, "is_grounded": true, "posture": "stand"})
+	anim_full.update(null, Vector3(0.0, 0.9, 0.0), 0.05, {"move_speed": 3.6, "is_grounded": true, "posture": "stand"})
+	if not _assert_true(anim_slow.state_phase < anim_full.state_phase * 0.8, "slow walk cadence should be slower than full walk"):
+		return false
+
+	var q_slow := {}
+	var q_full := {}
+	anim.evaluate_pose("walk", PI * 0.5, Vector3(0.0, 0.9, 0.0), 0.0, q_slow, 0.55)
+	anim.evaluate_pose("walk", PI * 0.5, Vector3(0.0, 0.9, 0.0), 0.0, q_full, 1.0)
+	var leg_slow: Quaternion = q_slow["leftUpperLeg"]
+	var leg_full: Quaternion = q_full["leftUpperLeg"]
+	if not _assert_true(leg_slow.angle_to(Quaternion.IDENTITY) < leg_full.angle_to(Quaternion.IDENTITY), "scaled walk wave amplitude should produce smaller stride angle"):
+		return false
+
 	return true

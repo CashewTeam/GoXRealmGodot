@@ -66,6 +66,8 @@ func _run_all() -> void:
 		return
 	if not _test_bot_controller():
 		return
+	if not _test_follow_smoothness_and_hysteresis():
+		return
 	if not _test_expression_mixer_and_vmc():
 		return
 	if not _test_vision_capture_math():
@@ -161,6 +163,122 @@ func _test_bot_controller() -> bool:
 		return false
 	var j2 := bc.step(0.10, {"local_pos": Vector3.ZERO, "local_yaw": 0.0})
 	if not _assert_true(bool(j2["arrived"]) and str(bc.get_state()["mode"]) == "idle", "joystick TTL expiry stops"):
+		return false
+
+	return true
+
+
+func _test_follow_smoothness_and_hysteresis() -> bool:
+	var nav := GridObstacleNavWorld.new()
+	var bc := BotController.new()
+	bc.set_command({"mode": "follow", "playerId": 9, "distance": 1.6, "teleportDistance": 12.0})
+
+	# 1. Steady 25Hz stepped target walking at 1.8 m/s while Bot runs at 60Hz for 4 seconds.
+	# Previously this oscillated arrived=true/false and stalled on 0.45s stale waypoints.
+	var bot_pos := Vector3(0.0, 0.0, 0.0)
+	var bot_vel := Vector2.ZERO
+	var target_state := {"pos": Vector3(0.0, 0.0, 2.2), "true_z": 2.2}
+	var dt := 1.0 / 60.0
+	var net_accum := 0.0
+	var started_moving := false
+	var mid_walk_dropouts := 0
+
+	for i in range(240):
+		target_state["true_z"] = float(target_state["true_z"]) + 1.8 * dt
+		net_accum += dt
+		if net_accum >= 0.04:
+			net_accum -= 0.04
+			target_state["pos"] = Vector3(0.0, 0.0, float(target_state["true_z"]))
+
+		var out := bc.step(dt, {
+			"local_pos": bot_pos,
+			"local_yaw": 0.0,
+			"walk_speed": 3.6,
+			"nav_world": nav,
+			"get_player_pos": func(pid: int) -> Variant:
+				return target_state["pos"] if pid == 9 else null,
+		})
+		var desired_speed := (6.6 if bool(out["sprint"]) else 3.6) * float(out["speed_multiplier"])
+		var desired_vel := Vector2(float(out["world_move_x"]) * desired_speed, float(out["world_move_z"]) * desired_speed)
+		var smooth_rate := 11.0 if desired_speed < 0.05 else 9.0
+		bot_vel = bot_vel.lerp(desired_vel, 1.0 - exp(-smooth_rate * dt))
+		bot_pos.x += bot_vel.x * dt
+		bot_pos.z += bot_vel.y * dt
+
+		if i >= 20:
+			if bot_vel.length() > 0.4:
+				started_moving = true
+			if started_moving and (bool(out["arrived"]) or bot_vel.length() < 0.35):
+				mid_walk_dropouts += 1
+
+	if not _assert_true(started_moving, "follow should accelerate and walk behind moving target"):
+		return false
+	if not _assert_true(mid_walk_dropouts == 0, "steady follow must not stutter/drop to idle (dropouts=%d)" % mid_walk_dropouts):
+		return false
+
+	# 2. Target stops -> Bot smoothly reaches arrived, then ignores small fidgets within resume hysteresis.
+	var reached_stop := false
+	for _i in range(200):
+		var out := bc.step(dt, {
+			"local_pos": bot_pos,
+			"local_yaw": 0.0,
+			"walk_speed": 3.6,
+			"nav_world": nav,
+			"get_player_pos": func(pid: int) -> Variant:
+				return target_state["pos"] if pid == 9 else null,
+		})
+		var desired_speed := (6.6 if bool(out["sprint"]) else 3.6) * float(out["speed_multiplier"])
+		var desired_vel := Vector2(float(out["world_move_x"]) * desired_speed, float(out["world_move_z"]) * desired_speed)
+		bot_vel = bot_vel.lerp(desired_vel, 1.0 - exp(-11.0 * dt))
+		bot_pos.x += bot_vel.x * dt
+		bot_pos.z += bot_vel.y * dt
+		if bool(out["arrived"]):
+			reached_stop = true
+			break
+
+	if not _assert_true(reached_stop, "follow should arrive smoothly once target stops"):
+		return false
+
+	# Small +0.18m fidget stays calmly arrived (inside FOLLOW_RESUME_HYSTERESIS = 0.40m)
+	var stop_pos: Vector3 = target_state["pos"]
+	var small_fidget := Vector3(stop_pos.x, stop_pos.y, bot_pos.z + 1.6 + 0.18)
+	var out_fidget := bc.step(dt, {
+		"local_pos": bot_pos,
+		"local_yaw": 0.0,
+		"walk_speed": 3.6,
+		"nav_world": nav,
+		"get_player_pos": func(pid: int) -> Variant:
+			return small_fidget if pid == 9 else null,
+	})
+	if not _assert_true(bool(out_fidget["arrived"]) and float(out_fidget["speed_multiplier"]) == 0.0, "small target shift inside hysteresis must stay arrived"):
+		return false
+
+	# Larger +0.55m shift past resume hysteresis resumes walking cleanly
+	var resume_target := Vector3(stop_pos.x, stop_pos.y, bot_pos.z + 1.6 + 0.55)
+	var out_resume := bc.step(dt, {
+		"local_pos": bot_pos,
+		"local_yaw": 0.0,
+		"walk_speed": 3.6,
+		"nav_world": nav,
+		"get_player_pos": func(pid: int) -> Variant:
+			return resume_target if pid == 9 else null,
+	})
+	if not _assert_true(not bool(out_resume["arrived"]) and float(out_resume["speed_multiplier"]) > 0.15, "target moving past resume hysteresis must resume walking"):
+		return false
+
+	# 3. Obstacle between bot and target still triggers detour steering
+	nav.boxes.append(Rect2(-1.2, 1.0, 2.4, 0.6))
+	var bc_obs := BotController.new()
+	bc_obs.set_command({"mode": "follow", "playerId": 9, "distance": 1.4, "teleportDistance": 12.0})
+	var out_obs := bc_obs.step(dt, {
+		"local_pos": Vector3(0.0, 0.0, 0.0),
+		"local_yaw": 0.0,
+		"walk_speed": 3.6,
+		"nav_world": nav,
+		"get_player_pos": func(pid: int) -> Variant:
+			return Vector3(0.0, 0.0, 3.2) if pid == 9 else null,
+	})
+	if not _assert_true(not bool(out_obs["arrived"]) and absf(float(out_obs["world_move_x"])) > 0.1, "follow around barrier must steer sideways via A* detour"):
 		return false
 
 	return true
