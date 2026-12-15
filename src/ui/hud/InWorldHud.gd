@@ -131,10 +131,27 @@ func reset_for_session() -> void:
 	_mic_transmitting = false
 	if _tr_box != null:
 		_tr_box.visible = true
+	var state := get_node_or_null("/root/AppState")
+	if state != null and not state.bot_status.is_empty():
+		_on_bot_status_updated(state.bot_status)
+	else:
+		_sync_asr_panel_visibility()
 	append_chat("[系统] 已进入房间。")
 	_refresh_all()
 	_refresh_mic_hud()
 	_emit_blocking()
+
+
+func _sync_asr_panel_visibility(active_override: Variant = null) -> void:
+	if _asr_panel == null:
+		return
+	var bot_on := false
+	if active_override != null:
+		bot_on = bool(active_override)
+	else:
+		var state := get_node_or_null("/root/AppState")
+		bot_on = state != null and (bool(state.bot_active) or bool(state.bot_status.get("active", false)))
+	_asr_panel.visible = bot_on and not _menu_open and not _quick_panel_open
 
 
 func set_menu_open(open: bool) -> void:
@@ -147,10 +164,7 @@ func set_menu_open(open: bool) -> void:
 		_refresh_mic_hud()
 	if open and _tab_panel != null:
 		_tab_panel.visible = false
-	var state := get_node_or_null("/root/AppState")
-	var bot_on := state != null and bool(state.bot_active)
-	if _asr_panel != null:
-		_asr_panel.visible = bot_on and not open and not _quick_panel_open
+	_sync_asr_panel_visibility()
 	if open:
 		_close_chat_compose(false)
 		if world_ctrl != null and world_ctrl.local_player != null:
@@ -173,10 +187,7 @@ func set_quick_panel_open(open: bool) -> void:
 		_refresh_mic_hud()
 	if open and _tab_panel != null:
 		_tab_panel.visible = false
-	var state := get_node_or_null("/root/AppState")
-	var bot_on := state != null and bool(state.bot_active)
-	if _asr_panel != null:
-		_asr_panel.visible = bot_on and not _menu_open and not _quick_panel_open
+	_sync_asr_panel_visibility()
 	if open:
 		_close_chat_compose(false)
 		if world_ctrl != null and world_ctrl.local_player != null:
@@ -338,11 +349,37 @@ func _open_chat_compose() -> void:
 	_emit_blocking()
 
 
+func _interactive_hud_panels() -> Array[Control]:
+	return [_chat_input_row, _chat_bubbles_scroll, _bot_bar, _asr_panel, _dm_toast_panel]
+
+
+func _is_point_in_interactive_hud(pt: Vector2) -> bool:
+	for panel in _interactive_hud_panels():
+		if panel != null and panel.is_visible_in_tree() and panel.get_global_rect().has_point(pt):
+			return true
+	return false
+
+
+func _is_control_in_interactive_hud(ctrl: Control) -> bool:
+	if ctrl == null:
+		return false
+	for panel in _interactive_hud_panels():
+		if panel != null and panel.is_visible_in_tree() and (ctrl == panel or panel.is_ancestor_of(ctrl)):
+			return true
+	return false
+
+
 func _close_chat_compose(emit_closed: bool = false) -> void:
 	var was_open := _chat_compose_open
 	_chat_compose_open = false
 	if _chat_input != null and _chat_input.has_focus():
 		_chat_input.release_focus()
+	if is_inside_tree():
+		var vp := get_viewport()
+		if vp != null:
+			var fo := vp.gui_get_focus_owner()
+			if _is_control_in_interactive_hud(fo):
+				fo.release_focus()
 	if _chat_input_row != null:
 		_chat_input_row.visible = false
 	if _chat_bubbles_scroll != null:
@@ -359,10 +396,9 @@ func _on_chat_focus_lost() -> void:
 		return
 	if _chat_input != null and _chat_input.has_focus():
 		return
-	if _chat_input_row != null and _chat_input_row.visible:
-		var vp := get_viewport()
-		if vp != null and _chat_input_row.get_global_rect().has_point(vp.get_mouse_position()):
-			return
+	var vp := get_viewport()
+	if vp != null and (_is_point_in_interactive_hud(vp.get_mouse_position()) or _is_control_in_interactive_hud(vp.gui_get_focus_owner())):
+		return
 	_close_chat_compose(not _menu_open and not _quick_panel_open)
 
 
@@ -661,6 +697,7 @@ func _build_ui() -> void:
 	dth.add_child(_dm_toast_title)
 	var dm_open_btn := Button.new()
 	dm_open_btn.text = "查看"
+	dm_open_btn.focus_mode = Control.FOCUS_NONE
 	dm_open_btn.add_theme_font_size_override("font_size", 11)
 	UiTheme.style_primary_button(dm_open_btn)
 	dm_open_btn.pressed.connect(func() -> void:
@@ -708,12 +745,14 @@ func _build_bot_overlays() -> void:
 
 	_bot_takeover_btn = Button.new()
 	_bot_takeover_btn.text = "人工接管"
+	_bot_takeover_btn.focus_mode = Control.FOCUS_NONE
 	_bot_takeover_btn.add_theme_font_size_override("font_size", 11)
 	_bot_takeover_btn.pressed.connect(_on_bot_takeover_pressed)
 	b_hbox.add_child(_bot_takeover_btn)
 
 	_bot_disconnect_btn = Button.new()
 	_bot_disconnect_btn.text = "离开房间"
+	_bot_disconnect_btn.focus_mode = Control.FOCUS_NONE
 	_bot_disconnect_btn.add_theme_font_size_override("font_size", 11)
 	UiTheme.style_hud_danger_button(_bot_disconnect_btn)
 	_bot_disconnect_btn.pressed.connect(_on_leave_room_pressed)
@@ -752,11 +791,13 @@ func _build_bot_overlays() -> void:
 	a_hdr.add_child(_asr_badge_lbl)
 	var a_clr := Button.new()
 	a_clr.text = "清空"
+	a_clr.focus_mode = Control.FOCUS_NONE
 	a_clr.add_theme_font_size_override("font_size", 11)
 	a_clr.pressed.connect(_on_asr_clear_pressed)
 	a_hdr.add_child(a_clr)
 	_asr_collapse_btn = Button.new()
 	_asr_collapse_btn.text = "收起"
+	_asr_collapse_btn.focus_mode = Control.FOCUS_NONE
 	_asr_collapse_btn.add_theme_font_size_override("font_size", 11)
 	_asr_collapse_btn.pressed.connect(_on_asr_collapse_pressed)
 	a_hdr.add_child(_asr_collapse_btn)
@@ -939,12 +980,11 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.pressed and _chat_compose_open and not _menu_open and not _quick_panel_open:
-			var inside_chat := _chat_input_row != null and _chat_input_row.visible and _chat_input_row.get_global_rect().has_point(mb.position)
-			var inside_scroll := _chat_bubbles_scroll != null and _chat_bubbles_scroll.visible and _chat_bubbles_scroll.get_global_rect().has_point(mb.position)
-			if not inside_chat and not inside_scroll:
-				_close_chat_compose(true)
-				get_viewport().set_input_as_handled()
-				return
+			if mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
+				if not _is_point_in_interactive_hud(mb.position):
+					_close_chat_compose(true)
+					get_viewport().set_input_as_handled()
+					return
 	if event is InputEventKey:
 		var k := event as InputEventKey
 		var text_focused := _is_text_input_focused()
@@ -1071,7 +1111,7 @@ func _on_bot_status_updated(st: Dictionary) -> void:
 		if _bot_takeover_btn != null:
 			_bot_takeover_btn.text = "恢复 AI 托管" if takeover else "人工接管"
 	if _asr_panel != null:
-		_asr_panel.visible = active and not _menu_open
+		_sync_asr_panel_visibility(active)
 		if _asr_badge_lbl != null:
 			if not bool(asr.get("enabled", false)):
 				_asr_badge_lbl.text = "未启用"

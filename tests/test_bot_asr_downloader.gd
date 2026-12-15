@@ -2,6 +2,8 @@ extends SceneTree
 
 const AsrAssetDownloaderScript = preload("res://src/bot/AsrAssetDownloader.gd")
 const SettingsTabScript = preload("res://src/ui/menu/SettingsTab.gd")
+const InWorldHudScript = preload("res://src/ui/hud/InWorldHud.gd")
+const AppStateScript = preload("res://src/autoload/AppState.gd")
 
 
 class LoopbackHttpServer:
@@ -378,6 +380,146 @@ func _test_settings_tab_ui_and_bounds(tmp_root: String) -> void:
 	await process_frame
 
 
+func _test_in_world_hud_asr_panel_reenter_room() -> void:
+	var created_state := false
+	var app_state := root.get_node_or_null("AppState")
+	if app_state == null:
+		app_state = AppStateScript.new()
+		app_state.name = "AppState"
+		root.add_child(app_state)
+		created_state = true
+		await process_frame
+	var prev_bot_status: Dictionary = (app_state.bot_status as Dictionary).duplicate(true)
+
+	var hud := InWorldHudScript.new()
+	root.add_child(hud)
+	await process_frame
+
+	var active_status := {
+		"active": true,
+		"effectiveListenAddr": "127.0.0.1:25600",
+		"asr": {
+			"enabled": true,
+			"running": true,
+			"totalCount": 3,
+		},
+	}
+	app_state.apply_bot_status(active_status)
+	await process_frame
+	_assert_true(hud._asr_panel != null, "InWorldHud must create _asr_panel")
+	_assert_true(hud._asr_panel.visible, "_asr_panel should be visible when bot is active in world")
+
+	# Simulate leaving room -> Main opens main menu (sets _menu_open = true and hides _asr_panel)
+	hud.set_menu_open(true)
+	_assert_true(not hud._asr_panel.visible, "_asr_panel should hide while main menu is open")
+
+	# Simulate re-entering room -> Main hides menu directly and calls reset_for_session()
+	hud.reset_for_session()
+	_assert_true(hud._asr_panel.visible, "_asr_panel must become visible again on reset_for_session() when bot is active")
+
+	# Simulate quick panel toggle and live bot status update while quick panel is open
+	hud.set_quick_panel_open(true)
+	_assert_true(not hud._asr_panel.visible, "_asr_panel should hide when quick panel is open")
+	app_state.apply_bot_status(active_status)
+	_assert_true(not hud._asr_panel.visible, "_asr_panel must stay hidden on bot_status update while quick panel is open")
+	hud.set_quick_panel_open(false)
+	_assert_true(hud._asr_panel.visible, "_asr_panel should restore when quick panel closes")
+
+	if prev_bot_status.is_empty():
+		app_state.apply_bot_status({"active": false})
+	else:
+		app_state.apply_bot_status(prev_bot_status)
+	hud.queue_free()
+	if created_state:
+		app_state.queue_free()
+	await process_frame
+
+
+func _test_in_world_hud_chat_compose_allows_hud_clicks() -> void:
+	var created_state := false
+	var app_state := root.get_node_or_null("AppState")
+	if app_state == null:
+		app_state = AppStateScript.new()
+		app_state.name = "AppState"
+		root.add_child(app_state)
+		created_state = true
+		await process_frame
+	var prev_bot_status: Dictionary = (app_state.bot_status as Dictionary).duplicate(true)
+
+	root.size = Vector2i(1280, 800)
+	var hud := InWorldHudScript.new()
+	hud.size = Vector2(1280, 800)
+	root.add_child(hud)
+	await process_frame
+	await process_frame
+
+	app_state.apply_bot_status({
+		"active": true,
+		"manualTakeover": true,
+		"effectiveListenAddr": "127.0.0.1:25600",
+		"asr": {"enabled": true, "running": true, "totalCount": 1},
+	})
+	await process_frame
+
+	_assert_eq(hud._bot_takeover_btn.focus_mode, Control.FOCUS_NONE, "_bot_takeover_btn should use FOCUS_NONE")
+	_assert_eq(hud._bot_disconnect_btn.focus_mode, Control.FOCUS_NONE, "_bot_disconnect_btn should use FOCUS_NONE")
+	_assert_eq(hud._asr_collapse_btn.focus_mode, Control.FOCUS_NONE, "_asr_collapse_btn should use FOCUS_NONE")
+
+	var closed_state := {"count": 0}
+	hud.chat_compose_closed.connect(func() -> void:
+		closed_state["count"] = int(closed_state["count"]) + 1
+	)
+
+	hud._open_chat_compose()
+	await process_frame
+	_assert_true(hud._chat_compose_open, "Chat compose should be open")
+
+	# 1. Left-click on _bot_takeover_btn inside _bot_bar must NOT close chat compose
+	var mb_bar := InputEventMouseButton.new()
+	mb_bar.button_index = MOUSE_BUTTON_LEFT
+	mb_bar.pressed = true
+	mb_bar.position = hud._bot_takeover_btn.get_global_rect().get_center()
+	hud._input(mb_bar)
+	_assert_true(hud._chat_compose_open, "Click inside _bot_bar must keep chat compose open")
+	_assert_eq(closed_state["count"], 0, "chat_compose_closed must not emit when clicking _bot_bar")
+
+	# 2. Left-click on _asr_collapse_btn inside _asr_panel must NOT close chat compose
+	var mb_asr := InputEventMouseButton.new()
+	mb_asr.button_index = MOUSE_BUTTON_LEFT
+	mb_asr.pressed = true
+	mb_asr.position = hud._asr_collapse_btn.get_global_rect().get_center()
+	hud._input(mb_asr)
+	_assert_true(hud._chat_compose_open, "Click inside _asr_panel must keep chat compose open")
+	_assert_eq(closed_state["count"], 0, "chat_compose_closed must not emit when clicking _asr_panel")
+
+	# 3. Mouse wheel outside HUD must NOT close chat compose
+	var mb_wheel := InputEventMouseButton.new()
+	mb_wheel.button_index = MOUSE_BUTTON_WHEEL_UP
+	mb_wheel.pressed = true
+	mb_wheel.position = Vector2(640, 400)
+	hud._input(mb_wheel)
+	_assert_true(hud._chat_compose_open, "Mouse wheel outside HUD must keep chat compose open")
+	_assert_eq(closed_state["count"], 0, "chat_compose_closed must not emit on wheel")
+
+	# 4. Left-click on empty viewport area outside interactive HUD MUST close chat compose
+	var mb_empty := InputEventMouseButton.new()
+	mb_empty.button_index = MOUSE_BUTTON_LEFT
+	mb_empty.pressed = true
+	mb_empty.position = Vector2(640, 400)
+	hud._input(mb_empty)
+	_assert_true(not hud._chat_compose_open, "Left click outside interactive HUD must close chat compose")
+	_assert_eq(closed_state["count"], 1, "chat_compose_closed should emit once when clicking outside interactive HUD")
+
+	if prev_bot_status.is_empty():
+		app_state.apply_bot_status({"active": false})
+	else:
+		app_state.apply_bot_status(prev_bot_status)
+	hud.queue_free()
+	if created_state:
+		app_state.queue_free()
+	await process_frame
+
+
 func _init() -> void:
 	call_deferred("_run")
 
@@ -392,6 +534,8 @@ func _run() -> void:
 	_test_extract_and_inspect(tmp_root, fixtures)
 	await _test_loopback_download_and_cancel(tmp_root, fixtures)
 	await _test_settings_tab_ui_and_bounds(tmp_root)
+	await _test_in_world_hud_asr_panel_reenter_room()
+	await _test_in_world_hud_chat_compose_allows_hud_clicks()
 
 	AsrAssetDownloaderScript.remove_dir_recursive(tmp_root)
 	print("PASS: test_bot_asr_downloader")
