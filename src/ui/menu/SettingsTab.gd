@@ -3,6 +3,7 @@ extends MarginContainer
 
 const UiTheme = preload("res://src/ui/UiTheme.gd")
 const VideoSettings = preload("res://src/ui/VideoSettings.gd")
+const AsrAssetDownloaderScript = preload("res://src/bot/AsrAssetDownloader.gd")
 
 signal video_settings_changed(settings: Dictionary)
 signal status_feedback(msg: String, is_err: bool)
@@ -77,6 +78,21 @@ var _bot_asr_threads_spin: SpinBox = null
 var _bot_asr_ws_edit: LineEdit = null
 var _bot_latest_status: Dictionary = {}
 
+# 5b. Bot ASR Asset Downloader
+var _asr_downloader: AsrAssetDownloaderScript = null
+var _asr_bin_status_lbl: Label = null
+var _asr_model_status_lbl: Label = null
+var _asr_source_opt: OptionButton = null
+var _asr_mirror_edit: LineEdit = null
+var _asr_dl_all_btn: Button = null
+var _asr_dl_bin_btn: Button = null
+var _asr_dl_model_btn: Button = null
+var _asr_cancel_btn: Button = null
+var _asr_inspect_btn: Button = null
+var _asr_open_dir_btn: Button = null
+var _asr_progress_bar: ProgressBar = null
+var _asr_progress_lbl: Label = null
+
 # 6. Server Manager
 var _srv_box: VBoxContainer = null
 var _srv_add_dlg: AcceptDialog = null
@@ -104,9 +120,11 @@ func _ready() -> void:
 	add_theme_constant_override("margin_bottom", 12)
 	_build_ui()
 	_build_dialogs()
+	_init_asr_downloader()
 	_bind_signals()
 	_refresh_mic_devices()
 	select_section("profile")
+	refresh_asr_asset_status()
 	call_deferred("refresh")
 
 
@@ -144,6 +162,8 @@ func select_section(section_id: String) -> void:
 		_sync_audio_controls()
 	elif section_id == "openxr":
 		refresh_xr_status()
+	elif section_id == "bot":
+		refresh_asr_asset_status()
 
 
 func set_video_settings(settings: Dictionary) -> void:
@@ -182,6 +202,7 @@ func apply_bot_status(st: Dictionary, sync_inputs: bool = true) -> void:
 		_bot_asr_silence_spin.value = float(cfg.get("asrVadSilenceMs", 1000))
 		_bot_asr_threads_spin.value = float(cfg.get("asrNumThreads", 2))
 		_bot_asr_ws_edit.text = str(cfg.get("asrWsUrl", ""))
+	refresh_asr_asset_status()
 
 
 func _build_ui() -> void:
@@ -640,6 +661,7 @@ func _build_bot_section(parent: VBoxContainer) -> void:
 	_bot_asr_bin_edit = _mk_edit_row(v, "ASR 可执行文件:", "assets/asr/sherpa-onnx-online-websocket-server.exe")
 	_bot_asr_model_edit = _mk_edit_row(v, "ASR 模型目录:", "assets/asr/streaming-zipformer-zh-en")
 	_bot_asr_ws_edit = _mk_edit_row(v, "外部 ASR WebSocket 地址 (可选):", "")
+	_build_asr_asset_card(v)
 
 	var asr_grid := HFlowContainer.new()
 	asr_grid.add_theme_constant_override("h_separation", 10)
@@ -762,6 +784,7 @@ func refresh() -> void:
 	_refresh_mic_devices()
 	_sync_audio_controls()
 	refresh_xr_status()
+	refresh_asr_asset_status()
 	var state := get_node_or_null("/root/AppState")
 	if state != null and not state.bot_status.is_empty():
 		apply_bot_status(state.bot_status, true)
@@ -1309,3 +1332,288 @@ func refresh_xr_status() -> void:
 	_xr_passthrough_chk.disabled = (not active) or (not pt_sup)
 	_xr_passthrough_chk.set_pressed_no_signal(pt_on)
 	_suppress_xr_sync = false
+
+
+# ---- Bot ASR Asset Downloader UI & Actions ----
+
+func get_asr_downloader() -> AsrAssetDownloaderScript:
+	return _asr_downloader
+
+
+func _init_asr_downloader() -> void:
+	if _asr_downloader != null:
+		return
+	_asr_downloader = AsrAssetDownloaderScript.new()
+	_asr_downloader.name = "AsrAssetDownloader"
+	_asr_downloader.state_changed.connect(_on_asr_downloader_state_changed)
+	_asr_downloader.task_finished.connect(_on_asr_download_finished)
+	add_child(_asr_downloader)
+
+
+func _build_asr_asset_card(parent: VBoxContainer) -> void:
+	var card := PanelContainer.new()
+	UiTheme.style_panel(card, UiTheme.COL_MENU_CARD, UiTheme.COL_BORDER, 8, 12, 10)
+	parent.add_child(card)
+
+	var cv := VBoxContainer.new()
+	cv.add_theme_constant_override("separation", 6)
+	card.add_child(cv)
+
+	var title_lbl := Label.new()
+	title_lbl.text = "ASR 资源下载与本地检测 (sherpa-onnx %s · 流式双语 Zipformer)" % AsrAssetDownloaderScript.SHERPA_VERSION
+	title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title_lbl.add_theme_font_size_override("font_size", 12)
+	cv.add_child(title_lbl)
+
+	_asr_bin_status_lbl = Label.new()
+	_asr_bin_status_lbl.text = "可执行文件: 检测中..."
+	_asr_bin_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_asr_bin_status_lbl.add_theme_font_size_override("font_size", 11)
+	cv.add_child(_asr_bin_status_lbl)
+
+	_asr_model_status_lbl = Label.new()
+	_asr_model_status_lbl.text = "语音模型: 检测中..."
+	_asr_model_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_asr_model_status_lbl.add_theme_font_size_override("font_size", 11)
+	cv.add_child(_asr_model_status_lbl)
+
+	var src_row := HBoxContainer.new()
+	src_row.add_theme_constant_override("separation", 8)
+	cv.add_child(src_row)
+	var src_lbl := _mk_lbl("模型下载源:")
+	src_lbl.custom_minimum_size = Vector2(140, 0)
+	src_row.add_child(src_lbl)
+	_asr_source_opt = OptionButton.new()
+	_asr_source_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_asr_source_opt.clip_text = true
+	_asr_source_opt.add_item("HuggingFace 官方直连 (仅 int8 ~180MB)", 0)
+	_asr_source_opt.set_item_metadata(0, AsrAssetDownloaderScript.MODEL_SOURCE_HF)
+	_asr_source_opt.add_item("HF-Mirror 镜像直连 (仅 int8 ~180MB)", 1)
+	_asr_source_opt.set_item_metadata(1, AsrAssetDownloaderScript.MODEL_SOURCE_HF_MIRROR)
+	_asr_source_opt.add_item("GitHub Release 完整归档 (~488MB tar.bz2)", 2)
+	_asr_source_opt.set_item_metadata(2, AsrAssetDownloaderScript.MODEL_SOURCE_GITHUB_ARCHIVE)
+	src_row.add_child(_asr_source_opt)
+
+	_asr_mirror_edit = _mk_edit_row(cv, "GitHub 加速前缀(可选):", "例如 https://ghfast.top/ (留空直连)")
+
+	var btn_flow := HFlowContainer.new()
+	btn_flow.add_theme_constant_override("h_separation", 8)
+	btn_flow.add_theme_constant_override("v_separation", 6)
+	cv.add_child(btn_flow)
+
+	_asr_dl_all_btn = Button.new()
+	_asr_dl_all_btn.text = "一键下载全部"
+	UiTheme.style_primary_button(_asr_dl_all_btn)
+	_asr_dl_all_btn.pressed.connect(_on_asr_download_all_pressed)
+	btn_flow.add_child(_asr_dl_all_btn)
+
+	_asr_dl_bin_btn = Button.new()
+	_asr_dl_bin_btn.text = "下载可执行文件"
+	_asr_dl_bin_btn.pressed.connect(_on_asr_download_bin_pressed)
+	btn_flow.add_child(_asr_dl_bin_btn)
+
+	_asr_dl_model_btn = Button.new()
+	_asr_dl_model_btn.text = "下载语音模型"
+	_asr_dl_model_btn.pressed.connect(_on_asr_download_model_pressed)
+	btn_flow.add_child(_asr_dl_model_btn)
+
+	_asr_cancel_btn = Button.new()
+	_asr_cancel_btn.text = "取消下载"
+	_asr_cancel_btn.disabled = true
+	UiTheme.style_danger_button(_asr_cancel_btn)
+	_asr_cancel_btn.pressed.connect(_on_asr_cancel_pressed)
+	btn_flow.add_child(_asr_cancel_btn)
+
+	_asr_inspect_btn = Button.new()
+	_asr_inspect_btn.text = "检测本地"
+	_asr_inspect_btn.pressed.connect(_on_asr_inspect_pressed)
+	btn_flow.add_child(_asr_inspect_btn)
+
+	_asr_open_dir_btn = Button.new()
+	_asr_open_dir_btn.text = "打开目录"
+	_asr_open_dir_btn.pressed.connect(_on_asr_open_dir_pressed)
+	btn_flow.add_child(_asr_open_dir_btn)
+
+	_asr_progress_bar = ProgressBar.new()
+	_asr_progress_bar.min_value = 0.0
+	_asr_progress_bar.max_value = 100.0
+	_asr_progress_bar.value = 0.0
+	_asr_progress_bar.custom_minimum_size = Vector2(0, 14)
+	_asr_progress_bar.visible = false
+	cv.add_child(_asr_progress_bar)
+
+	_asr_progress_lbl = Label.new()
+	_asr_progress_lbl.text = "安装目录: " + AsrAssetDownloaderScript.default_install_root()
+	_asr_progress_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_asr_progress_lbl.add_theme_font_size_override("font_size", 11)
+	_asr_progress_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	cv.add_child(_asr_progress_lbl)
+
+
+func refresh_asr_asset_status() -> void:
+	if not is_inside_tree() or _asr_bin_status_lbl == null:
+		return
+	var cfg_bin := _bot_asr_bin_edit.text.strip_edges() if _bot_asr_bin_edit != null else ""
+	var cfg_model := _bot_asr_model_edit.text.strip_edges() if _bot_asr_model_edit != null else ""
+	var info: Dictionary = _asr_downloader.inspect_local(cfg_bin, cfg_model) if _asr_downloader != null else AsrAssetDownloaderScript.inspect_all(cfg_bin, cfg_model)
+
+	var bin_info: Dictionary = info.get("binary", {})
+	if bool(bin_info.get("ok", false)):
+		_asr_bin_status_lbl.text = "可执行文件: 就绪 (%s)" % str(bin_info.get("path", ""))
+		_asr_bin_status_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
+	elif bool(bin_info.get("exists", false)):
+		var missing_libs: Array = bin_info.get("missing_libs", [])
+		_asr_bin_status_lbl.text = "可执行文件: 缺少运行时依赖 (%s)" % ", ".join(missing_libs)
+		_asr_bin_status_lbl.add_theme_color_override("font_color", Color(0.95, 0.72, 0.25))
+	else:
+		_asr_bin_status_lbl.text = "可执行文件: 未安装 (可点击上方按钮自动下载)"
+		_asr_bin_status_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+
+	var model_info: Dictionary = info.get("model", {})
+	if bool(model_info.get("ok", false)):
+		var variant := str(model_info.get("variant", ""))
+		var variant_tag := " [%s]" % variant if not variant.is_empty() else ""
+		_asr_model_status_lbl.text = "语音模型: 就绪%s (%s)" % [variant_tag, str(model_info.get("path", ""))]
+		_asr_model_status_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
+	elif bool(model_info.get("exists", false)):
+		var missing_files: Array = model_info.get("missing", [])
+		_asr_model_status_lbl.text = "语音模型: 目录不完整，缺少 %s" % ", ".join(missing_files)
+		_asr_model_status_lbl.add_theme_color_override("font_color", Color(0.95, 0.72, 0.25))
+	else:
+		_asr_model_status_lbl.text = "语音模型: 未安装 (streaming-zipformer-zh-en)"
+		_asr_model_status_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+
+	_update_asr_buttons_busy_state()
+
+
+func _selected_asr_model_source() -> String:
+	if _asr_source_opt == null or _asr_source_opt.selected < 0:
+		return AsrAssetDownloaderScript.MODEL_SOURCE_HF
+	var meta: Variant = _asr_source_opt.get_item_metadata(_asr_source_opt.selected)
+	return str(meta) if meta != null else AsrAssetDownloaderScript.MODEL_SOURCE_HF
+
+
+func _entered_github_mirror() -> String:
+	return _asr_mirror_edit.text.strip_edges() if _asr_mirror_edit != null else ""
+
+
+func _update_asr_buttons_busy_state() -> void:
+	var busy := _asr_downloader != null and _asr_downloader.is_busy()
+	if _asr_dl_all_btn != null:
+		_asr_dl_all_btn.disabled = busy
+	if _asr_dl_bin_btn != null:
+		_asr_dl_bin_btn.disabled = busy
+	if _asr_dl_model_btn != null:
+		_asr_dl_model_btn.disabled = busy
+	if _asr_cancel_btn != null:
+		_asr_cancel_btn.disabled = not busy
+
+
+func _on_asr_download_all_pressed() -> void:
+	if _asr_downloader == null:
+		return
+	if not _asr_downloader.start_download_all(_selected_asr_model_source(), _entered_github_mirror()):
+		status_feedback.emit("ASR 下载任务正在进行或当前平台不支持", true)
+	_update_asr_buttons_busy_state()
+
+
+func _on_asr_download_bin_pressed() -> void:
+	if _asr_downloader == null:
+		return
+	if not _asr_downloader.start_download_binary(_entered_github_mirror()):
+		status_feedback.emit("ASR 可执行文件下载启动失败或正在下载中", true)
+	_update_asr_buttons_busy_state()
+
+
+func _on_asr_download_model_pressed() -> void:
+	if _asr_downloader == null:
+		return
+	if not _asr_downloader.start_download_model(_selected_asr_model_source(), _entered_github_mirror()):
+		status_feedback.emit("ASR 模型下载启动失败或正在下载中", true)
+	_update_asr_buttons_busy_state()
+
+
+func _on_asr_cancel_pressed() -> void:
+	if _asr_downloader != null:
+		_asr_downloader.cancel()
+	_update_asr_buttons_busy_state()
+
+
+func _on_asr_inspect_pressed() -> void:
+	refresh_asr_asset_status()
+	var cfg_bin := _bot_asr_bin_edit.text.strip_edges() if _bot_asr_bin_edit != null else ""
+	var cfg_model := _bot_asr_model_edit.text.strip_edges() if _bot_asr_model_edit != null else ""
+	var info: Dictionary = _asr_downloader.inspect_local(cfg_bin, cfg_model) if _asr_downloader != null else AsrAssetDownloaderScript.inspect_all(cfg_bin, cfg_model)
+	var changed := false
+	var bin_info: Dictionary = info.get("binary", {})
+	if bool(bin_info.get("ok", false)) and _bot_asr_bin_edit != null:
+		var found_bin := str(bin_info.get("path", ""))
+		if not found_bin.is_empty() and cfg_bin != found_bin and not bool(AsrAssetDownloaderScript.inspect_binary(cfg_bin).get("ok", false)):
+			_bot_asr_bin_edit.text = found_bin
+			changed = true
+	var model_info: Dictionary = info.get("model", {})
+	if bool(model_info.get("ok", false)) and _bot_asr_model_edit != null:
+		var found_model := str(model_info.get("path", ""))
+		if not found_model.is_empty() and cfg_model != found_model and not bool(AsrAssetDownloaderScript.inspect_model_dir(cfg_model).get("ok", false)):
+			_bot_asr_model_edit.text = found_model
+			changed = true
+	if changed:
+		refresh_asr_asset_status()
+	if bool(info.get("ready", false)):
+		status_feedback.emit("ASR 可执行文件与语音模型检测通过", false)
+	else:
+		status_feedback.emit("本地 ASR 资源尚未就绪，请下载或检查路径", true)
+
+
+func _on_asr_open_dir_pressed() -> void:
+	var install_root := AsrAssetDownloaderScript.default_install_root()
+	DirAccess.make_dir_recursive_absolute(install_root)
+	OS.shell_open(install_root)
+
+
+func _on_asr_downloader_state_changed(st: Dictionary) -> void:
+	_update_asr_buttons_busy_state()
+	var busy := bool(st.get("busy", false))
+	var phase := str(st.get("phase", "idle"))
+	var msg := str(st.get("message", ""))
+	if _asr_progress_bar != null:
+		_asr_progress_bar.visible = busy or phase == "done"
+		var dl := int(st.get("downloaded_bytes", 0))
+		var total := int(st.get("total_bytes", 0))
+		if phase == "done":
+			_asr_progress_bar.value = 100.0
+		else:
+			_asr_progress_bar.value = float(st.get("overall_progress", 0.0)) * 100.0
+			if total > 0 and phase == "downloading":
+				msg += " (%.1f / %.1f MB)" % [float(dl) / 1048576.0, float(total) / 1048576.0]
+			elif dl > 0 and phase == "downloading":
+				msg += " (已下载 %.1f MB)" % (float(dl) / 1048576.0)
+	if _asr_progress_lbl != null and not msg.is_empty():
+		_asr_progress_lbl.text = msg
+		if phase == "error":
+			_asr_progress_lbl.add_theme_color_override("font_color", Color(0.95, 0.35, 0.35))
+		elif phase == "done":
+			_asr_progress_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
+		else:
+			_asr_progress_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+
+
+func _on_asr_download_finished(ok: bool, _kind: String, message: String, result: Dictionary) -> void:
+	_update_asr_buttons_busy_state()
+	if ok:
+		if _bot_asr_bin_edit != null and not str(result.get("bin_path", "")).is_empty():
+			_bot_asr_bin_edit.text = str(result.get("bin_path", ""))
+		if _bot_asr_model_edit != null and not str(result.get("model_dir", "")).is_empty():
+			_bot_asr_model_edit.text = str(result.get("model_dir", ""))
+		refresh_asr_asset_status()
+		var client := get_node_or_null("/root/BridgeClient")
+		if client != null and client.has_method("is_sidecar_running") and client.is_sidecar_running():
+			var r: Dictionary = await client.save_bot_config(_collect_bot_patch())
+			if bool(r.get("ok", false)):
+				apply_bot_status(r.get("data", {}), false)
+		status_feedback.emit(message, false)
+	else:
+		refresh_asr_asset_status()
+		var is_cancelled := bool(result.get("cancelled", false))
+		status_feedback.emit(message, not is_cancelled)
+
