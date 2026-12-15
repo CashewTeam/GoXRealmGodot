@@ -1,4 +1,4 @@
-# VRMLanGodot
+# GoXRealm (VRMLanGodot)
 
 面向 **VRMLanServer** 的跨平台 **Godot 4.7.2** 原生 3D 联机桌面与 AI Bot 客户端（`Forward Plus` + `Jolt Physics 3D` + `godot-vrm` + `Godot-MToon-Shader`）。
 

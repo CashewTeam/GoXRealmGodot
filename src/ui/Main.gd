@@ -27,7 +27,7 @@ var disable_auto_boot: bool = false
 func _ready() -> void:
 	_launch_args = _parse_launch_args()
 	if bool(_launch_args.get("bot_mode", false)) and DisplayServer.get_name() != "headless":
-		DisplayServer.window_set_title("VRMLanBot (AI Agent)")
+		DisplayServer.window_set_title("GoXRealm Bot (AI Agent)")
 	_video_settings = VideoSettings.load_settings()
 	_configure_desktop_window(true)
 	_apply_video_settings(_video_settings, false)
@@ -409,7 +409,7 @@ func _boot_sidecar() -> void:
 				var ac_addr := str(ac.get("serverAddr", "")).strip_edges()
 				if not ac_addr.is_empty():
 					_auto_connect_attempted = true
-					var p_name := str(prof.get("name", "VRMLanBot"))
+					var p_name := str(prof.get("name", "GoXRealm Bot"))
 					var uuid := str(prof.get("uuid", ""))
 					var ac_pwd := str(ac.get("password", ""))
 					var ac_room := int(ac.get("roomId", -1)) if ac.has("roomId") else -1
@@ -536,9 +536,9 @@ func _apply_bot_runtime_options(st: Dictionary) -> void:
 
 	if DisplayServer.get_name() != "headless":
 		if edition == "bot":
-			DisplayServer.window_set_title("VRMLanBot (AI Agent)")
+			DisplayServer.window_set_title("GoXRealm Bot (AI Agent)")
 		elif not bool(_launch_args.get("bot_mode", false)):
-			DisplayServer.window_set_title("VRMLanClient")
+			DisplayServer.window_set_title("GoXRealm")
 
 	if world_ctrl != null:
 		world_ctrl.set_bot_control_active(active and not takeover)
@@ -588,7 +588,7 @@ func _handle_bridge_rpc(method: String, params: Dictionary) -> Variant:
 			var pwd := str(params.get("password", ""))
 			var room_id: int = int(params["roomId"]) if (params.has("roomId") and params["roomId"] != null) else -1
 			var prof: Dictionary = state.get_active_profile() if state != null else {}
-			var p_name := str(prof.get("name", "VRMLanBot"))
+			var p_name := str(prof.get("name", "GoXRealm Bot"))
 			var uuid := str(prof.get("uuid", ""))
 			var ct := 0 if (state != null and bool(state.bot_active)) else (1 if (state != null and state.is_xr_client_mode()) else 2)
 			var resp: Dictionary = await client.connect_to_server(server_addr, p_name, pwd, uuid, room_id, ct)

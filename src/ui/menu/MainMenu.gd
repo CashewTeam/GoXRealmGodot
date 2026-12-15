@@ -173,7 +173,7 @@ func _build_ui() -> void:
 	topbar.add_child(th)
 
 	var brand := Label.new()
-	brand.text = "VRMLan"
+	brand.text = "GoXRealm"
 	brand.add_theme_font_size_override("font_size", 17)
 	th.add_child(brand)
 

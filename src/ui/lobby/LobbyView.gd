@@ -217,7 +217,7 @@ func _build_ui() -> void:
 	brand_badge.add_child(_brand_ic)
 
 	_brand_title = Label.new()
-	_brand_title.text = "VRMLanClient"
+	_brand_title.text = "GoXRealm"
 	_brand_title.add_theme_font_size_override("font_size", 14)
 	_brand_title.add_theme_color_override("font_color", UiTheme.COL_TEXT)
 	top_hbox.add_child(_brand_title)
@@ -887,7 +887,7 @@ func _build_dialogs() -> void:
 	ev.add_child(eg)
 	eg.add_child(_mk_lbl("服务器显示名称:"))
 	_emb_name_edit = LineEdit.new()
-	_emb_name_edit.text = "VRMLan Embedded"
+	_emb_name_edit.text = "GoXRealm Embedded"
 	eg.add_child(_emb_name_edit)
 
 	eg.add_child(_mk_lbl("监听端口:"))
@@ -979,7 +979,7 @@ func apply_bot_status(st: Dictionary, sync_inputs: bool = false) -> void:
 		if _brand_ic != null:
 			_brand_ic.text = "BOT"
 		if _brand_title != null:
-			_brand_title.text = "VRMLanBot"
+			_brand_title.text = "GoXRealm Bot"
 		if _bot_pill != null:
 			_bot_pill.visible = true
 		if _bot_pill_lbl != null:
@@ -990,7 +990,7 @@ func apply_bot_status(st: Dictionary, sync_inputs: bool = false) -> void:
 		if _brand_ic != null:
 			_brand_ic.text = "VRM"
 		if _brand_title != null:
-			_brand_title.text = "VRMLanClient"
+			_brand_title.text = "GoXRealm"
 		if _bot_pill != null:
 			_bot_pill.visible = false
 		if _bot_toggle_btn != null:
@@ -1183,7 +1183,7 @@ func _on_embedded_updated(st: Dictionary) -> void:
 	var cfg: Variant = st.get("config", {})
 	if typeof(cfg) == TYPE_DICTIONARY:
 		var c: Dictionary = cfg
-		_emb_name_edit.text = str(c.get("serverName", "VRMLan Embedded"))
+		_emb_name_edit.text = str(c.get("serverName", "GoXRealm Embedded"))
 		_emb_port_spin.value = int(c.get("port", port))
 		_emb_pwd_edit.text = str(c.get("roomPassword", ""))
 		_emb_max_players_spin.value = int(c.get("maxPlayers", 7))

@@ -521,7 +521,7 @@ func _build_audio_section(parent: VBoxContainer) -> void:
 
 func _build_embedded_section(parent: VBoxContainer) -> void:
 	var v := _new_section(parent, "embedded", "本地内置服务端配置")
-	_emb_name_edit = _mk_edit_row(v, "服务器名称:", "VRMLan Embedded")
+	_emb_name_edit = _mk_edit_row(v, "服务器名称:", "GoXRealm Embedded")
 	var pr := HBoxContainer.new()
 	pr.add_theme_constant_override("separation", 8)
 	v.add_child(pr)
@@ -960,7 +960,7 @@ func _sync_embedded() -> void:
 	var running := bool(st.get("running", false))
 	var cfg: Dictionary = st.get("config", {}) if typeof(st.get("config")) == TYPE_DICTIONARY else {}
 	if not cfg.is_empty():
-		_emb_name_edit.text = str(cfg.get("serverName", "VRMLan Embedded"))
+		_emb_name_edit.text = str(cfg.get("serverName", "GoXRealm Embedded"))
 		_emb_port_spin.value = float(cfg.get("port", 25545))
 		_emb_pwd_edit.text = str(cfg.get("roomPassword", ""))
 		_emb_max_spin.value = float(cfg.get("maxPlayers", 7))
