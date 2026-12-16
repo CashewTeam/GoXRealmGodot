@@ -7,6 +7,7 @@ const InWorldHudScript = preload("res://src/ui/hud/InWorldHud.gd")
 const InWorldQuickPanelScript = preload("res://src/ui/hud/InWorldQuickPanel.gd")
 const VideoSettings = preload("res://src/ui/VideoSettings.gd")
 const OpenXrManagerScript = preload("res://src/xr/OpenXrManager.gd")
+const BuiltInVrmRegistry = preload("res://src/avatar/BuiltInVrmRegistry.gd")
 
 @onready var world_ctrl: WorldController = $WorldController
 
@@ -391,8 +392,12 @@ func _boot_sidecar() -> void:
 	)
 	await _main_menu.refresh_all()
 
-	# Preload saved local VRM if active profile already has one
+	# Ensure built-in sample VRM models are extracted and registered in local library
 	var state := get_node_or_null("/root/AppState")
+	if state != null:
+		await BuiltInVrmRegistry.ensure_registered(client, state)
+
+	# Preload saved local VRM if active profile already has one
 	if state != null:
 		var prof: Dictionary = state.get_active_profile()
 		var plain_hash := str(prof.get("avatarPlainHash", ""))

@@ -7,6 +7,7 @@ const VrmAvatarController = preload("res://src/avatar/VrmAvatarController.gd")
 const OverheadHud3D = preload("res://src/world/OverheadHud3D.gd")
 const XrMeshWorld = preload("res://src/world/XrMeshWorld.gd")
 const UsdWorldSceneScript = preload("res://src/world/UsdWorldScene.gd")
+const BuiltInVrmRegistry = preload("res://src/avatar/BuiltInVrmRegistry.gd")
 const VoiceEngine = preload("res://src/audio/VoiceEngine.gd")
 const AppStateScript = preload("res://src/autoload/AppState.gd")
 const BotPathfinder = preload("res://src/bot/BotPathfinder.gd")
@@ -1385,16 +1386,21 @@ func _load_remote_avatar_if_needed(
 		return
 	entry.loading_key = key
 
-	var client := get_node_or_null("/root/BridgeClient")
-	if client == null:
-		return
-	var resp: Dictionary = await client.fetch_avatar(avatar_hash, encrypted, iv)
-	if not is_instance_valid(entry.avatar_ctrl):
-		return
-	if not bool(resp.get("ok", false)):
-		entry.loading_key = ""
-		return
-	var bytes: PackedByteArray = resp.get("body", PackedByteArray())
+	var bytes := PackedByteArray()
+	if not encrypted and BuiltInVrmRegistry.is_builtin_hash(avatar_hash):
+		bytes = BuiltInVrmRegistry.read_builtin_bytes(avatar_hash)
+	if bytes.is_empty():
+		var client := get_node_or_null("/root/BridgeClient")
+		if client == null:
+			entry.loading_key = ""
+			return
+		var resp: Dictionary = await client.fetch_avatar(avatar_hash, encrypted, iv)
+		if not is_instance_valid(entry.avatar_ctrl):
+			return
+		if not bool(resp.get("ok", false)):
+			entry.loading_key = ""
+			return
+		bytes = resp.get("body", PackedByteArray())
 	if bytes.is_empty():
 		entry.loading_key = ""
 		return

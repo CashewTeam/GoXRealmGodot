@@ -2,6 +2,7 @@ class_name AvatarsTab
 extends MarginContainer
 
 const UiTheme = preload("res://src/ui/UiTheme.gd")
+const BuiltInVrmRegistry = preload("res://src/avatar/BuiltInVrmRegistry.gd")
 
 signal local_vrm_selected(bytes: PackedByteArray, file_name: String)
 signal status_feedback(msg: String, is_err: bool)
@@ -180,9 +181,11 @@ func _render_models() -> void:
 		var mid := str(m.get("id", ""))
 		var alias := str(m.get("alias", m.get("fileName", "avatar.vrm")))
 		var avail := bool(m.get("available", true))
+		var is_builtin := BuiltInVrmRegistry.is_builtin_model(m)
+		var builtin_tag := "[内置自带] " if is_builtin else ""
 		var prefix := "★ [当前穿戴] " if mid == selected_id else ("   " if avail else "   [文件缺失] ")
 		var sz_mb := float(m.get("fileSize", 0)) / (1024.0 * 1024.0)
-		var txt := "%s%s (%s · %.1f MB)" % [prefix, alias, str(m.get("fileName", "")), sz_mb]
+		var txt := "%s%s%s (%s · %.1f MB)" % [prefix, builtin_tag, alias, str(m.get("fileName", "")), sz_mb]
 		var idx := _models_list.add_item(txt)
 		if mid == selected_id:
 			_models_list.select(idx)
@@ -240,6 +243,10 @@ func _on_rename_selected_model() -> void:
 	if sel.is_empty():
 		return
 	var m: Dictionary = _models_cache[sel[0]]
+	if BuiltInVrmRegistry.is_builtin_model(m):
+		_feedback_lbl.text = "内置自带模型不可重命名"
+		status_feedback.emit(_feedback_lbl.text, false)
+		return
 	_rename_model_id = str(m.get("id", ""))
 	_rename_edit.text = str(m.get("alias", ""))
 	_rename_dlg.popup_centered(Vector2i(360, 120))
@@ -255,7 +262,12 @@ func _on_relocate_selected_model() -> void:
 	var sel := _models_list.get_selected_items()
 	if sel.is_empty():
 		return
-	_reloc_model_id = str(_models_cache[sel[0]].get("id", ""))
+	var m: Dictionary = _models_cache[sel[0]]
+	if BuiltInVrmRegistry.is_builtin_model(m):
+		_feedback_lbl.text = "内置自带模型无需定位路径"
+		status_feedback.emit(_feedback_lbl.text, false)
+		return
+	_reloc_model_id = str(m.get("id", ""))
 	_vrm_reloc_fd.popup_centered_ratio(0.65)
 
 
@@ -271,6 +283,10 @@ func _on_remove_selected_model() -> void:
 	if sel.is_empty() or client == null:
 		return
 	var m: Dictionary = _models_cache[sel[0]]
+	if BuiltInVrmRegistry.is_builtin_model(m):
+		_feedback_lbl.text = "内置自带模型不可移除"
+		status_feedback.emit(_feedback_lbl.text, false)
+		return
 	await client.remove_model(str(m.get("id", "")))
 	_feedback_lbl.text = "已从列表移除索引"
 
