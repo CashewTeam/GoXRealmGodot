@@ -418,10 +418,11 @@ func _build_world_tab(parent: VBoxContainer) -> void:
 	_world_xr_btn.pressed.connect(func() -> void: await _apply_world_type(1))
 	wt_row.add_child(_world_xr_btn)
 	_world_usd_btn = Button.new()
-	_world_usd_btn.text = "USD 预留"
+	_world_usd_btn.text = "USD 世界"
+	_world_usd_btn.disabled = true
+	_world_usd_btn.tooltip_text = "USD 世界仅可在独立服务端配置，不允许在房内切换"
 	_world_usd_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_world_usd_btn.add_theme_font_size_override("font_size", 11)
-	_world_usd_btn.pressed.connect(func() -> void: await _apply_world_type(2))
 	wt_row.add_child(_world_usd_btn)
 
 	var xr_toggles := HFlowContainer.new()
@@ -950,13 +951,24 @@ func _render_world_tab() -> void:
 	if state == null:
 		return
 	var wt := int(state.room_world_type)
+	var usd_locked := wt == 2
+	_world_default_btn.disabled = usd_locked
+	_world_xr_btn.disabled = usd_locked
+	_world_usd_btn.disabled = true
+	_world_usd_btn.text = "USD 已锁定" if usd_locked else "USD 世界"
+	var lock_tip := "USD 世界已锁定，不允许切换世界类型" if usd_locked else ""
+	_world_default_btn.tooltip_text = lock_tip
+	_world_xr_btn.tooltip_text = lock_tip
+	_world_usd_btn.tooltip_text = lock_tip if usd_locked else "USD 世界仅可在独立服务端配置，不允许在房内切换"
 	UiTheme.style_watch_chip(_world_default_btn, UiTheme.COL_WATCH_CYAN, wt == 0)
 	UiTheme.style_watch_chip(_world_xr_btn, UiTheme.COL_WATCH_CYAN, wt == 1)
-	UiTheme.style_watch_chip(_world_usd_btn, UiTheme.COL_WATCH_CYAN, wt == 2)
+	UiTheme.style_watch_chip(_world_usd_btn, UiTheme.COL_WATCH_CYAN, usd_locked)
 	_world_sub_chk.set_pressed_no_signal(bool(state.world_subscribed))
 	if wt == 1:
 		var exp := int(state.xr_mesh_expected_count)
 		_xr_stats_lbl.text = "%d/%d 块" % [int(state.xr_mesh_chunk_count), exp] if exp > 0 else "%d 块" % int(state.xr_mesh_chunk_count)
+	elif usd_locked:
+		_xr_stats_lbl.text = "USD 已锁定"
 	else:
 		_xr_stats_lbl.text = ""
 
@@ -1310,6 +1322,11 @@ func _apply_room_radius(rad: float) -> void:
 
 
 func _apply_world_type(wt: int) -> void:
+	var state := get_node_or_null("/root/AppState")
+	if state != null and int(state.room_world_type) == 2:
+		return
+	if wt == 2:
+		return
 	var client := get_node_or_null("/root/BridgeClient")
 	if client != null:
 		await client.update_room_world("set_type", wt, "")
