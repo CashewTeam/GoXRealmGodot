@@ -8,6 +8,7 @@ const OverheadHud3D = preload("res://src/world/OverheadHud3D.gd")
 const XrMeshWorld = preload("res://src/world/XrMeshWorld.gd")
 const UsdWorldSceneScript = preload("res://src/world/UsdWorldScene.gd")
 const BuiltInVrmRegistry = preload("res://src/avatar/BuiltInVrmRegistry.gd")
+const CacheManager = preload("res://src/ui/CacheManager.gd")
 const VoiceEngine = preload("res://src/audio/VoiceEngine.gd")
 const AppStateScript = preload("res://src/autoload/AppState.gd")
 const BotPathfinder = preload("res://src/bot/BotPathfinder.gd")
@@ -1101,6 +1102,7 @@ func _load_ready_usd_glb(local_path: String, glb_hash: String) -> void:
 	)
 	set_world_type(AppStateScript.WORLD_TYPE_USD)
 	state.set_usd_world_status("ready", 100.0, "")
+	CacheManager.enforce_limit(-1, [glb_hash, local_path.get_file().get_basename()])
 
 
 func _apply_usd_world_environment(sky_tex: Texture2D, rot_deg: Vector3, has_scene_lights: bool) -> void:
@@ -1407,6 +1409,7 @@ func _load_remote_avatar_if_needed(
 	var load_res := entry.avatar_ctrl.set_vrm_bytes(bytes, file_name if not file_name.is_empty() else "remote.vrm")
 	if bool(load_res.get("ok", false)):
 		entry.avatar_hash = key
+		CacheManager.enforce_limit(-1, [avatar_hash])
 	entry.loading_key = ""
 
 

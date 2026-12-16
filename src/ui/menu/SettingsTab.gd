@@ -3,6 +3,7 @@ extends MarginContainer
 
 const UiTheme = preload("res://src/ui/UiTheme.gd")
 const VideoSettings = preload("res://src/ui/VideoSettings.gd")
+const CacheManager = preload("res://src/ui/CacheManager.gd")
 const AsrAssetDownloaderScript = preload("res://src/bot/AsrAssetDownloader.gd")
 
 const ABOUT_GITHUB_DISPLAY := "CashewTeam/GoXRealm"
@@ -118,6 +119,20 @@ var _xr_calibrate_btn: Button = null
 var _xr_passthrough_chk: CheckBox = null
 var _suppress_xr_sync: bool = false
 
+# 7b. Cache Management
+var _cache_total_lbl: Label = null
+var _cache_bar: ProgressBar = null
+var _cache_world_lbl: Label = null
+var _cache_avatar_lbl: Label = null
+var _cache_other_lbl: Label = null
+var _cache_feedback_lbl: Label = null
+var _cache_limit_spin: SpinBox = null
+var _cache_preset_btns: Dictionary = {} # int mb -> Button
+var _cache_clear_all_btn: Button = null
+var _cache_clear_world_btn: Button = null
+var _cache_clear_avatar_btn: Button = null
+var _cache_clear_other_btn: Button = null
+
 # 8. About
 var _about_version_lbl: Label = null
 
@@ -173,6 +188,8 @@ func select_section(section_id: String) -> void:
 		refresh_xr_status()
 	elif section_id == "bot":
 		refresh_asr_asset_status()
+	elif section_id == "cache":
+		refresh_cache_stats()
 
 
 func set_video_settings(settings: Dictionary) -> void:
@@ -237,6 +254,7 @@ func _build_ui() -> void:
 		["embedded", "内置服务端"],
 		["bot", "Bot 模式"],
 		["servers", "服务器连接管理"],
+		["cache", "缓存管理"],
 		["about", "关于"],
 	]
 	for item in nav_defs:
@@ -273,6 +291,7 @@ func _build_ui() -> void:
 	_build_embedded_section(content)
 	_build_bot_section(content)
 	_build_servers_section(content)
+	_build_cache_section(content)
 	_build_about_section(content)
 
 
@@ -1772,4 +1791,262 @@ func _on_asr_download_finished(ok: bool, _kind: String, message: String, result:
 		refresh_asr_asset_status()
 		var is_cancelled := bool(result.get("cancelled", false))
 		status_feedback.emit(message, not is_cancelled)
+
+
+# --- 7b. Cache Management Section ---
+
+func _build_cache_section(parent: VBoxContainer) -> void:
+	var sec := _new_section(parent, "cache", "缓存管理")
+
+	var desc := Label.new()
+	desc.text = "管理从房间下载的 3D 世界（GLB）、VRM 角色与临时照片缓存。清理缓存不会删除角色配置、内置自带 VRM 模型、ASR 语音资源或你外部导入的 VRM 源文件。"
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.add_theme_font_size_override("font_size", 12)
+	desc.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	sec.add_child(desc)
+
+	# Overview card
+	var overview_card := PanelContainer.new()
+	UiTheme.style_panel(overview_card, UiTheme.COL_MENU_CARD, UiTheme.COL_BORDER, 8, 12, 10)
+	sec.add_child(overview_card)
+	var ov := VBoxContainer.new()
+	ov.add_theme_constant_override("separation", 8)
+	overview_card.add_child(ov)
+
+	var top_row := HBoxContainer.new()
+	top_row.add_theme_constant_override("separation", 8)
+	ov.add_child(top_row)
+
+	var sum_col := VBoxContainer.new()
+	sum_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sum_col.add_theme_constant_override("separation", 2)
+	top_row.add_child(sum_col)
+
+	var sum_hint := Label.new()
+	sum_hint.text = "当前总缓存占用"
+	sum_hint.add_theme_font_size_override("font_size", 11)
+	sum_hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	sum_col.add_child(sum_hint)
+
+	_cache_total_lbl = Label.new()
+	_cache_total_lbl.text = "统计中..."
+	_cache_total_lbl.add_theme_font_size_override("font_size", 16)
+	sum_col.add_child(_cache_total_lbl)
+
+	var refresh_btn := Button.new()
+	refresh_btn.text = "刷新统计"
+	refresh_btn.pressed.connect(refresh_cache_stats)
+	top_row.add_child(refresh_btn)
+
+	var open_dir_btn := Button.new()
+	open_dir_btn.text = "打开缓存目录"
+	open_dir_btn.pressed.connect(_on_open_cache_dir_pressed)
+	top_row.add_child(open_dir_btn)
+
+	_cache_clear_all_btn = Button.new()
+	_cache_clear_all_btn.text = "清空全部缓存"
+	UiTheme.style_danger_button(_cache_clear_all_btn)
+	_cache_clear_all_btn.pressed.connect(func() -> void: _on_clear_cache_category("all", "全部缓存"))
+	top_row.add_child(_cache_clear_all_btn)
+
+	_cache_bar = ProgressBar.new()
+	_cache_bar.min_value = 0.0
+	_cache_bar.max_value = 100.0
+	_cache_bar.value = 0.0
+	_cache_bar.custom_minimum_size = Vector2(0, 12)
+	_cache_bar.show_percentage = false
+	ov.add_child(_cache_bar)
+
+	_cache_feedback_lbl = Label.new()
+	_cache_feedback_lbl.text = ""
+	_cache_feedback_lbl.add_theme_font_size_override("font_size", 11)
+	_cache_feedback_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
+	ov.add_child(_cache_feedback_lbl)
+
+	# Breakdown card
+	var detail_card := PanelContainer.new()
+	UiTheme.style_panel(detail_card, UiTheme.COL_MENU_CARD, UiTheme.COL_BORDER, 8, 12, 10)
+	sec.add_child(detail_card)
+	var dv := VBoxContainer.new()
+	dv.add_theme_constant_override("separation", 8)
+	detail_card.add_child(dv)
+
+	var dtitle := Label.new()
+	dtitle.text = "分类占用明细"
+	dtitle.add_theme_font_size_override("font_size", 14)
+	dv.add_child(dtitle)
+
+	var w_pair := _add_cache_category_row(dv, "3D 世界缓存（USD / GLB）", func() -> void: _on_clear_cache_category("worlds", "3D 世界缓存"))
+	_cache_world_lbl = w_pair["label"]
+	_cache_clear_world_btn = w_pair["button"]
+
+	dv.add_child(HSeparator.new())
+	var a_pair := _add_cache_category_row(dv, "VRM 角色下载缓存", func() -> void: _on_clear_cache_category("avatars", "VRM 角色缓存"))
+	_cache_avatar_lbl = a_pair["label"]
+	_cache_clear_avatar_btn = a_pair["button"]
+
+	dv.add_child(HSeparator.new())
+	var o_pair := _add_cache_category_row(dv, "照片与临时缓存", func() -> void: _on_clear_cache_category("other", "照片与临时缓存"))
+	_cache_other_lbl = o_pair["label"]
+	_cache_clear_other_btn = o_pair["button"]
+
+	# Limit card
+	var limit_card := PanelContainer.new()
+	UiTheme.style_panel(limit_card, UiTheme.COL_MENU_CARD, UiTheme.COL_BORDER, 8, 12, 10)
+	sec.add_child(limit_card)
+	var lv := VBoxContainer.new()
+	lv.add_theme_constant_override("separation", 8)
+	limit_card.add_child(lv)
+
+	var ltitle := Label.new()
+	ltitle.text = "缓存上限设置（默认 1 GB）"
+	ltitle.add_theme_font_size_override("font_size", 14)
+	lv.add_child(ltitle)
+
+	var ldesc := Label.new()
+	ldesc.text = "当缓存总大小超出上限时，客户端会按最近修改时间自动淘汰最旧的世界与角色缓存文件。"
+	ldesc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ldesc.add_theme_font_size_override("font_size", 11)
+	ldesc.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	lv.add_child(ldesc)
+
+	var preset_row := HFlowContainer.new()
+	preset_row.add_theme_constant_override("h_separation", 8)
+	preset_row.add_theme_constant_override("v_separation", 6)
+	lv.add_child(preset_row)
+
+	_cache_preset_btns.clear()
+	for preset_mb in CacheManager.LIMIT_PRESETS_MB:
+		var pbtn := Button.new()
+		var lbl := CacheManager.format_limit_label(preset_mb)
+		if preset_mb == CacheManager.DEFAULT_LIMIT_MB:
+			lbl += " (默认)"
+		pbtn.text = lbl
+		pbtn.pressed.connect(func() -> void: _on_apply_cache_limit_mb(preset_mb))
+		preset_row.add_child(pbtn)
+		_cache_preset_btns[preset_mb] = pbtn
+
+	var custom_row := HBoxContainer.new()
+	custom_row.add_theme_constant_override("separation", 8)
+	lv.add_child(custom_row)
+
+	var custom_lbl := Label.new()
+	custom_lbl.text = "自定义上限 (MB):"
+	custom_lbl.add_theme_font_size_override("font_size", 12)
+	custom_row.add_child(custom_lbl)
+
+	_cache_limit_spin = SpinBox.new()
+	_cache_limit_spin.min_value = float(CacheManager.MIN_LIMIT_MB)
+	_cache_limit_spin.max_value = float(CacheManager.MAX_LIMIT_MB)
+	_cache_limit_spin.step = 128.0
+	_cache_limit_spin.value = float(CacheManager.load_limit_mb())
+	_cache_limit_spin.custom_minimum_size = Vector2(120, 0)
+	custom_row.add_child(_cache_limit_spin)
+
+	var apply_btn := Button.new()
+	apply_btn.text = "应用上限"
+	UiTheme.style_primary_button(apply_btn)
+	apply_btn.pressed.connect(func() -> void:
+		if _cache_limit_spin != null:
+			_on_apply_cache_limit_mb(int(_cache_limit_spin.value))
+	)
+	custom_row.add_child(apply_btn)
+
+
+func _add_cache_category_row(parent: VBoxContainer, title_txt: String, on_clear: Callable) -> Dictionary:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	parent.add_child(row)
+
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", 2)
+	row.add_child(col)
+
+	var tlbl := Label.new()
+	tlbl.text = title_txt
+	tlbl.add_theme_font_size_override("font_size", 13)
+	col.add_child(tlbl)
+
+	var slbl := Label.new()
+	slbl.text = "统计中..."
+	slbl.add_theme_font_size_override("font_size", 11)
+	slbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	col.add_child(slbl)
+
+	var btn := Button.new()
+	btn.text = "清理"
+	btn.pressed.connect(on_clear)
+	row.add_child(btn)
+
+	return {"label": slbl, "button": btn}
+
+
+func refresh_cache_stats() -> void:
+	var stats: Dictionary = CacheManager.inspect()
+	var total_bytes := int(stats.get("total_bytes", 0))
+	var limit_mb := int(stats.get("limit_mb", CacheManager.DEFAULT_LIMIT_MB))
+	var world_bytes := int(stats.get("world_bytes", 0))
+	var world_count := int(stats.get("world_count", 0))
+	var avatar_bytes := int(stats.get("avatar_bytes", 0))
+	var avatar_count := int(stats.get("avatar_count", 0))
+	var other_bytes := int(stats.get("other_bytes", 0))
+	var other_count := int(stats.get("other_count", 0))
+	var ratio := float(stats.get("usage_ratio", 0.0))
+
+	if _cache_total_lbl != null:
+		_cache_total_lbl.text = "%s / %s" % [CacheManager.format_bytes(total_bytes), CacheManager.format_limit_label(limit_mb)]
+	if _cache_bar != null:
+		_cache_bar.value = clampf(ratio * 100.0, 0.0, 100.0)
+	if _cache_world_lbl != null:
+		_cache_world_lbl.text = "%s · %d 个文件" % [CacheManager.format_bytes(world_bytes), world_count]
+	if _cache_avatar_lbl != null:
+		_cache_avatar_lbl.text = "%s · %d 个文件（不含自带模型与外部源文件）" % [CacheManager.format_bytes(avatar_bytes), avatar_count]
+	if _cache_other_lbl != null:
+		_cache_other_lbl.text = "%s · %d 个文件" % [CacheManager.format_bytes(other_bytes), other_count]
+	if _cache_limit_spin != null:
+		_cache_limit_spin.value = float(limit_mb)
+	for preset_mb in _cache_preset_btns.keys():
+		UiTheme.style_nav_button(_cache_preset_btns[preset_mb], int(preset_mb) == limit_mb)
+	if _cache_clear_all_btn != null:
+		_cache_clear_all_btn.disabled = total_bytes <= 0
+	if _cache_clear_world_btn != null:
+		_cache_clear_world_btn.disabled = world_bytes <= 0
+	if _cache_clear_avatar_btn != null:
+		_cache_clear_avatar_btn.disabled = avatar_bytes <= 0
+	if _cache_clear_other_btn != null:
+		_cache_clear_other_btn.disabled = other_bytes <= 0
+
+
+func _on_clear_cache_category(category: String, label: String) -> void:
+	var res: Dictionary = CacheManager.clear_category(category)
+	if category == "all" or category == "avatars":
+		var state := get_node_or_null("/root/AppState")
+		if state != null and typeof(state.get("avatar_bytes_cache")) == TYPE_DICTIONARY:
+			(state.get("avatar_bytes_cache") as Dictionary).clear()
+	var freed := int(res.get("freed_bytes", 0))
+	var msg := "已清理%s，释放 %s" % [label, CacheManager.format_bytes(freed)]
+	if _cache_feedback_lbl != null:
+		_cache_feedback_lbl.text = msg
+	status_feedback.emit(msg, false)
+	refresh_cache_stats()
+
+
+func _on_apply_cache_limit_mb(limit_mb: int) -> void:
+	var saved_mb := CacheManager.save_limit_mb(limit_mb)
+	var evict: Dictionary = CacheManager.enforce_limit(saved_mb * 1024 * 1024)
+	var freed := int(evict.get("freed_bytes", 0))
+	var msg := "缓存上限已设为 %s" % CacheManager.format_limit_label(saved_mb)
+	if freed > 0:
+		msg += "，已自动淘汰并释放 %s" % CacheManager.format_bytes(freed)
+	if _cache_feedback_lbl != null:
+		_cache_feedback_lbl.text = msg
+	status_feedback.emit(msg, false)
+	refresh_cache_stats()
+
+
+func _on_open_cache_dir_pressed() -> void:
+	var base := CacheManager.resolve_sidecar_cache_base()
+	DirAccess.make_dir_recursive_absolute(base)
+	OS.shell_open(base)
 

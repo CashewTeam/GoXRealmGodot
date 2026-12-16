@@ -8,6 +8,7 @@ const InWorldQuickPanelScript = preload("res://src/ui/hud/InWorldQuickPanel.gd")
 const VideoSettings = preload("res://src/ui/VideoSettings.gd")
 const OpenXrManagerScript = preload("res://src/xr/OpenXrManager.gd")
 const BuiltInVrmRegistry = preload("res://src/avatar/BuiltInVrmRegistry.gd")
+const CacheManager = preload("res://src/ui/CacheManager.gd")
 
 @onready var world_ctrl: WorldController = $WorldController
 
@@ -396,6 +397,7 @@ func _boot_sidecar() -> void:
 	var state := get_node_or_null("/root/AppState")
 	if state != null:
 		await BuiltInVrmRegistry.ensure_registered(client, state)
+	CacheManager.enforce_limit()
 
 	# Preload saved local VRM if active profile already has one
 	if state != null:
