@@ -975,10 +975,7 @@ func set_world_type(world_type: Variant) -> void:
 			usd_world_scene.clear()
 			_active_usd_glb_hash = ""
 			_requested_usd_glb_hash = ""
-			if sun_light != null:
-				sun_light.light_energy = 0.82
-			if world_env != null and world_env.environment != null:
-				world_env.environment.ambient_light_energy = 0.30
+			_restore_default_environment()
 	if local_player != null:
 		local_player.xr_mode = is_xr
 		local_player.set_usd_world_mode(is_usd, usd_ready, usd_world_scene.floor_min_y if usd_world_scene != null else 0.0)
@@ -1009,6 +1006,8 @@ func _sync_usd_world_from_state() -> void:
 
 	if _active_usd_glb_hash == glb_hash and usd_world_scene.has_world_geometry():
 		usd_world_scene.set_world_rotation_deg(rot_deg)
+		if world_env != null and world_env.environment != null and world_env.environment.sky != null:
+			world_env.environment.sky_rotation = Vector3(deg_to_rad(rot_deg.x), deg_to_rad(rot_deg.y), deg_to_rad(rot_deg.z))
 		if local_player != null:
 			local_player.set_usd_world_mode(true, true, usd_world_scene.floor_min_y)
 		state.set_usd_world_status("ready", 100.0, "")
@@ -1094,12 +1093,55 @@ func _load_ready_usd_glb(local_path: String, glb_hash: String) -> void:
 		return
 
 	_active_usd_glb_hash = glb_hash
-	if sun_light != null:
-		sun_light.light_energy = 0.25 if usd_world_scene.has_scene_lights else 0.72
-	if world_env != null and world_env.environment != null:
-		world_env.environment.ambient_light_energy = 0.42 if usd_world_scene.has_scene_lights else 0.48
+	_apply_usd_world_environment(
+		usd_world_scene.sky_panorama_texture,
+		rot_deg,
+		usd_world_scene.has_scene_lights,
+	)
 	set_world_type(AppStateScript.WORLD_TYPE_USD)
 	state.set_usd_world_status("ready", 100.0, "")
+
+
+func _apply_usd_world_environment(sky_tex: Texture2D, rot_deg: Vector3, has_scene_lights: bool) -> void:
+	if world_env == null or world_env.environment == null:
+		return
+	var env := world_env.environment
+	if sky_tex != null:
+		var sky_mat := PanoramaSkyMaterial.new()
+		sky_mat.panorama = sky_tex
+		var sky := Sky.new()
+		sky.sky_material = sky_mat
+		env.sky = sky
+		env.sky_rotation = Vector3(deg_to_rad(rot_deg.x), deg_to_rad(rot_deg.y), deg_to_rad(rot_deg.z))
+		env.background_mode = Environment.BG_COLOR if _passthrough_active else Environment.BG_SKY
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+		env.ambient_light_sky_contribution = 1.0
+		env.ambient_light_energy = 0.72 if has_scene_lights else 0.85
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+		if sun_light != null:
+			sun_light.light_energy = 0.20 if has_scene_lights else 0.45
+	else:
+		env.sky = null
+		env.background_mode = Environment.BG_COLOR
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color(0.78, 0.84, 0.96, 1.0)
+		env.ambient_light_energy = 0.42 if has_scene_lights else 0.48
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_BG
+		if sun_light != null:
+			sun_light.light_energy = 0.25 if has_scene_lights else 0.72
+
+
+func _restore_default_environment() -> void:
+	if sun_light != null:
+		sun_light.light_energy = 0.82
+	if world_env != null and world_env.environment != null:
+		var env := world_env.environment
+		env.sky = null
+		env.background_mode = Environment.BG_COLOR
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color(0.78, 0.84, 0.96, 1.0)
+		env.ambient_light_energy = 0.30
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_BG
 
 
 func _on_voice_frame_ready(codec_flag: int, pcm_bytes: PackedByteArray) -> void:

@@ -5,6 +5,7 @@ class_name UsdWorldScene
 ## YXZ world rotation around origin, and generates Jolt static colliders.
 
 const SKY_NODE_KEYWORDS := ["sky", "skydome", "sky_dome", "halo", "cumuluscloud"]
+const SKY_IBL_EXCLUDE_KEYWORDS := ["glass", "window", "cloud", "halo", "normal", "rough", "metal", "mask", "alpha", "backgroundgradient"]
 
 var _pivot: Node3D = null
 var _scene_root: Node3D = null
@@ -16,6 +17,9 @@ var mesh_count: int = 0
 var collider_count: int = 0
 var has_scene_lights: bool = false
 var floor_min_y: float = 0.0
+var sky_panorama_texture: Texture2D = null
+var sky_panorama_source_name: String = ""
+var _sky_panorama_score: int = 0
 
 
 func _init() -> void:
@@ -58,6 +62,9 @@ func clear() -> void:
 	collider_count = 0
 	has_scene_lights = false
 	floor_min_y = 0.0
+	sky_panorama_texture = null
+	sky_panorama_source_name = ""
+	_sky_panorama_score = 0
 
 
 func load_glb(glb_path: String, rotation_deg: Vector3 = Vector3.ZERO, asset_hash: String = "") -> int:
@@ -112,6 +119,9 @@ func _attach_colliders_and_inspect(root: Node) -> void:
 	mesh_count = 0
 	collider_count = 0
 	has_scene_lights = false
+	sky_panorama_texture = null
+	sky_panorama_source_name = ""
+	_sky_panorama_score = 0
 
 	var stack: Array[Node] = [root]
 	while not stack.is_empty():
@@ -140,7 +150,9 @@ func _attach_colliders_and_inspect(root: Node) -> void:
 				break
 			check_node = check_node.get_parent()
 		if is_sky:
+			_try_extract_sky_texture(mi, true)
 			continue
+		_try_extract_sky_texture(mi, false)
 
 		var shape := mi.mesh.create_trimesh_shape()
 		if shape == null:
@@ -157,6 +169,45 @@ func _attach_colliders_and_inspect(root: Node) -> void:
 		body.add_child(cs)
 		mi.add_child(body)
 		collider_count += 1
+
+
+static func _score_sky_ibl_name(raw_name: String, is_sky_node: bool) -> int:
+	var low := raw_name.strip_edges().to_lower()
+	for ex in SKY_IBL_EXCLUDE_KEYWORDS:
+		if low.contains(ex):
+			return 0
+	if low.contains("env_ibl") or low.contains("sky_ibl") or low.contains("world_env"):
+		return 1000
+	if low == "sky" or low == "m_sky" or low.contains("sky_hdri") or low.contains("skybox") or low.contains("skydome") or low.contains("sky_dome") or low.contains("sky_"):
+		return 300
+	if is_sky_node and not low.is_empty():
+		return 150
+	return 0
+
+
+func _try_extract_sky_texture(mi: MeshInstance3D, is_sky_node: bool) -> void:
+	var mesh := mi.mesh
+	if mesh == null:
+		return
+	var surf_count := mesh.get_surface_count()
+	for s in range(surf_count):
+		var mat: Material = mi.get_active_material(s)
+		if mat == null:
+			mat = mesh.surface_get_material(s)
+		if not (mat is StandardMaterial3D):
+			continue
+		var sm := mat as StandardMaterial3D
+		var tex: Texture2D = sm.emission_texture if sm.emission_texture != null else sm.albedo_texture
+		if tex == null:
+			continue
+		var mat_name := str(sm.resource_name)
+		var score := maxi(_score_sky_ibl_name(mat_name, is_sky_node), _score_sky_ibl_name(mi.name, is_sky_node))
+		if sm.emission_texture != null and score > 0:
+			score += 20
+		if score > _sky_panorama_score:
+			_sky_panorama_score = score
+			sky_panorama_texture = tex
+			sky_panorama_source_name = mat_name if not mat_name.is_empty() else mi.name
 
 
 static func _has_valid_collision_triangle(faces: PackedVector3Array) -> bool:
