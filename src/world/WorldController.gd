@@ -7,6 +7,7 @@ const VrmAvatarController = preload("res://src/avatar/VrmAvatarController.gd")
 const OverheadHud3D = preload("res://src/world/OverheadHud3D.gd")
 const XrMeshWorld = preload("res://src/world/XrMeshWorld.gd")
 const UsdWorldSceneScript = preload("res://src/world/UsdWorldScene.gd")
+const BuiltInDemoWorldRegistry = preload("res://src/world/BuiltInDemoWorldRegistry.gd")
 const BuiltInVrmRegistry = preload("res://src/avatar/BuiltInVrmRegistry.gd")
 const CacheManager = preload("res://src/ui/CacheManager.gd")
 const VoiceEngine = preload("res://src/audio/VoiceEngine.gd")
@@ -1022,6 +1023,11 @@ func _sync_usd_world_from_state() -> void:
 	_active_usd_glb_hash = ""
 	_requested_usd_glb_hash = glb_hash
 	set_world_type(AppStateScript.WORLD_TYPE_USD)
+	if BuiltInDemoWorldRegistry.is_builtin_glb_blob_hash(glb_hash):
+		var local_glb := BuiltInDemoWorldRegistry.ensure_glb_file()
+		if not local_glb.is_empty():
+			_load_ready_usd_glb(local_glb, glb_hash)
+			return
 	state.set_usd_world_status("checking", 0.0, "正在准备 USD 世界资源...")
 	_start_ensure_usd_world(glb_hash, glb_iv, glb_size, asset_name)
 

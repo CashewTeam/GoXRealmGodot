@@ -8,6 +8,7 @@ const InWorldQuickPanelScript = preload("res://src/ui/hud/InWorldQuickPanel.gd")
 const VideoSettings = preload("res://src/ui/VideoSettings.gd")
 const OpenXrManagerScript = preload("res://src/xr/OpenXrManager.gd")
 const BuiltInVrmRegistry = preload("res://src/avatar/BuiltInVrmRegistry.gd")
+const BuiltInDemoWorldRegistry = preload("res://src/world/BuiltInDemoWorldRegistry.gd")
 const CacheManager = preload("res://src/ui/CacheManager.gd")
 
 @onready var world_ctrl: WorldController = $WorldController
@@ -397,6 +398,14 @@ func _boot_sidecar() -> void:
 	var state := get_node_or_null("/root/AppState")
 	if state != null:
 		await BuiltInVrmRegistry.ensure_registered(client, state)
+	var demo_world := BuiltInDemoWorldRegistry.ensure_prepared_for_server()
+	if bool(demo_world.get("ok", false)):
+		await client.register_embedded_demo_world(
+			str(demo_world.get("name", "春季教室 (演示)")),
+			str(demo_world.get("usdzPath", "")),
+			str(demo_world.get("glbPath", "")),
+			str(demo_world.get("coverPath", ""))
+		)
 	CacheManager.enforce_limit()
 
 	# Preload saved local VRM if active profile already has one

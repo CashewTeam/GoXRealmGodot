@@ -705,6 +705,28 @@ func stop_embedded_server() -> Dictionary:
 	return resp
 
 
+func register_embedded_demo_world(
+	world_name: String,
+	usdz_path: String,
+	glb_path: String,
+	cover_path: String,
+	max_players: int = 0,
+	layout_type: int = 0
+) -> Dictionary:
+	var payload := {
+		"name": world_name,
+		"usdzPath": usdz_path,
+		"glbPath": glb_path,
+		"coverPath": cover_path,
+		"maxPlayers": max_players,
+		"layoutType": layout_type,
+	}
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/embedded-server/demo-world", payload)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		_app_state().apply_embedded_status(resp.get("data"))
+	return resp
+
+
 # --- Bot Automation API ---
 
 func get_bot_status() -> Dictionary:
