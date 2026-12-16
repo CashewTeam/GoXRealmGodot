@@ -534,6 +534,31 @@ func create_server_room(server_id: String, payload: Dictionary) -> Dictionary:
 	return resp
 
 
+func get_local_server_room(server_id: String, room_id: int) -> Dictionary:
+	var path := "/bridge/servers/%s/rooms/%d" % [server_id.uri_encode(), room_id]
+	return await ensure_transport().request_json(HTTPClient.METHOD_GET, path)
+
+
+func update_local_server_room(server_id: String, room_id: int, payload: Dictionary) -> Dictionary:
+	var path := "/bridge/servers/%s/rooms/%d" % [server_id.uri_encode(), room_id]
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_PUT, path, payload)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		var d: Variant = resp.get("data")
+		if typeof(d) == TYPE_DICTIONARY and (d as Dictionary).has("rooms"):
+			_app_state().apply_server_rooms(str((d as Dictionary).get("serverId", server_id)), (d as Dictionary).get("rooms", []))
+	return resp
+
+
+func delete_local_server_room(server_id: String, room_id: int) -> Dictionary:
+	var path := "/bridge/servers/%s/rooms/%d" % [server_id.uri_encode(), room_id]
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_DELETE, path)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		var d: Variant = resp.get("data")
+		if typeof(d) == TYPE_DICTIONARY and (d as Dictionary).has("rooms"):
+			_app_state().apply_server_rooms(str((d as Dictionary).get("serverId", server_id)), (d as Dictionary).get("rooms", []))
+	return resp
+
+
 func join_server_room(server_id: String, room_id: int, server_addr: String = "", password: String = "", client_type: int = -1) -> Dictionary:
 	var state := _app_state()
 	var effective_ct := client_type

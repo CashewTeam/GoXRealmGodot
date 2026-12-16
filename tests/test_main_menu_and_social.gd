@@ -228,6 +228,15 @@ func _test_menu_layout_and_social_ui() -> bool:
 		if created_st: st.queue_free()
 		return false
 
+	# Verify Create Room dialog locks USD world option on remote servers
+	menu._worlds_tab._repopulate_create_room_servers(false)
+	menu._worlds_tab._sync_create_room_form_state()
+	var usd_opt_idx: int = menu._worlds_tab._room_world_opt.get_item_index(2)
+	if not _assert_true(usd_opt_idx >= 0 and menu._worlds_tab._room_world_opt.is_item_disabled(usd_opt_idx), "USD world option must be disabled when remote server is selected"):
+		host.queue_free()
+		if created_st: st.queue_free()
+		return false
+
 	host.queue_free()
 	if created_st:
 		st.queue_free()
@@ -354,6 +363,98 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 		return false
 	var created_room: Dictionary = (cr_resp["data"] as Dictionary).get("room", {})
 	var cafe_rid := int(created_room.get("roomId", 1))
+
+	# Verify USD room creation succeeds on __embedded__ and is rejected on non-embedded server ID
+	var tmp_glb_abs := ProjectSettings.globalize_path("user://test_create_local_usd.glb")
+	var gf := FileAccess.open(tmp_glb_abs, FileAccess.WRITE)
+	if gf != null:
+		gf.store_string("glTF-dummy-local-world")
+		gf.close()
+	var usd_local_resp: Dictionary = await _bridge_client.create_server_room("__embedded__", {
+		"name": "LocalUsdShowcase",
+		"maxPlayers": 8,
+		"worldType": 2,
+		"glbPath": tmp_glb_abs,
+		"worldRotationDeg": [-90.0, 180.0, 0.0],
+	})
+	var usd_remote_resp: Dictionary = await _bridge_client.create_server_room("remote-nonexistent", {
+		"name": "BlockedRemoteUsd",
+		"worldType": 2,
+		"glbPath": tmp_glb_abs,
+	})
+	DirAccess.remove_absolute(tmp_glb_abs)
+	if not _assert_true(bool(usd_local_resp.get("ok", false)), "Local __embedded__ USD room creation failed: " + str(usd_local_resp)):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	if not _assert_true(not bool(usd_remote_resp.get("ok", false)), "Remote server USD room creation must be rejected"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	# Verify local room detail read, live edit via WorldsTab dialog, and custom room delete (while remote & Lobby #0 delete are rejected)
+	var created_usd_room: Dictionary = ((usd_local_resp.get("data", {}) as Dictionary).get("room", {}))
+	var usd_rid := int(created_usd_room.get("roomId", -1))
+	var orig_glb_hash := str(created_usd_room.get("worldGlbHash", ""))
+	if not _assert_true(usd_rid > 0 and not orig_glb_hash.is_empty(), "Expected valid usd_rid and worldGlbHash: " + str(created_usd_room)):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	var remote_detail_resp: Dictionary = await _bridge_client.get_local_server_room("remote-nonexistent", 0)
+	if not _assert_true(not bool(remote_detail_resp.get("ok", false)), "Remote room detail read must be rejected"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	await main_node._main_menu._worlds_tab._open_edit_local_room_dialog("__embedded__", usd_rid)
+	var wtab := main_node._main_menu._worlds_tab
+	if not _assert_true(
+		wtab._editing_room_id == usd_rid
+		and wtab._room_name_edit.text == "LocalUsdShowcase"
+		and wtab._room_usdz_edit.text.is_empty()
+		and (not wtab._room_glb_edit.text.is_empty())
+		and wtab._room_delete_btn.visible,
+		"Edit dialog failed to populate GLB-only USD room snapshot"
+	):
+		wtab._room_dlg.hide()
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	wtab._room_name_edit.text = "EditedUsdShowcase"
+	wtab._room_max_spin.value = 5
+	wtab._room_rot_y_spin.value = 90.0
+	wtab._room_auto_join_chk.button_pressed = false
+	wtab._room_dlg.hide()
+	await wtab._on_create_room_confirmed()
+
+	var after_edit_resp: Dictionary = await _bridge_client.get_local_server_room("__embedded__", usd_rid)
+	var after_snap: Dictionary = ((after_edit_resp.get("data", {}) as Dictionary).get("room", {})) if bool(after_edit_resp.get("ok", false)) else {}
+	var after_rot: Array = after_snap.get("worldRotationDeg", []) if typeof(after_snap.get("worldRotationDeg")) == TYPE_ARRAY else []
+	if not _assert_true(
+		str(after_snap.get("name", "")) == "EditedUsdShowcase"
+		and int(after_snap.get("maxPlayers", 0)) == 5
+		and str(after_snap.get("worldGlbHash", "")) == orig_glb_hash
+		and after_rot.size() >= 2 and is_equal_approx(float(after_rot[1]), 90.0),
+		"Room edit failed to update name/maxPlayers/rotation or preserve worldGlbHash: " + str(after_snap)
+	):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	var lobby_del_resp: Dictionary = await _bridge_client.delete_local_server_room("__embedded__", 0)
+	if not _assert_true(not bool(lobby_del_resp.get("ok", false)), "Deleting Lobby #0 must be rejected"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	var custom_del_resp: Dictionary = await _bridge_client.delete_local_server_room("__embedded__", usd_rid)
+	var after_del_get: Dictionary = await _bridge_client.get_local_server_room("__embedded__", usd_rid)
+	if not _assert_true(bool(custom_del_resp.get("ok", false)) and (not bool(after_del_get.get("ok", false))), "Deleting custom local room failed: " + str(custom_del_resp)):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
 
 	# Join CozyCafe -> MainMenu hides, InWorldHud shows
 	var join_resp: Dictionary = await _bridge_client.join_server_room("__embedded__", cafe_rid)
