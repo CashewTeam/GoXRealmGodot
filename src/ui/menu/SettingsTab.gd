@@ -5,6 +5,12 @@ const UiTheme = preload("res://src/ui/UiTheme.gd")
 const VideoSettings = preload("res://src/ui/VideoSettings.gd")
 const AsrAssetDownloaderScript = preload("res://src/bot/AsrAssetDownloader.gd")
 
+const ABOUT_GITHUB_DISPLAY := "CashewTeam/GoXRealm"
+const ABOUT_GITHUB_URL := "https://github.com/CashewTeam/GoXRealm"
+const ABOUT_QQ_GROUP := "416141651"
+const ABOUT_BILIBILI_DISPLAY := "映像同好会"
+const ABOUT_BILIBILI_URL := "https://space.bilibili.com/9565289"
+
 signal video_settings_changed(settings: Dictionary)
 signal status_feedback(msg: String, is_err: bool)
 signal xr_toggle_requested()
@@ -111,6 +117,9 @@ var _xr_locomotion_opt: OptionButton = null
 var _xr_calibrate_btn: Button = null
 var _xr_passthrough_chk: CheckBox = null
 var _suppress_xr_sync: bool = false
+
+# 8. About
+var _about_version_lbl: Label = null
 
 
 func _ready() -> void:
@@ -228,6 +237,7 @@ func _build_ui() -> void:
 		["embedded", "内置服务端"],
 		["bot", "Bot 模式"],
 		["servers", "服务器连接管理"],
+		["about", "关于"],
 	]
 	for item in nav_defs:
 		var sid := str(item[0])
@@ -263,6 +273,7 @@ func _build_ui() -> void:
 	_build_embedded_section(content)
 	_build_bot_section(content)
 	_build_servers_section(content)
+	_build_about_section(content)
 
 
 func _new_section(parent: VBoxContainer, sec_id: String, title_txt: String) -> VBoxContainer:
@@ -701,6 +712,151 @@ func _build_servers_section(parent: VBoxContainer) -> void:
 	_srv_box = VBoxContainer.new()
 	_srv_box.add_theme_constant_override("separation", 8)
 	v.add_child(_srv_box)
+
+
+func _build_about_section(parent: VBoxContainer) -> void:
+	var v := _new_section(parent, "about", "关于 GoXRealm")
+
+	var app_ver := str(ProjectSettings.get_setting("application/config/version", "1.0"))
+	if app_ver.is_empty():
+		app_ver = "1.0"
+
+	# Hero card: App icon + Name + Version
+	var hero := PanelContainer.new()
+	hero.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	UiTheme.style_panel(hero, UiTheme.COL_MENU_CARD, UiTheme.COL_BORDER, 10, 14, 14)
+	v.add_child(hero)
+
+	var hero_h := HBoxContainer.new()
+	hero_h.add_theme_constant_override("separation", 14)
+	hero_h.alignment = BoxContainer.ALIGNMENT_BEGIN
+	hero.add_child(hero_h)
+
+	var icon_rect := TextureRect.new()
+	icon_rect.custom_minimum_size = Vector2(72, 72)
+	icon_rect.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	icon_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	var icon_tex: Texture2D = load("res://icon.svg")
+	if icon_tex != null:
+		icon_rect.texture = icon_tex
+	hero_h.add_child(icon_rect)
+
+	var hero_v := VBoxContainer.new()
+	hero_v.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hero_v.add_theme_constant_override("separation", 4)
+	hero_h.add_child(hero_v)
+
+	var name_lbl := Label.new()
+	name_lbl.text = "GoXRealm"
+	name_lbl.add_theme_font_size_override("font_size", 20)
+	name_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT)
+	hero_v.add_child(name_lbl)
+
+	_about_version_lbl = Label.new()
+	_about_version_lbl.text = "版本号：v%s" % app_ver
+	_about_version_lbl.add_theme_font_size_override("font_size", 13)
+	_about_version_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	hero_v.add_child(_about_version_lbl)
+
+	_add_about_info_row(
+		v,
+		"GitHub",
+		ABOUT_GITHUB_DISPLAY,
+		ABOUT_GITHUB_URL,
+		"打开链接",
+		func() -> void: OS.shell_open(ABOUT_GITHUB_URL),
+		"复制",
+		func() -> void:
+			DisplayServer.clipboard_set(ABOUT_GITHUB_URL)
+			status_feedback.emit("已复制 GitHub 地址", false)
+	)
+
+	_add_about_info_row(
+		v,
+		"交流群",
+		ABOUT_QQ_GROUP,
+		"QQ 交流群",
+		"复制群号",
+		func() -> void:
+			DisplayServer.clipboard_set(ABOUT_QQ_GROUP)
+			status_feedback.emit("已复制交流群号：" + ABOUT_QQ_GROUP, false)
+	)
+
+	_add_about_info_row(
+		v,
+		"哔哩哔哩",
+		ABOUT_BILIBILI_DISPLAY,
+		ABOUT_BILIBILI_URL,
+		"打开链接",
+		func() -> void: OS.shell_open(ABOUT_BILIBILI_URL),
+		"复制",
+		func() -> void:
+			DisplayServer.clipboard_set(ABOUT_BILIBILI_URL)
+			status_feedback.emit("已复制哔哩哔哩主页地址", false)
+	)
+
+
+func _add_about_info_row(
+	parent: VBoxContainer,
+	title_txt: String,
+	value_txt: String,
+	sub_txt: String,
+	primary_txt: String,
+	on_primary: Callable,
+	secondary_txt: String = "",
+	on_secondary: Callable = Callable()
+) -> void:
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	UiTheme.style_panel(card, UiTheme.COL_MENU_CARD, UiTheme.COL_BORDER, 10, 14, 10)
+	parent.add_child(card)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	card.add_child(row)
+
+	var info_v := VBoxContainer.new()
+	info_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info_v.add_theme_constant_override("separation", 2)
+	row.add_child(info_v)
+
+	var top_h := HBoxContainer.new()
+	top_h.add_theme_constant_override("separation", 8)
+	info_v.add_child(top_h)
+
+	var title_lbl := Label.new()
+	title_lbl.text = title_txt
+	title_lbl.add_theme_font_size_override("font_size", 13)
+	title_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	top_h.add_child(title_lbl)
+
+	var val_lbl := Label.new()
+	val_lbl.text = value_txt
+	val_lbl.add_theme_font_size_override("font_size", 14)
+	val_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT)
+	top_h.add_child(val_lbl)
+
+	var sub_lbl := Label.new()
+	sub_lbl.text = sub_txt
+	sub_lbl.add_theme_font_size_override("font_size", 11)
+	sub_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	sub_lbl.clip_text = true
+	info_v.add_child(sub_lbl)
+
+	if not secondary_txt.is_empty() and on_secondary.is_valid():
+		var sec_btn := Button.new()
+		sec_btn.text = secondary_txt
+		sec_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		sec_btn.pressed.connect(on_secondary)
+		row.add_child(sec_btn)
+
+	var pri_btn := Button.new()
+	pri_btn.text = primary_txt
+	pri_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	UiTheme.style_primary_button(pri_btn)
+	pri_btn.pressed.connect(on_primary)
+	row.add_child(pri_btn)
 
 
 func _build_dialogs() -> void:
