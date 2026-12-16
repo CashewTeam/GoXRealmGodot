@@ -172,6 +172,16 @@ func _build_ui() -> void:
 	th.add_theme_constant_override("separation", 10)
 	topbar.add_child(th)
 
+	var brand_ic := TextureRect.new()
+	brand_ic.custom_minimum_size = Vector2(28, 28)
+	brand_ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	brand_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	brand_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	var brand_tex: Texture2D = load("res://icon.svg")
+	if brand_tex != null:
+		brand_ic.texture = brand_tex
+	th.add_child(brand_ic)
+
 	var brand := Label.new()
 	brand.text = "GoXRealm"
 	brand.add_theme_font_size_override("font_size", 17)

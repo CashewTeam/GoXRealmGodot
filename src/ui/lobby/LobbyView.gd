@@ -13,7 +13,7 @@ var _home_center_wrap: MarginContainer = null
 var _home_column: VBoxContainer = null
 
 # Top toolbar controls
-var _brand_ic: Label = null
+var _brand_ic: TextureRect = null
 var _brand_title: Label = null
 var _profile_opt: OptionButton = null
 var _emb_pill: PanelContainer = null
@@ -203,18 +203,15 @@ func _build_ui() -> void:
 	top_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	_top_toolbar.add_child(top_hbox)
 
-	# Brand icon [VRM] + Title
-	var brand_badge := PanelContainer.new()
-	brand_badge.custom_minimum_size = Vector2(28, 28)
-	UiTheme.style_panel(brand_badge, Color("#0a84ff"), Color(1.0, 1.0, 1.0, 0.16), 7, 4, 2)
-	top_hbox.add_child(brand_badge)
-	_brand_ic = Label.new()
-	_brand_ic.text = "VRM"
-	_brand_ic.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_brand_ic.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_brand_ic.add_theme_font_size_override("font_size", 11)
-	_brand_ic.add_theme_color_override("font_color", Color.WHITE)
-	brand_badge.add_child(_brand_ic)
+	# Brand icon + Title
+	_brand_ic = TextureRect.new()
+	_brand_ic.custom_minimum_size = Vector2(28, 28)
+	_brand_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_brand_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	var brand_tex: Texture2D = load("res://icon.svg")
+	if brand_tex != null:
+		_brand_ic.texture = brand_tex
+	top_hbox.add_child(_brand_ic)
 
 	_brand_title = Label.new()
 	_brand_title.text = "GoXRealm"
@@ -977,7 +974,7 @@ func apply_bot_status(st: Dictionary, sync_inputs: bool = false) -> void:
 
 	if edition == "bot":
 		if _brand_ic != null:
-			_brand_ic.text = "BOT"
+			_brand_ic.tooltip_text = "GoXRealm Bot"
 		if _brand_title != null:
 			_brand_title.text = "GoXRealm Bot"
 		if _bot_pill != null:
@@ -988,7 +985,7 @@ func apply_bot_status(st: Dictionary, sync_inputs: bool = false) -> void:
 			_bot_toggle_btn.visible = false
 	else:
 		if _brand_ic != null:
-			_brand_ic.text = "VRM"
+			_brand_ic.tooltip_text = "GoXRealm"
 		if _brand_title != null:
 			_brand_title.text = "GoXRealm"
 		if _bot_pill != null:
