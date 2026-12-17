@@ -1179,6 +1179,13 @@ func _test_y_button_and_real_main_menu_trigger_click() -> bool:
 	var mm_panel := rig.get_main_menu_panel()
 	if not _assert_true(mm_panel.get_sub_viewport().render_target_update_mode == SubViewport.UPDATE_DISABLED, "hidden panel SubViewport uses UPDATE_DISABLED"):
 		return false
+	# Exercise the high-density texture with the real grip, ray and click path below.
+	mm_panel.configure(mm_panel.get_pixel_size(), mm_panel.get_physical_size(), 1.5)
+	var vp := mm_panel.get_sub_viewport()
+	if not _assert_true(vp.size == Vector2i(1920, 1200) and vp.size_2d_override == Vector2i(1280, 800), "XR menu keeps logical layout at higher texture resolution"):
+		return false
+	if not _assert_near(vp.get_oversampling(), 1.5, 0.001, "XR fonts rasterize at the texture resolution"):
+		return false
 
 	var opened_tabs: Array[String] = []
 	var closed_cnt := [0]

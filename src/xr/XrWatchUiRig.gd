@@ -100,16 +100,17 @@ func _ensure_rig_nodes() -> void:
 	)
 	_wrist_anchor.add_child(_wrist_container)
 
+	var quest := OS.has_feature("quest")
 	_pill_panel = XrSpatialUiPanelScript.new()
 	_pill_panel.name = "WatchPillPanel"
-	_pill_panel.configure(Vector2i(220, 72), Vector2(0.11, 0.036))
+	_pill_panel.configure(Vector2i(220, 72), Vector2(0.11, 0.036), 2.0 if quest else 1.0)
 	_pill_panel.visible = false
 	_wrist_container.add_child(_pill_panel)
 	_build_pill_ui()
 
 	_deck_panel = XrSpatialUiPanelScript.new()
 	_deck_panel.name = "WatchDeckPanel"
-	_deck_panel.configure(Vector2i(520, 700), Vector2(0.36, 0.48))
+	_deck_panel.configure(Vector2i(520, 700), Vector2(0.36, 0.48), 1.5 if quest else 1.0)
 	_deck_panel.position = Vector3(0.0, 0.21, 0.01)
 	_deck_panel.visible = false
 	_wrist_container.add_child(_deck_panel)
@@ -118,7 +119,8 @@ func _ensure_rig_nodes() -> void:
 	_main_menu_panel = XrSpatialUiPanelScript.new()
 	_main_menu_panel.name = "MainMenuFloatingPanel"
 	_main_menu_panel.grip_repositionable = true
-	_main_menu_panel.configure(Vector2i(1280, 800), Vector2(1.45, 0.91))
+	var menu_size := Vector2(1.60, 1.00) if quest else Vector2(1.45, 0.91)
+	_main_menu_panel.configure(Vector2i(1280, 800), menu_size, 1.5 if quest else 1.0)
 	_main_menu_panel.position = Vector3(0.0, 1.50, -MAIN_MENU_DISTANCE_M)
 	_main_menu_panel.quaternion = XrWatchPoseSolverScript.look_at_pos_z(
 		_main_menu_panel.position,

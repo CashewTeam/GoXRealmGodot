@@ -42,6 +42,30 @@ func _init() -> void:
 	call_deferred("_run_all")
 
 
+func _test_quest_world_textures(glb_path: String) -> bool:
+	var state := GLTFState.new()
+	state.handle_binary_image = GLTFState.HANDLE_BINARY_EMBED_AS_UNCOMPRESSED
+	var loader := UsdWorldSceneScript.QuestWorldTextures.new()
+	var err := loader.append_file(GLTFDocument.new(), glb_path, state)
+	if not _assert_true(err == OK, "Quest demo texture import failed: %d" % err):
+		return false
+	var textures := state.get_images()
+	if not _assert_true(not textures.is_empty(), "Demo must contain textures"):
+		return false
+	for texture in textures:
+		if not _assert_true(texture != null and texture.get_image().has_mipmaps(), "Missing mipmaps on a Quest classroom texture"):
+			return false
+	var materials := state.get_materials()
+	if not _assert_true(not materials.is_empty(), "Demo must contain materials"):
+		return false
+	for material in materials:
+		var filtered: bool = material is BaseMaterial3D and material.texture_filter == BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		if not _assert_true(filtered, "Missing anisotropic filtering on a Quest classroom material"):
+			return false
+	print("Quest classroom mipmaps OK: %d textures" % textures.size())
+	return true
+
+
 func _run_all() -> void:
 	var test_uri := "user://test_builtin_demo_world"
 	var test_abs := ProjectSettings.globalize_path(test_uri)
@@ -88,6 +112,10 @@ func _run_all() -> void:
 	# Second call must hit the .ok marker fast-path and return the same path
 	var glb_path2 := BuiltInDemoWorldRegistry.ensure_glb_file(test_uri)
 	if not _assert_true(glb_path2 == glb_path, "second ensure_glb_file call should hit cache"):
+		_rm_dir_recursive(test_abs)
+		return
+
+	if not _test_quest_world_textures(glb_path):
 		_rm_dir_recursive(test_abs)
 		return
 

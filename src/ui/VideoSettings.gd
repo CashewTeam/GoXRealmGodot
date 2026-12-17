@@ -47,10 +47,7 @@ const STANDARD_RESOLUTIONS := [
 
 
 static func default_settings() -> Dictionary:
-	var settings := DEFAULT_SETTINGS.duplicate(true)
-	if OS.has_feature("quest"):
-		settings["aa_mode"] = "msaa_2x"
-	return settings
+	return DEFAULT_SETTINGS.duplicate(true)
 
 
 static func quest_native_multiplier(recommended: Vector2, panel: Vector2i) -> float:
@@ -119,7 +116,7 @@ static func normalize_settings(raw: Dictionary) -> Dictionary:
 
 	if OS.has_feature("quest"):
 		if not QUEST_AA.has(aa):
-			out["aa_mode"] = "msaa_2x"
+			out["aa_mode"] = DEFAULT_SETTINGS["aa_mode"]
 		return out
 
 	var wmode := str(raw.get("window_mode", out["window_mode"])).strip_edges().to_lower()

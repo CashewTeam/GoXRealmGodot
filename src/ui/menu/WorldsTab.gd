@@ -12,6 +12,7 @@ const FILTER_ALL_SERVERS: String = "__all__"
 
 var world_ctrl: Node = null
 
+var _small_font_size := 14 if OS.has_feature("quest") else 11
 var _split_box: HBoxContainer = null
 var _left_col: PanelContainer = null
 var _servers_scroll: ScrollContainer = null
@@ -154,14 +155,14 @@ func _build_ui() -> void:
 
 	var add_srv_btn := Button.new()
 	add_srv_btn.text = "+ 添加"
-	add_srv_btn.add_theme_font_size_override("font_size", 11)
+	add_srv_btn.add_theme_font_size_override("font_size", _small_font_size)
 	UiTheme.style_primary_button(add_srv_btn)
 	add_srv_btn.pressed.connect(func() -> void: _open_server_dialog({}))
 	srv_hdr.add_child(add_srv_btn)
 
 	var scan_btn := Button.new()
 	scan_btn.text = "LAN 扫描"
-	scan_btn.add_theme_font_size_override("font_size", 11)
+	scan_btn.add_theme_font_size_override("font_size", _small_font_size)
 	scan_btn.pressed.connect(_on_scan_lan_pressed)
 	srv_hdr.add_child(scan_btn)
 
@@ -194,13 +195,13 @@ func _build_ui() -> void:
 
 	var e_cfg_btn := Button.new()
 	e_cfg_btn.text = "设置"
-	e_cfg_btn.add_theme_font_size_override("font_size", 11)
+	e_cfg_btn.add_theme_font_size_override("font_size", _small_font_size)
 	e_cfg_btn.pressed.connect(func() -> void: open_embedded_settings_requested.emit())
 	eh.add_child(e_cfg_btn)
 
 	_emb_status_lbl = Label.new()
 	_emb_status_lbl.text = "未启动 · 默认端口 25545"
-	_emb_status_lbl.add_theme_font_size_override("font_size", 11)
+	_emb_status_lbl.add_theme_font_size_override("font_size", _small_font_size)
 	_emb_status_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	_emb_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ev.add_child(_emb_status_lbl)
@@ -208,7 +209,7 @@ func _build_ui() -> void:
 	_emb_toggle_btn = Button.new()
 	_emb_toggle_btn.text = "启动本地服务器"
 	_emb_toggle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_emb_toggle_btn.add_theme_font_size_override("font_size", 12)
+	_emb_toggle_btn.add_theme_font_size_override("font_size", 15 if OS.has_feature("quest") else 12)
 	UiTheme.style_primary_button(_emb_toggle_btn)
 	_emb_toggle_btn.pressed.connect(_on_toggle_embedded_pressed)
 	ev.add_child(_emb_toggle_btn)
@@ -242,7 +243,7 @@ func _build_ui() -> void:
 
 	_sel_srv_sub = Label.new()
 	_sel_srv_sub.text = "支持同时连接多台服务端并浏览各服务端世界"
-	_sel_srv_sub.add_theme_font_size_override("font_size", 11)
+	_sel_srv_sub.add_theme_font_size_override("font_size", _small_font_size)
 	_sel_srv_sub.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	_sel_srv_sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	rt_col.add_child(_sel_srv_sub)
@@ -582,7 +583,7 @@ func _render_servers() -> void:
 		asub.text = "暂无已连接服务端"
 	else:
 		asub.text = "%d 台已连接 · 共 %d 个房间" % [connected_conns.size(), total_rooms]
-	asub.add_theme_font_size_override("font_size", 11)
+	asub.add_theme_font_size_override("font_size", _small_font_size)
 	asub.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	asub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	av.add_child(asub)
@@ -591,7 +592,7 @@ func _render_servers() -> void:
 		var empty_lbl := Label.new()
 		empty_lbl.text = "暂无已保存服务器。\n点击「+ 添加」或「启动本地服务器」。"
 		empty_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		empty_lbl.add_theme_font_size_override("font_size", 12)
+		empty_lbl.add_theme_font_size_override("font_size", 15 if OS.has_feature("quest") else 12)
 		empty_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 		_servers_box.add_child(empty_lbl)
 		return
@@ -642,7 +643,7 @@ func _render_servers() -> void:
 		top.add_child(name_btn)
 
 		var conn_btn := Button.new()
-		conn_btn.add_theme_font_size_override("font_size", 11)
+		conn_btn.add_theme_font_size_override("font_size", _small_font_size)
 		if st_str == "connected":
 			conn_btn.text = "断开"
 			conn_btn.pressed.connect(func() -> void:
@@ -674,7 +675,7 @@ func _render_servers() -> void:
 			status_txt = "错误: " + lerr
 		var prefix := "[本地] " if is_emb else ("[管理员] " if bool(c.get("isAdmin", false)) else "")
 		sub.text = "%s%s · %s" % [prefix, str(c.get("addr", "")), status_txt]
-		sub.add_theme_font_size_override("font_size", 11)
+		sub.add_theme_font_size_override("font_size", _small_font_size)
 		sub.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 		sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		cv.add_child(sub)
@@ -819,7 +820,7 @@ func _add_room_card(conn: Dictionary, r: Dictionary, state: Node, show_server_ta
 		meta.text = "服务器: %s  ·  玩家 %d / %d  ·  布局: %s  ·  世界: %s" % [srv_name, pcount, max_p, layout_txt, world_txt]
 	else:
 		meta.text = "玩家 %d / %d  ·  布局: %s  ·  世界: %s" % [pcount, max_p, layout_txt, world_txt]
-	meta.add_theme_font_size_override("font_size", 11)
+	meta.add_theme_font_size_override("font_size", _small_font_size)
 	meta.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	meta.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	info.add_child(meta)

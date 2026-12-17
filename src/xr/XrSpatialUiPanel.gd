@@ -1,7 +1,7 @@
 class_name XrSpatialUiPanel
 extends Node3D
 
-## Spatial 3D UI panel rendering a SubViewport Control onto a QuadMesh (+Z front)
+## Spatial UI panel rendering a SubViewport onto a quad (+Z front)
 ## with a dedicated Area3D collider on collision_layer = 1 << 15.
 
 const UI_COLLISION_LAYER: int = 1 << 15
@@ -16,6 +16,7 @@ var _pixel_size: Vector2i = Vector2i(512, 512)
 var _physical_size: Vector2 = Vector2(0.5, 0.5)
 
 var _viewport: SubViewport = null
+var _layer: OpenXRCompositionLayerQuad = null
 var _mesh_instance: MeshInstance3D = null
 var _quad_mesh: QuadMesh = null
 var _material: StandardMaterial3D = null
@@ -55,6 +56,7 @@ func _ensure_nodes() -> void:
 
 	_viewport = SubViewport.new()
 	_viewport.name = "UiViewport"
+	_viewport.disable_3d = OS.has_feature("quest")
 	_viewport.size = _pixel_size
 	_viewport.transparent_bg = true
 	_viewport.handle_input_locally = true
@@ -103,21 +105,94 @@ func _sync_active_state() -> void:
 		return
 	var active := visible and (not is_inside_tree() or is_visible_in_tree())
 	_collision_shape.disabled = not active
-	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if active else SubViewport.UPDATE_DISABLED
 	if not active and _is_hovered:
 		clear_hover()
+	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if active else SubViewport.UPDATE_DISABLED
+	if is_instance_valid(_layer) and is_inside_tree():
+		var output := _layer.layer_viewport
+		_layer.enable_hole_punch = active
+		if active:
+			output.canvas_cull_mask = 0xffffffff
+			output.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		elif output.render_target_update_mode == SubViewport.UPDATE_ALWAYS:
+			# Submit one transparent frame before pausing. UPDATE_ONCE would
+			# replace the dynamic OpenXR swapchain with a static one.
+			output.canvas_cull_mask = 0
+			await RenderingServer.frame_post_draw
+			if not is_visible_in_tree() and is_instance_valid(output):
+				output.render_target_update_mode = SubViewport.UPDATE_DISABLED
 
 
-func configure(pixel_size: Vector2i, physical_size: Vector2) -> void:
+func configure(pixel_size: Vector2i, physical_size: Vector2, texture_scale: float = 1.0) -> void:
 	_ensure_nodes()
 	_pixel_size = Vector2i(maxi(1, pixel_size.x), maxi(1, pixel_size.y))
 	_physical_size = Vector2(maxf(0.001, physical_size.x), maxf(0.001, physical_size.y))
-	_viewport.size = _pixel_size
+	# Controls and ray hits use logical pixels. Only the texture and font
+	# rasterization scale up, so a higher resolution doesn't shrink the UI.
+	_viewport.size = Vector2i((Vector2(_pixel_size) * texture_scale).round())
+	_viewport.size_2d_override = _pixel_size if texture_scale > 1.0 else Vector2i.ZERO
+	_viewport.size_2d_override_stretch = texture_scale > 1.0
+	if texture_scale > 1.0:
+		_viewport.oversampling = true
 	_quad_mesh.size = _physical_size
+	if _layer != null:
+		_layer.quad_size = _physical_size
+		_layer.layer_viewport.size = _viewport.size
 	_box_shape.size = Vector3(_physical_size.x, _physical_size.y, 0.01)
-	_material.albedo_texture = _viewport.get_texture()
+	if _layer == null:
+		_material.albedo_texture = _viewport.get_texture()
 	if _mounted_control != null and is_instance_valid(_mounted_control):
 		_mounted_control.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+func enable_quest_layer(origin: XROrigin3D, order: int) -> void:
+	if _layer != null:
+		return
+	var layer := OpenXRCompositionLayerQuad.new()
+	if not layer.is_natively_supported():
+		layer.free()
+		return
+	# Godot 4.7 GLES flips the XR target vertically but not the scissor
+	# rectangles. Clip controls in the regular viewport, then copy 1:1.
+	var output := SubViewport.new()
+	output.name = "LayerViewport"
+	output.disable_3d = true
+	output.size = _viewport.size
+	output.transparent_bg = true
+	output.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(output)
+	_viewport.reparent(output)
+	var surface := TextureRect.new()
+	surface.texture = _viewport.get_texture()
+	surface.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	surface.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var copy_material := CanvasItemMaterial.new()
+	copy_material.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
+	surface.material = copy_material
+	output.add_child(surface)
+	surface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	# Keep the laser, hands and closer objects in front of the menu.
+	# The Meta passthrough layer is behind both panels at order -100.
+	layer.name = str(name) + "Layer"
+	layer.sort_order = order
+	layer.alpha_blend = true
+	layer.quad_size = _physical_size
+	layer.layer_viewport = output
+	_mesh_instance.visible = false
+	_material.albedo_texture = null
+	# Parent to the XR origin so hiding a panel doesn't destroy the layer's
+	# swapchain and leave stale GLES textures on Quest.
+	origin.add_child(layer)
+	_layer = layer
+	RenderingServer.frame_pre_draw.connect(_sync_layer_transform)
+	_sync_active_state()
+
+
+func _sync_layer_transform() -> void:
+	# Either the panel or the player origin can move independently.
+	if is_visible_in_tree() and is_instance_valid(_layer):
+		_layer.global_transform = global_transform
 
 
 func mount_control(ctrl: Control) -> void:

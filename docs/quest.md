@@ -27,7 +27,11 @@ $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 
 大厅和默认世界自动使用系统透视。虚拟地板、网格和座位标记会隐藏，菜单、人物和碰撞仍保留。进入 XR 网格或 USD 世界时恢复虚拟背景，返回大厅后重新开启透视。运行时不支持透视时保留虚拟背景。
 
-在「设置 → 视频设置」中可选择 70%、80%、90% 或原生 100% 的渲染分辨率，以及关闭抗锯齿、MSAA 2× 或 MSAA 4×。修改立即生效并保存在头显上。默认使用 100% 和 MSAA 2×。如果复杂场景掉帧，可以先降到 90%。
+在「设置 → 视频设置」中可选择 70%、80%、90% 或原生 100% 的渲染分辨率，以及关闭抗锯齿、MSAA 2× 或 MSAA 4×。修改立即生效并保存在头显上。默认使用 100% 和 MSAA 4×，升级保留已保存的档位。复杂场景掉帧时可以试用 MSAA 2×。
+
+MSAA 主要平滑模型轮廓。主菜单和腕上展开面板使用 [OpenXR 合成层](https://docs.godotengine.org/en/4.7/tutorials/xr/openxr_composition_layers.html)，分别以 1920 × 1200 和 780 × 1050 绘制。降低 3D 分辨率时，菜单和文字仍保持原有清晰度。不支持独立合成层时回退到 3D 面板。
+
+在春季教室等 USD 世界中，Quest 客户端解码 GLB 内嵌的 JPEG 和 PNG 时会生成多级渐远纹理（mipmap）。使用线性 mipmap 过滤的材质还会开启各向异性过滤，减少远处细纹的闪烁并保留斜视地板时的细节。这会增加进房时的加载时间和纹理内存占用。
 
 100% 按 OpenXR 推荐的画面比例等比放大到单眼面板能容纳的最大尺寸。例如，Quest 2 的单眼面板为 1832 × 1920，推荐尺寸为 1440 × 1584 时，实际渲染为 1745 × 1920。读取不到面板尺寸时使用运行时推荐值。此设置只调整虚拟画面的分辨率，透视由系统合成。
 
@@ -61,7 +65,7 @@ $godot = 'D:\Program Files\Godot_v4.7.2-stable_win64\Godot_v4.7.2-stable_win64_c
 
 ## 实现边界
 
-- 只有 `Meta Quest` 导出预设带有 `quest` 特性。它使用 OpenXR、OpenGL ES Compatibility、2× MSAA 和 ARM64。PC 的渲染设置与 OpenXR 重启流程保持独立。
+- 只有 `Meta Quest` 导出预设带有 `quest` 特性。它使用 OpenXR、OpenGL ES Compatibility 和 ARM64。PC 的渲染设置与 OpenXR 重启流程保持独立。
 - `BridgeClient` 在 Quest 上选择 `AndroidAarTransport`。Kotlin 插件调用进程内的 Go `Start` 和 `Stop`，复用现有带随机令牌的本机 HTTP 与 WebSocket 接口。桥接器仅监听 `127.0.0.1` 随机端口。供其他玩家加入的端口由内置服务端单独管理。
 - Go 入口和跨端联机测试位于 `VRMLanServer/src/client/questbridge/`。共用桥接器在 Quest 模式下使用应用私有缓存路径，并在先建立社交连接再加入房间时保持 XR 玩家身份。可在 Go 仓库中单独运行 `.\scripts\build-android.ps1 -Quest -TestBridge`。
 - 角色配置、内置 VRM 和缓存保存在 Android 应用私有目录。覆盖安装时保留原有数据。Quest 不显示桌面窗口和 Bot 配置项。本次范围不含 Meta 空间扫描或商店发布。

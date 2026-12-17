@@ -483,6 +483,9 @@ func _build_xr_nodes() -> void:
 			local_player.calibrate_xr_height()
 	)
 	add_child(xr_watch_ui)
+	if OS.has_feature("quest"):
+		xr_watch_ui.get_main_menu_panel().enable_quest_layer(xr_rig, -2)
+		xr_watch_ui.get_deck_panel().enable_quest_layer(xr_rig, -1)
 
 	xr_ui_pointer = XrUiPointerScript.new()
 	xr_ui_pointer.name = "XrUiPointer"

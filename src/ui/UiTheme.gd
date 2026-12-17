@@ -180,7 +180,7 @@ static func _apply_button_boxes(btn: Button, norm: StyleBox, hov: StyleBox, prs:
 
 static func build_dark_theme() -> Theme:
 	var theme := Theme.new()
-	theme.default_font_size = 13
+	theme.default_font_size = 16 if OS.has_feature("quest") else 13
 
 	var panel_bg := make_flat_box(COL_HUD, COL_BORDER, 10, 10, 10, 1)
 	theme.set_stylebox("panel", "PanelContainer", panel_bg)

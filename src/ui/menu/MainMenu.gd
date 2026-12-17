@@ -198,7 +198,7 @@ func _build_ui() -> void:
 		var btn := Button.new()
 		btn.text = str(tdef[1])
 		btn.custom_minimum_size = Vector2(78, 34)
-		btn.add_theme_font_size_override("font_size", 13)
+		btn.add_theme_font_size_override("font_size", 17 if OS.has_feature("quest") else 13)
 		var cap_t := tid
 		btn.pressed.connect(func() -> void: select_tab(cap_t))
 		th.add_child(btn)
@@ -216,13 +216,13 @@ func _build_ui() -> void:
 	_profile_summary_lbl = Label.new()
 	_profile_summary_lbl.text = "玩家: --"
 	_profile_summary_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_profile_summary_lbl.add_theme_font_size_override("font_size", 12)
+	_profile_summary_lbl.add_theme_font_size_override("font_size", 15 if OS.has_feature("quest") else 12)
 	summary_col.add_child(_profile_summary_lbl)
 
 	_conn_summary_lbl = Label.new()
 	_conn_summary_lbl.text = "已连接 0 台服务端"
 	_conn_summary_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_conn_summary_lbl.add_theme_font_size_override("font_size", 10)
+	_conn_summary_lbl.add_theme_font_size_override("font_size", 14 if OS.has_feature("quest") else 10)
 	_conn_summary_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	summary_col.add_child(_conn_summary_lbl)
 

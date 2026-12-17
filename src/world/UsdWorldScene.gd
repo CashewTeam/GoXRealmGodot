@@ -22,6 +22,43 @@ var sky_panorama_source_name: String = ""
 var _sky_panorama_score: int = 0
 
 
+# Godot's uncompressed runtime GLB loader uploads only the base level.
+# Build the mip chain while decoding, before the texture reaches the GPU.
+class QuestWorldTextures extends GLTFDocumentExtension:
+	func append_file(doc: GLTFDocument, path: String, state: GLTFState) -> Error:
+		# Registration is global, and Godot duplicates the extension per import.
+		# Mark the world state so concurrent avatar imports keep their own loader.
+		state.set_additional_data(&"quest/world_mipmaps", true)
+		GLTFDocument.register_gltf_document_extension(self, true)
+		var err := doc.append_from_file(path, state)
+		GLTFDocument.unregister_gltf_document_extension(self)
+		if err != OK:
+			return err
+
+		for material in state.get_materials():
+			if not material is BaseMaterial3D:
+				continue
+			if material.texture_filter == BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS:
+				material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		return OK
+
+	func _import_preflight(state: GLTFState, _extensions: PackedStringArray) -> Error:
+		return OK if state.get_additional_data(&"quest/world_mipmaps") else ERR_SKIP
+
+	func _parse_image_data(_state: GLTFState, data: PackedByteArray, mime_type: String, image: Image) -> Error:
+		match mime_type:
+			"image/jpeg":
+				image.load_jpg_from_buffer(data)
+			"image/png":
+				image.load_png_from_buffer(data)
+			_:
+				return OK
+		# An empty image lets Godot try its standard format detection.
+		if not image.is_empty():
+			return image.generate_mipmaps()
+		return OK
+
+
 func _init() -> void:
 	name = "UsdWorldScene"
 	_ensure_pivot()
@@ -87,7 +124,11 @@ func load_glb(glb_path: String, rotation_deg: Vector3 = Vector3.ZERO, asset_hash
 	var doc := GLTFDocument.new()
 	var state := GLTFState.new()
 	state.handle_binary_image = GLTFState.HANDLE_BINARY_EMBED_AS_UNCOMPRESSED
-	var err := doc.append_from_file(glb_path, state)
+	var err: Error
+	if OS.has_feature("quest"):
+		err = QuestWorldTextures.new().append_file(doc, glb_path, state)
+	else:
+		err = doc.append_from_file(glb_path, state)
 	if err != OK:
 		return err
 

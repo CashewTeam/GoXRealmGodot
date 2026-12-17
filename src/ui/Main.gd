@@ -103,12 +103,22 @@ func _apply_video_settings(settings: Dictionary, persist: bool = true) -> void:
 	if persist:
 		VideoSettings.save_settings(_video_settings)
 	if _is_quest:
-		var eye_size := Vector2i(world_ctrl.xr_manager.xr_interface.get_render_target_size())
+		var xr := world_ctrl.xr_manager.xr_interface
+		var eye_size := Vector2i(xr.get_render_target_size())
 		var scale := float(_video_settings["render_scale"])
 		var region := VideoSettings.quest_render_region(eye_size, scale)
 		# GLES draws into the same sub-rectangle that OpenXR submits for both eyes.
 		OpenXRAPIExtension.new().set_render_region(region)
+		var vp := get_viewport()
+		var previous_msaa := vp.msaa_3d
 		_reapply_rendering_settings()
+		if vp.use_xr and previous_msaa != Viewport.MSAA_DISABLED and vp.msaa_3d == Viewport.MSAA_DISABLED:
+			# Godot 4.7 GLES keeps the previous multisample framebuffer on
+			# disable. Drop the scene buffers and restore both views before
+			# the next draw without resizing the OpenXR swapchain.
+			var rid := vp.get_viewport_rid()
+			RenderingServer.viewport_set_size(rid, 0, 0, 0)
+			RenderingServer.viewport_set_size(rid, eye_size.x, eye_size.y, xr.get_view_count())
 		print("[Quest] Render scale ", roundi(scale * 100), "%, per eye ",
 			eye_size if region == Rect2i() else region.size, ", AA ", _video_settings["aa_mode"])
 		return

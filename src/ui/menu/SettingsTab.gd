@@ -1115,7 +1115,7 @@ func _build_dialogs() -> void:
 func _mk_lbl(t: String) -> Label:
 	var l := Label.new()
 	l.text = t
-	l.add_theme_font_size_override("font_size", 12)
+	l.add_theme_font_size_override("font_size", 16 if OS.has_feature("quest") else 12)
 	return l
 
 
