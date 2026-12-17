@@ -276,9 +276,10 @@ func _on_ws_text_received(text: String) -> void:
 		"server_rooms_updated":
 			var sid := str(data.get("serverId", ""))
 			var rlist: Variant = data.get("rooms", [])
+			var arr: Array = (rlist as Array) if typeof(rlist) == TYPE_ARRAY else []
 			if state != null:
-				state.apply_server_rooms(sid, rlist)
-			server_rooms_updated.emit(sid, rlist if typeof(rlist) == TYPE_ARRAY else [])
+				state.apply_server_rooms(sid, arr)
+			server_rooms_updated.emit(sid, arr)
 		"friends_updated":
 			if state != null:
 				state.apply_friends_payload(data)
@@ -529,34 +530,62 @@ func create_server_room(server_id: String, payload: Dictionary) -> Dictionary:
 	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, path, payload)
 	if bool(resp.get("ok", false)) and _app_state() != null:
 		var d: Variant = resp.get("data")
-		if typeof(d) == TYPE_DICTIONARY and (d as Dictionary).has("rooms"):
-			_app_state().apply_server_rooms(str((d as Dictionary).get("serverId", server_id)), (d as Dictionary).get("rooms", []))
+		if typeof(d) == TYPE_DICTIONARY:
+			var dd: Dictionary = d
+			var eff_sid := str(dd.get("serverId", server_id))
+			if dd.has("rooms") and typeof(dd.get("rooms")) == TYPE_ARRAY:
+				_app_state().apply_server_rooms(eff_sid, dd.get("rooms", []))
+			elif typeof(dd.get("room")) == TYPE_DICTIONARY:
+				_app_state().upsert_server_room_local(eff_sid, dd.get("room"))
 	return resp
 
 
-func get_local_server_room(server_id: String, room_id: int) -> Dictionary:
+func get_server_room(server_id: String, room_id: int) -> Dictionary:
 	var path := "/bridge/servers/%s/rooms/%d" % [server_id.uri_encode(), room_id]
 	return await ensure_transport().request_json(HTTPClient.METHOD_GET, path)
 
 
-func update_local_server_room(server_id: String, room_id: int, payload: Dictionary) -> Dictionary:
+func get_local_server_room(server_id: String, room_id: int) -> Dictionary:
+	return await get_server_room(server_id, room_id)
+
+
+func update_server_room(server_id: String, room_id: int, payload: Dictionary) -> Dictionary:
 	var path := "/bridge/servers/%s/rooms/%d" % [server_id.uri_encode(), room_id]
 	var resp := await ensure_transport().request_json(HTTPClient.METHOD_PUT, path, payload)
 	if bool(resp.get("ok", false)) and _app_state() != null:
 		var d: Variant = resp.get("data")
-		if typeof(d) == TYPE_DICTIONARY and (d as Dictionary).has("rooms"):
-			_app_state().apply_server_rooms(str((d as Dictionary).get("serverId", server_id)), (d as Dictionary).get("rooms", []))
+		if typeof(d) == TYPE_DICTIONARY:
+			var dd: Dictionary = d
+			var eff_sid := str(dd.get("serverId", server_id))
+			if dd.has("rooms") and typeof(dd.get("rooms")) == TYPE_ARRAY:
+				_app_state().apply_server_rooms(eff_sid, dd.get("rooms", []))
+			elif typeof(dd.get("room")) == TYPE_DICTIONARY:
+				_app_state().upsert_server_room_local(eff_sid, dd.get("room"))
+			elif dd.has("roomId"):
+				_app_state().upsert_server_room_local(eff_sid, dd)
 	return resp
 
 
-func delete_local_server_room(server_id: String, room_id: int) -> Dictionary:
+func update_local_server_room(server_id: String, room_id: int, payload: Dictionary) -> Dictionary:
+	return await update_server_room(server_id, room_id, payload)
+
+
+func delete_server_room(server_id: String, room_id: int) -> Dictionary:
 	var path := "/bridge/servers/%s/rooms/%d" % [server_id.uri_encode(), room_id]
 	var resp := await ensure_transport().request_json(HTTPClient.METHOD_DELETE, path)
 	if bool(resp.get("ok", false)) and _app_state() != null:
 		var d: Variant = resp.get("data")
-		if typeof(d) == TYPE_DICTIONARY and (d as Dictionary).has("rooms"):
-			_app_state().apply_server_rooms(str((d as Dictionary).get("serverId", server_id)), (d as Dictionary).get("rooms", []))
+		if typeof(d) == TYPE_DICTIONARY and (d as Dictionary).has("rooms") and typeof((d as Dictionary).get("rooms")) == TYPE_ARRAY:
+			var dd: Dictionary = d
+			_app_state().apply_server_rooms(str(dd.get("serverId", server_id)), dd.get("rooms", []))
+		else:
+			var eff_sid := str((d as Dictionary).get("serverId", server_id)) if typeof(d) == TYPE_DICTIONARY else server_id
+			_app_state().remove_server_room_local(eff_sid, room_id)
 	return resp
+
+
+func delete_local_server_room(server_id: String, room_id: int) -> Dictionary:
+	return await delete_server_room(server_id, room_id)
 
 
 func join_server_room(server_id: String, room_id: int, server_addr: String = "", password: String = "", client_type: int = -1) -> Dictionary:

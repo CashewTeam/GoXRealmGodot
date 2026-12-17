@@ -56,6 +56,7 @@ var _room_rot_x_spin: SpinBox = null
 var _room_rot_y_spin: SpinBox = null
 var _room_rot_z_spin: SpinBox = null
 var _room_local_ext_card: PanelContainer = null
+var _room_local_ext_title_lbl: Label = null
 var _room_cover_edit: LineEdit = null
 var _room_cover_preview: TextureRect = null
 var _room_persistent_chk: CheckBox = null
@@ -66,7 +67,13 @@ var _room_usdz_fd: FileDialog = null
 var _room_glb_fd: FileDialog = null
 var _room_cover_fd: FileDialog = null
 
+var _editing_server_id: String = ""
 var _editing_room_id: int = -1
+var _editing_is_builtin_demo: bool = false
+var _deleting_server_id: String = ""
+var _deleting_room_id: int = -1
+var _deleting_room_name: String = ""
+var _deleting_is_builtin_demo: bool = false
 var _editing_orig_usdz_path: String = ""
 var _editing_orig_usdz_hash: String = ""
 var _editing_orig_glb_path: String = ""
@@ -361,8 +368,18 @@ func _bind_signals() -> void:
 			_sync_create_room_form_state()
 	)
 	state.server_rooms_updated.connect(func(sid: String, _r: Array) -> void:
+		if _room_dlg != null and _room_dlg.visible and _editing_room_id > 0 and _editing_server_id == sid:
+			var still_exists := false
+			for rm_var in _r:
+				if typeof(rm_var) == TYPE_DICTIONARY and int((rm_var as Dictionary).get("roomId", -1)) == _editing_room_id:
+					still_exists = true
+					break
+			if not still_exists:
+				_room_dlg.hide()
+				_reset_room_edit_state()
+				status_feedback.emit("该房间已被删除或已因空闲自动销毁", false)
+		_render_servers()
 		if _selected_server_id == FILTER_ALL_SERVERS or sid == _selected_server_id or _selected_server_id.is_empty():
-			_render_servers()
 			_render_rooms()
 	)
 	state.embedded_status_updated.connect(func(_st: Dictionary) -> void:
@@ -450,6 +467,7 @@ func _get_effective_connections() -> Array:
 					"autoConnect": bool(s.get("autoConnect", true)),
 					"hasPassword": not str(s.get("password", "")).is_empty(),
 					"isEmbedded": false,
+					"isAdmin": false,
 					"state": "disconnected",
 					"inRoom": false,
 					"rooms": state.server_rooms_by_id.get(str(s.get("id", "")), []),
@@ -644,7 +662,7 @@ func _render_servers() -> void:
 		elif st_str == "error":
 			var lerr := str(c.get("lastError", "连接失败"))
 			status_txt = "错误: " + lerr
-		var prefix := "[本地] " if is_emb else ""
+		var prefix := "[本地] " if is_emb else ("[管理员] " if bool(c.get("isAdmin", false)) else "")
 		sub.text = "%s%s · %s" % [prefix, str(c.get("addr", "")), status_txt]
 		sub.add_theme_font_size_override("font_size", 11)
 		sub.add_theme_color_override("font_color", UiTheme.COL_MUTED)
@@ -730,6 +748,22 @@ func _render_rooms() -> void:
 		_add_room_card(conn, r_var as Dictionary, state, false)
 
 
+func _is_builtin_demo_room(conn: Dictionary, r: Dictionary) -> bool:
+	if bool(r.get("isBuiltInDemo", false)):
+		return true
+	var sid := str(conn.get("id", ""))
+	var is_emb := bool(conn.get("isEmbedded", false)) or sid == "__embedded__"
+	var raw_wt: Variant = r.get("worldType", 0)
+	var wt := 2 if (typeof(raw_wt) == TYPE_STRING and str(raw_wt).strip_edges().to_lower() in ["usd", "2"]) else int(raw_wt)
+	if is_emb and wt == 2:
+		var rname := str(r.get("name", "")).strip_edges()
+		var manifest := BuiltInDemoWorldRegistry.load_manifest()
+		var demo_name := str(manifest.get("displayName", "春季教室 (演示)")).strip_edges()
+		if rname.to_lower() == demo_name.to_lower() or rname == "春季教室 (演示)":
+			return true
+	return false
+
+
 func _add_room_card(conn: Dictionary, r: Dictionary, state: Node, show_server_tag: bool) -> void:
 	var sid := str(conn.get("id", ""))
 	var rid := int(r.get("roomId", 0))
@@ -737,7 +771,8 @@ func _add_room_card(conn: Dictionary, r: Dictionary, state: Node, show_server_ta
 	var pcount := int(r.get("playerCount", 0))
 	var max_p := int(r.get("maxPlayers", 7))
 	var layout_txt := "并排" if int(r.get("layoutType", 0)) == 1 else "圆桌"
-	var wt := int(r.get("worldType", 0))
+	var raw_wt: Variant = r.get("worldType", 0)
+	var wt := 2 if (typeof(raw_wt) == TYPE_STRING and str(raw_wt).strip_edges().to_lower() in ["usd", "2"]) else (1 if (typeof(raw_wt) == TYPE_STRING and str(raw_wt).strip_edges().to_lower() in ["xr", "1"]) else int(raw_wt))
 	var world_txt := "XR扫描" if wt == 1 else "虚拟场景"
 	if wt == 2:
 		var has_glb := not str(r.get("worldGlbHash", "")).strip_edges().is_empty()
@@ -779,15 +814,29 @@ func _add_room_card(conn: Dictionary, r: Dictionary, state: Node, show_server_ta
 	meta.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	info.add_child(meta)
 
-	var is_emb_room := bool(conn.get("isEmbedded", false)) or sid == "__embedded__"
-	if is_emb_room:
+	var is_emb_conn := bool(conn.get("isEmbedded", false)) or sid == "__embedded__"
+	var is_builtin_demo := _is_builtin_demo_room(conn, r)
+	var can_edit_room := (bool(conn.get("isAdmin", false)) or is_emb_conn) and int(r.get("worldType", 0)) != 2 and wt != 2
+	var can_delete_local_usd := is_emb_conn and rid > 0 and wt == 2 and (not is_builtin_demo)
+	if can_edit_room:
 		var edit_btn := Button.new()
 		edit_btn.text = "编辑"
 		edit_btn.custom_minimum_size = Vector2(68, 32)
 		var cap_edit_sid := sid
 		var cap_edit_rid := rid
-		edit_btn.pressed.connect(func() -> void: await _open_edit_local_room_dialog(cap_edit_sid, cap_edit_rid))
+		var cap_edit_room := r.duplicate(true)
+		edit_btn.pressed.connect(func() -> void: await _open_edit_room_dialog(cap_edit_sid, cap_edit_rid, cap_edit_room))
 		row.add_child(edit_btn)
+	elif can_delete_local_usd:
+		var del_btn := Button.new()
+		del_btn.text = "删除"
+		del_btn.custom_minimum_size = Vector2(68, 32)
+		UiTheme.style_danger_button(del_btn)
+		var cap_del_sid := sid
+		var cap_del_rid := rid
+		var cap_del_name := rname
+		del_btn.pressed.connect(func() -> void: _prompt_delete_room(cap_del_sid, cap_del_rid, cap_del_name, false))
+		row.add_child(del_btn)
 
 	var join_btn := Button.new()
 	join_btn.custom_minimum_size = Vector2(96, 32)
@@ -1177,10 +1226,10 @@ func _build_create_room_dialog() -> void:
 	c4.add_theme_constant_override("separation", 8)
 	_room_local_ext_card.add_child(c4)
 
-	var c4_title := Label.new()
-	c4_title.text = "房间封面与常驻选项（本地服务器）"
-	c4_title.add_theme_font_size_override("font_size", 13)
-	c4.add_child(c4_title)
+	_room_local_ext_title_lbl = Label.new()
+	_room_local_ext_title_lbl.text = "房间封面与常驻选项（本地服务器）"
+	_room_local_ext_title_lbl.add_theme_font_size_override("font_size", 13)
+	c4.add_child(_room_local_ext_title_lbl)
 
 	var cov_row := HBoxContainer.new()
 	cov_row.add_theme_constant_override("separation", 8)
@@ -1236,18 +1285,16 @@ func _build_create_room_dialog() -> void:
 	_room_delete_btn.visible = false
 	UiTheme.style_danger_button(_room_delete_btn)
 	_room_delete_btn.pressed.connect(func() -> void:
-		if _editing_room_id > 0 and _room_delete_dlg != null:
-			var rname := _room_name_edit.text.strip_edges()
-			_room_delete_dlg.dialog_text = "确定要永久删除本地房间 #%d「%s」吗？\n房间内如有在线玩家将自动退回大厅。" % [_editing_room_id, rname if not rname.is_empty() else ("Room #%d" % _editing_room_id)]
-			_room_delete_dlg.popup_centered(Vector2i(380, 130))
+		if _editing_room_id > 0 and (not _editing_is_builtin_demo):
+			_prompt_delete_room(_editing_server_id, _editing_room_id, _room_name_edit.text, _editing_is_builtin_demo)
 	)
 	footer_row.add_child(_room_delete_btn)
 
 	_room_delete_dlg = ConfirmationDialog.new()
-	_room_delete_dlg.title = "确认删除本地房间"
+	_room_delete_dlg.title = "确认删除房间"
 	_room_delete_dlg.ok_button_text = "确认删除"
 	_room_delete_dlg.cancel_button_text = "取消"
-	_room_delete_dlg.confirmed.connect(_on_delete_local_room_confirmed)
+	_room_delete_dlg.confirmed.connect(_on_delete_room_confirmed)
 	add_child(_room_delete_dlg)
 
 	# FileDialogs for USDZ / GLB / Cover
@@ -1292,6 +1339,8 @@ func _make_deg_spin(prefix_txt: String) -> SpinBox:
 
 
 func _selected_create_room_server_id() -> String:
+	if _editing_room_id >= 0 and not _editing_server_id.is_empty():
+		return _editing_server_id
 	if _room_server_opt != null and _room_server_opt.selected >= 0 and _room_server_opt.selected < _room_server_opt.item_count:
 		return str(_room_server_opt.get_item_metadata(_room_server_opt.selected))
 	return ""
@@ -1308,7 +1357,8 @@ func _is_create_target_local_embedded() -> bool:
 func _repopulate_create_room_servers(keep_current: bool = false) -> void:
 	if _room_server_opt == null:
 		return
-	var prev_sid := _selected_create_room_server_id() if keep_current else ""
+	var is_editing := (_editing_room_id >= 0 and not _editing_server_id.is_empty())
+	var prev_sid := _editing_server_id if is_editing else (_selected_create_room_server_id() if keep_current else "")
 	_room_server_opt.clear()
 	var added_sids: Dictionary = {}
 	var preselect_idx := 0
@@ -1330,17 +1380,23 @@ func _repopulate_create_room_servers(keep_current: bool = false) -> void:
 		elif sid == prefer_sid:
 			preselect_idx = idx
 
-	if _selected_server_id != FILTER_ALL_SERVERS and not _selected_server_id.is_empty() and not added_sids.has(_selected_server_id):
-		var sel_conn := _find_conn(_selected_server_id)
-		if not sel_conn.is_empty():
-			var idx := _room_server_opt.item_count
-			_room_server_opt.add_item("%s (%s)" % [str(sel_conn.get("name", _selected_server_id)), str(sel_conn.get("addr", ""))])
-			_room_server_opt.set_item_metadata(idx, _selected_server_id)
-			if prefer_sid == _selected_server_id:
-				preselect_idx = idx
+	var extra_sid := _editing_server_id if is_editing else _selected_server_id
+	if extra_sid != FILTER_ALL_SERVERS and not extra_sid.is_empty() and not added_sids.has(extra_sid):
+		var sel_conn := _find_conn(extra_sid)
+		var is_emb_extra := bool(sel_conn.get("isEmbedded", false)) or extra_sid == "__embedded__"
+		var prefix_extra := "[本地] " if is_emb_extra else ""
+		var name_extra := str(sel_conn.get("name", "本地服务器" if is_emb_extra else extra_sid))
+		var addr_extra := str(sel_conn.get("addr", ""))
+		var idx := _room_server_opt.item_count
+		_room_server_opt.add_item(("%s%s (%s)" % [prefix_extra, name_extra, addr_extra]) if not addr_extra.is_empty() else ("%s%s" % [prefix_extra, name_extra]))
+		_room_server_opt.set_item_metadata(idx, extra_sid)
+		if prefer_sid == extra_sid:
+			preselect_idx = idx
 
 	if _room_server_opt.item_count > 0:
 		_room_server_opt.select(clampi(preselect_idx, 0, _room_server_opt.item_count - 1))
+	if is_editing:
+		_room_server_opt.disabled = true
 
 
 func _sync_create_room_form_state() -> void:
@@ -1352,28 +1408,31 @@ func _sync_create_room_form_state() -> void:
 	if _room_start_emb_btn != null:
 		_room_start_emb_btn.visible = (not emb_running) and (not is_editing)
 	if _room_delete_btn != null:
-		_room_delete_btn.visible = (_editing_room_id > 0)
+		_room_delete_btn.visible = (_editing_room_id > 0) and (not _editing_is_builtin_demo)
 
-	var has_target := is_editing or (not _selected_create_room_server_id().is_empty())
-	var is_local := is_editing or (has_target and _is_create_target_local_embedded())
+	var target_sid := _selected_create_room_server_id()
+	var has_target := not target_sid.is_empty()
+	var is_local := has_target and _is_create_target_local_embedded()
 
 	var usd_item_idx := _room_world_opt.get_item_index(2)
 	if usd_item_idx >= 0:
-		_room_world_opt.set_item_disabled(usd_item_idx, not is_local)
+		_room_world_opt.set_item_disabled(usd_item_idx, is_editing or (not is_local))
 
-	if not is_local and _room_world_opt.get_selected_id() == 2:
+	if (is_editing or (not is_local)) and _room_world_opt.get_selected_id() == 2:
 		_room_world_opt.select(_room_world_opt.get_item_index(0))
 
 	if _room_srv_hint_lbl != null:
 		if is_editing:
-			var lobby_note := "（默认公共大厅不可删除）" if _editing_room_id == 0 else ""
-			_room_srv_hint_lbl.text = "✓ 正在编辑本地内置服务器房间 #%d%s：修改保存后立即实时生效。" % [_editing_room_id, lobby_note]
+			var lobby_note := "（默认公共大厅不可删除）" if _editing_room_id == 0 else "（自定义房间无人在线 60 秒后自动销毁）"
+			var srv_conn := _find_conn(target_sid)
+			var srv_name := "本地内置服务器" if is_local else str(srv_conn.get("name", target_sid))
+			_room_srv_hint_lbl.text = "✓ 正在编辑「%s」房间 #%d%s：修改保存后立即实时生效。" % [srv_name, _editing_room_id, lobby_note]
 			_room_srv_hint_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
 		elif not has_target:
 			_room_srv_hint_lbl.text = "当前未连接任何服务器；可点击右上角「启动本地服务器」直接在本机开服并导入 USD 世界。"
 			_room_srv_hint_lbl.add_theme_color_override("font_color", UiTheme.COL_ORANGE)
 		elif is_local:
-			_room_srv_hint_lbl.text = "✓ 已选本地内置服务器：支持新建 USD 3D 世界（导入 USDZ / GLB）、设置房间封面与常驻房间。"
+			_room_srv_hint_lbl.text = "✓ 已选本地内置服务器：支持新建 USD 3D 世界（导入 USDZ / GLB，自动设为常驻）或普通/XR 空间。"
 			_room_srv_hint_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
 		else:
 			_room_srv_hint_lbl.text = "ℹ 已选远端服务器：支持创建默认场景与 XR 扫描空间（USD 3D 世界仅允许在本地内置服创建）。"
@@ -1394,16 +1453,18 @@ func _sync_create_room_form_state() -> void:
 		_room_radius_box.modulate.a = 1.0 if is_round else 0.45
 		_room_radius_spin.editable = is_round
 
+	var show_usd_card := (not is_editing) and is_local and wt == 2
 	if _room_usd_card != null:
-		_room_usd_card.visible = is_local and wt == 2
+		_room_usd_card.visible = show_usd_card
 	if _room_local_ext_card != null:
 		_room_local_ext_card.visible = is_local
+	var show_persist := (not is_editing) and is_local and wt == 2
+	if _room_local_ext_title_lbl != null:
+		_room_local_ext_title_lbl.text = "房间封面与常驻选项（本地服务器）" if show_persist else "房间封面（本地服务器）"
 	if _room_persistent_chk != null:
-		if wt == 2 or _editing_room_id == 0:
-			_room_persistent_chk.button_pressed = true
-			_room_persistent_chk.disabled = true
-		else:
-			_room_persistent_chk.disabled = false
+		_room_persistent_chk.visible = show_persist
+		_room_persistent_chk.button_pressed = show_persist
+		_room_persistent_chk.disabled = true
 
 	_update_usd_compat_banner()
 	if _room_dlg != null and _room_dlg.get_ok_button() != null:
@@ -1525,7 +1586,13 @@ func _on_start_embedded_from_room_dialog() -> void:
 
 
 func _reset_room_edit_state() -> void:
+	_editing_server_id = ""
 	_editing_room_id = -1
+	_editing_is_builtin_demo = false
+	_deleting_server_id = ""
+	_deleting_room_id = -1
+	_deleting_room_name = ""
+	_deleting_is_builtin_demo = false
 	_editing_orig_usdz_path = ""
 	_editing_orig_usdz_hash = ""
 	_editing_orig_glb_path = ""
@@ -1565,85 +1632,111 @@ func _open_create_room_dialog() -> void:
 
 
 func _open_edit_local_room_dialog(sid: String, rid: int) -> void:
-	var client := get_node_or_null("/root/BridgeClient")
-	if client == null or _room_server_opt == null:
+	await _open_edit_room_dialog(sid, rid)
+
+
+func _open_edit_room_dialog(sid: String, rid: int, fallback_room: Dictionary = {}) -> void:
+	if _room_server_opt == null:
 		return
 	var target_sid := "__embedded__" if sid.is_empty() else sid
-	var resp: Dictionary = await client.get_local_server_room(target_sid, rid)
-	if not bool(resp.get("ok", false)):
-		status_feedback.emit("读取本地房间配置失败: " + str(resp.get("error", "")), true)
-		return
-	var d: Variant = resp.get("data", {})
-	var snap: Dictionary = (d as Dictionary).get("room", {}) if typeof(d) == TYPE_DICTIONARY and typeof((d as Dictionary).get("room")) == TYPE_DICTIONARY else {}
-	if snap.is_empty():
-		status_feedback.emit("未获取到有效的本地房间快照", true)
+	var conn := _find_conn(target_sid)
+	var is_admin_or_emb := bool(conn.get("isAdmin", false)) or bool(conn.get("isEmbedded", false)) or target_sid == "__embedded__"
+	if not conn.is_empty() and not is_admin_or_emb:
+		status_feedback.emit("需要该服务器的管理员权限才能编辑房间", true)
 		return
 
-	_editing_room_id = int(snap.get("roomId", rid))
-	var raw_kind := str(snap.get("worldAssetKind", "")).strip_edges().to_lower()
-	var raw_u_path := str(snap.get("usdzPath", "")).strip_edges()
-	var raw_u_hash := str(snap.get("worldAssetHash", "")).strip_edges()
-	var raw_g_path := str(snap.get("glbPath", "")).strip_edges()
-	var raw_g_hash := str(snap.get("worldGlbHash", "")).strip_edges()
-	var is_primary_glb := raw_kind == "glb" or raw_u_path.to_lower().ends_with(".glb") or raw_u_path.to_lower().ends_with(".gltf")
-	if is_primary_glb:
-		_editing_orig_usdz_path = ""
-		_editing_orig_usdz_hash = ""
-		_editing_orig_glb_path = raw_g_path if not raw_g_path.is_empty() else raw_u_path
-		_editing_orig_glb_hash = raw_g_hash if not raw_g_hash.is_empty() else raw_u_hash
+	var snap: Dictionary = {}
+	var client := get_node_or_null("/root/BridgeClient")
+	if client != null and client.has_method("is_sidecar_running") and client.is_sidecar_running():
+		var resp: Dictionary = await client.get_server_room(target_sid, rid)
+		if not bool(resp.get("ok", false)):
+			status_feedback.emit("读取房间配置失败: " + str(resp.get("error", "")), true)
+			return
+		var d: Variant = resp.get("data", {})
+		if typeof(d) == TYPE_DICTIONARY:
+			var dd: Dictionary = d
+			if typeof(dd.get("room")) == TYPE_DICTIONARY:
+				snap = (dd.get("room") as Dictionary).duplicate(true)
+			elif dd.has("roomId") or dd.has("name"):
+				snap = dd.duplicate(true)
+		if not fallback_room.is_empty():
+			for k in fallback_room.keys():
+				if not snap.has(k):
+					snap[k] = fallback_room[k]
 	else:
-		_editing_orig_usdz_path = raw_u_path
-		_editing_orig_usdz_hash = raw_u_hash
-		_editing_orig_glb_path = raw_g_path
-		_editing_orig_glb_hash = raw_g_hash
+		if not fallback_room.is_empty():
+			snap = fallback_room.duplicate(true)
+		else:
+			var state := get_node_or_null("/root/AppState")
+			for rm_var in _get_rooms_for_conn(conn, state):
+				if typeof(rm_var) == TYPE_DICTIONARY and int((rm_var as Dictionary).get("roomId", -1)) == rid:
+					snap = (rm_var as Dictionary).duplicate(true)
+					break
+
+	if snap.is_empty():
+		status_feedback.emit("未获取到有效的房间配置快照", true)
+		return
+
+	var raw_wt: Variant = snap.get("worldType", 0)
+	var snap_wt := 2 if (typeof(raw_wt) == TYPE_STRING and str(raw_wt).strip_edges().to_lower() in ["usd", "2"]) else (1 if (typeof(raw_wt) == TYPE_STRING and str(raw_wt).strip_edges().to_lower() in ["xr", "1"]) else int(raw_wt))
+	if int(snap.get("worldType", 0)) == 2 or snap_wt == 2:
+		_reset_room_edit_state()
+		status_feedback.emit("USD 3D 世界房间不支持客户端编辑", true)
+		return
+
+	_editing_server_id = target_sid
+	_editing_room_id = int(snap.get("roomId", rid))
+	_editing_is_builtin_demo = _is_builtin_demo_room(conn, snap)
+	_editing_orig_usdz_path = ""
+	_editing_orig_usdz_hash = ""
+	_editing_orig_glb_path = ""
+	_editing_orig_glb_hash = ""
 	_editing_orig_cover_path = str(snap.get("coverPath", "")).strip_edges()
 	_editing_orig_cover_hash = str(snap.get("coverHash", "")).strip_edges()
 	_editing_clear_glb = false
 
 	_repopulate_create_room_servers(false)
-	var found_emb := false
+	var found_srv := false
 	for i in range(_room_server_opt.item_count):
-		if str(_room_server_opt.get_item_metadata(i)) == "__embedded__":
+		if str(_room_server_opt.get_item_metadata(i)) == target_sid:
 			_room_server_opt.select(i)
-			found_emb = true
+			found_srv = true
 			break
-	if not found_emb:
+	if not found_srv:
+		var is_emb := bool(conn.get("isEmbedded", false)) or target_sid == "__embedded__"
+		var prefix := "[本地] " if is_emb else ""
+		var srv_name := str(conn.get("name", "本地服务器" if is_emb else target_sid))
 		var idx := _room_server_opt.item_count
-		_room_server_opt.add_item("[本地] 本地服务器")
-		_room_server_opt.set_item_metadata(idx, "__embedded__")
+		_room_server_opt.add_item("%s%s" % [prefix, srv_name])
+		_room_server_opt.set_item_metadata(idx, target_sid)
 		_room_server_opt.select(idx)
 	_room_server_opt.disabled = true
 
-	_room_dlg.title = "编辑本地房间 #%d" % _editing_room_id
+	_room_dlg.title = "编辑房间 #%d" % _editing_room_id
 	_room_dlg.ok_button_text = "保存修改"
 	_room_name_edit.text = str(snap.get("name", ""))
 	_room_max_spin.value = clampi(int(snap.get("maxPlayers", 8)), 2, 32)
-	var wt_idx := _room_world_opt.get_item_index(clampi(int(snap.get("worldType", 0)), 0, 2))
+	var wt_idx := _room_world_opt.get_item_index(clampi(snap_wt, 0, 1))
 	if wt_idx >= 0:
 		_room_world_opt.select(wt_idx)
 	var lay_idx := _room_layout_opt.get_item_index(clampi(int(snap.get("layoutType", 0)), 0, 1))
 	if lay_idx >= 0:
 		_room_layout_opt.select(lay_idx)
-	_room_radius_spin.value = clampf(float(snap.get("roundRadius", 1.125)), 0.6, 4.0)
+	var raw_rad := float(snap.get("roundRadius", 1.125))
+	if raw_rad <= 0.0:
+		raw_rad = 1.125
+	_room_radius_spin.value = clampf(raw_rad, 0.6, 4.0)
 
-	_room_usdz_edit.text = _editing_orig_usdz_path
-	_room_glb_edit.text = _editing_orig_glb_path
+	_room_usdz_edit.text = ""
+	_room_glb_edit.text = ""
 	_room_cover_edit.text = _editing_orig_cover_path
 	_refresh_cover_preview(_editing_orig_cover_path)
-
-	var rot_var: Variant = snap.get("worldRotationDeg", [])
-	if typeof(rot_var) == TYPE_ARRAY and (rot_var as Array).size() >= 3:
-		var rot_arr: Array = rot_var
-		_room_rot_x_spin.value = float(rot_arr[0])
-		_room_rot_y_spin.value = float(rot_arr[1])
-		_room_rot_z_spin.value = float(rot_arr[2])
-	else:
-		_room_rot_x_spin.value = 0.0
-		_room_rot_y_spin.value = 0.0
-		_room_rot_z_spin.value = 0.0
+	_room_rot_x_spin.value = 0.0
+	_room_rot_y_spin.value = 0.0
+	_room_rot_z_spin.value = 0.0
 
 	if _room_persistent_chk != null:
-		_room_persistent_chk.button_pressed = bool(snap.get("persistent", false)) or (_editing_room_id == 0)
+		_room_persistent_chk.button_pressed = false
 	if _room_auto_join_chk != null:
 		_room_auto_join_chk.text = "保存修改后立即进入该房间"
 		_room_auto_join_chk.button_pressed = false
@@ -1652,23 +1745,51 @@ func _open_edit_local_room_dialog(sid: String, rid: int) -> void:
 	_room_dlg.popup_centered(Vector2i(590, 520))
 
 
-func _on_delete_local_room_confirmed() -> void:
-	if _editing_room_id <= 0:
+func _prompt_delete_room(sid: String, rid: int, rname: String, is_builtin_demo: bool = false) -> void:
+	if rid <= 0:
 		status_feedback.emit("默认公共大厅 (#0) 不可删除", true)
+		return
+	if is_builtin_demo:
+		status_feedback.emit("内置演示世界房间不可删除", true)
+		return
+	_deleting_server_id = "__embedded__" if sid.is_empty() else sid
+	_deleting_room_id = rid
+	_deleting_room_name = rname.strip_edges()
+	_deleting_is_builtin_demo = false
+	if _room_delete_dlg != null:
+		var disp_name := _deleting_room_name if not _deleting_room_name.is_empty() else ("Room #%d" % rid)
+		_room_delete_dlg.dialog_text = "确定要永久删除房间 #%d「%s」吗？\n房间内如有在线玩家将自动退回大厅或列表。" % [rid, disp_name]
+		_room_delete_dlg.popup_centered(Vector2i(380, 130))
+
+
+func _on_delete_local_room_confirmed() -> void:
+	await _on_delete_room_confirmed()
+
+
+func _on_delete_room_confirmed() -> void:
+	var use_pending_del := (_deleting_room_id > 0)
+	var del_rid := _deleting_room_id if use_pending_del else _editing_room_id
+	var is_demo := _deleting_is_builtin_demo if use_pending_del else _editing_is_builtin_demo
+	if del_rid <= 0:
+		status_feedback.emit("默认公共大厅 (#0) 不可删除", true)
+		return
+	if is_demo:
+		status_feedback.emit("内置演示世界房间不可删除", true)
 		return
 	var client := get_node_or_null("/root/BridgeClient")
 	if client == null:
 		return
-	var del_rid := _editing_room_id
-	var del_name := _room_name_edit.text.strip_edges()
+	var raw_sid := _deleting_server_id if use_pending_del else _editing_server_id
+	var target_sid := "__embedded__" if raw_sid.is_empty() else raw_sid
+	var del_name := _deleting_room_name if use_pending_del else _room_name_edit.text.strip_edges()
 	if _room_dlg != null:
 		_room_dlg.hide()
-	var resp: Dictionary = await client.delete_local_server_room("__embedded__", del_rid)
+	var resp: Dictionary = await client.delete_server_room(target_sid, del_rid)
 	if not bool(resp.get("ok", false)):
-		status_feedback.emit("删除本地房间失败: " + str(resp.get("error", "")), true)
+		status_feedback.emit("删除房间失败: " + str(resp.get("error", "")), true)
 		return
 	_reset_room_edit_state()
-	status_feedback.emit("已删除本地房间 #%d %s" % [del_rid, ("「%s」" % del_name) if not del_name.is_empty() else ""], false)
+	status_feedback.emit("已删除房间 #%d %s" % [del_rid, ("「%s」" % del_name) if not del_name.is_empty() else ""], false)
 	_render_servers()
 	_render_rooms()
 
@@ -1679,15 +1800,18 @@ func _on_create_room_confirmed() -> void:
 		return
 	var is_editing := (_editing_room_id >= 0)
 	var edit_rid := _editing_room_id
-	var target_sid := "__embedded__" if is_editing else _selected_create_room_server_id()
+	var target_sid := (_editing_server_id if not _editing_server_id.is_empty() else "__embedded__") if is_editing else _selected_create_room_server_id()
 	if target_sid.is_empty() and _selected_server_id != FILTER_ALL_SERVERS:
 		target_sid = _selected_server_id
 	if target_sid.is_empty():
 		status_feedback.emit("请先启动本地服务器或选择一台已连接服务器", true)
 		return
 
-	var is_local := is_editing or (target_sid == "__embedded__") or bool(_find_conn(target_sid).get("isEmbedded", false))
+	var is_local := (target_sid == "__embedded__") or bool(_find_conn(target_sid).get("isEmbedded", false))
 	var wt := _room_world_opt.get_selected_id()
+	if is_editing and wt == 2:
+		status_feedback.emit("USD 3D 世界房间不支持客户端编辑，且不可切换为 USD 世界", true)
+		return
 	if wt == 2 and not is_local:
 		status_feedback.emit("USD 世界仅支持在本地内置服务器创建", true)
 		return
@@ -1731,56 +1855,49 @@ func _on_create_room_confirmed() -> void:
 		"roundRadius": float(_room_radius_spin.value),
 		"worldType": wt,
 	}
-	if is_local:
-		payload["persistent"] = (_room_persistent_chk != null and _room_persistent_chk.button_pressed) or wt == 2 or (is_editing and edit_rid == 0)
-		if is_editing:
-			if cov_path.is_empty():
-				payload["coverPath"] = ""
-				payload["coverHash"] = ""
-			elif cov_path == _editing_orig_cover_path and not _editing_orig_cover_hash.is_empty():
-				payload["coverPath"] = cov_path
-				payload["coverHash"] = _editing_orig_cover_hash
-			elif FileAccess.file_exists(cov_path):
-				payload["coverPath"] = cov_path
-		else:
-			if not cov_path.is_empty() and FileAccess.file_exists(cov_path):
-				payload["coverPath"] = cov_path
-
+	if is_local and not is_editing:
+		if wt == 2:
+			payload["persistent"] = true
+		if not cov_path.is_empty() and FileAccess.file_exists(cov_path):
+			payload["coverPath"] = cov_path
 		if wt == 2:
 			if not u_path.is_empty():
 				payload["usdzPath"] = u_path
-			if kept_u_hash:
-				payload["worldAssetHash"] = _editing_orig_usdz_hash
-			if is_editing and g_path.is_empty() and (_editing_clear_glb or not _editing_orig_glb_hash.is_empty() or not _editing_orig_glb_path.is_empty()):
-				payload["clearGlb"] = true
-			else:
-				if not g_path.is_empty():
-					payload["glbPath"] = g_path
-				if kept_g_hash:
-					payload["worldGlbHash"] = _editing_orig_glb_hash
+			if not g_path.is_empty():
+				payload["glbPath"] = g_path
 			payload["worldRotationDeg"] = [
 				float(_room_rot_x_spin.value),
 				float(_room_rot_y_spin.value),
 				float(_room_rot_z_spin.value),
 			]
+	elif is_local and is_editing:
+		if cov_path.is_empty():
+			if not _editing_orig_cover_path.is_empty() or not _editing_orig_cover_hash.is_empty():
+				payload["coverPath"] = ""
+				payload["coverHash"] = ""
+		elif cov_path == _editing_orig_cover_path and not _editing_orig_cover_hash.is_empty():
+			payload["coverPath"] = cov_path
+			payload["coverHash"] = _editing_orig_cover_hash
+		elif FileAccess.file_exists(cov_path):
+			payload["coverPath"] = cov_path
 
 	if is_editing:
-		status_feedback.emit("正在保存本地房间「%s」修改..." % rname, false)
-		var resp: Dictionary = await client.update_local_server_room("__embedded__", edit_rid, payload)
+		status_feedback.emit("正在保存房间「%s」修改..." % rname, false)
+		var resp: Dictionary = await client.update_server_room(target_sid, edit_rid, payload)
 		if not bool(resp.get("ok", false)):
 			status_feedback.emit("保存房间修改失败: " + str(resp.get("error", "")), true)
 		else:
 			_reset_room_edit_state()
-			status_feedback.emit("已保存本地房间「%s」配置" % rname, false)
+			status_feedback.emit("已保存房间「%s」配置" % rname, false)
 			_render_servers()
 			_render_rooms()
 			if _room_auto_join_chk != null and _room_auto_join_chk.button_pressed:
 				var state := get_node_or_null("/root/AppState")
-				var already_inside: bool = state != null and bool(state.session_connected) and str(state.active_server_id) == "__embedded__" and int(state.room_id) == edit_rid
+				var already_inside: bool = state != null and bool(state.session_connected) and str(state.active_server_id) == target_sid and int(state.room_id) == edit_rid
 				if not already_inside:
-					var conn := _find_conn("__embedded__")
+					var conn := _find_conn(target_sid)
 					if conn.is_empty():
-						conn = {"id": "__embedded__", "name": "本地服务器"}
+						conn = {"id": target_sid, "name": "本地服务器" if is_local else target_sid}
 					await _join_room(conn, edit_rid)
 		return
 

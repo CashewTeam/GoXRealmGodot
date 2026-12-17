@@ -259,6 +259,7 @@ func apply_welcome(welcome: Dictionary, addr: String = "") -> void:
 		rooms_updated.emit(rooms)
 
 	_ensure_local_player_in_map()
+	_sync_active_server_admin_flag()
 	connected.emit(welcome)
 	players_changed.emit()
 
@@ -414,6 +415,7 @@ func on_ws_room_switched(ev: Dictionary) -> void:
 						local_seat_index = int(p.get("seatIndex", local_seat_index))
 						local_is_admin = bool(p.get("isAdmin", local_is_admin))
 	_ensure_local_player_in_map()
+	_sync_active_server_admin_flag()
 	xr_mesh_chunk_count = 0
 	xr_mesh_expected_count = 0
 	room_switched.emit(ev)
@@ -529,6 +531,7 @@ func on_ws_player_role_updated(ev: Dictionary) -> void:
 	if pid == local_player_id:
 		local_is_admin = admin
 	_ensure_local_player_in_map()
+	_sync_active_server_admin_flag()
 	player_role_updated.emit(ev)
 	players_changed.emit()
 
@@ -542,6 +545,37 @@ func set_camera_mode_local(mode: String) -> void:
 
 static func normalize_uuid_key(u: String) -> String:
 	return u.strip_edges().to_lower()
+
+
+func is_server_admin(server_id: String) -> bool:
+	if server_id == "__embedded__":
+		return true
+	for c_var in server_connections:
+		if typeof(c_var) == TYPE_DICTIONARY and str((c_var as Dictionary).get("id", "")) == server_id:
+			var c: Dictionary = c_var
+			return bool(c.get("isAdmin", false)) or bool(c.get("isEmbedded", false))
+	return session_connected and active_server_id == server_id and local_is_admin
+
+
+func _sync_active_server_admin_flag() -> void:
+	if active_server_id.is_empty():
+		return
+	var changed := false
+	for i in range(server_connections.size()):
+		var c_var: Variant = server_connections[i]
+		if typeof(c_var) != TYPE_DICTIONARY:
+			continue
+		var c: Dictionary = c_var
+		var sid := str(c.get("id", ""))
+		if sid != active_server_id:
+			continue
+		var want_admin := local_is_admin or bool(c.get("isEmbedded", false)) or sid == "__embedded__"
+		if bool(c.get("isAdmin", false)) != want_admin:
+			c["isAdmin"] = want_admin
+			server_connections[i] = c
+			changed = true
+	if changed:
+		server_connections_updated.emit(server_connections)
 
 
 func apply_server_connections(payload: Variant) -> void:
@@ -558,11 +592,15 @@ func apply_server_connections(payload: Variant) -> void:
 	if typeof(list_val) != TYPE_ARRAY:
 		return
 	server_connections = (list_val as Array).duplicate(true)
-	for c_var in server_connections:
+	for i in range(server_connections.size()):
+		var c_var: Variant = server_connections[i]
 		if typeof(c_var) != TYPE_DICTIONARY:
 			continue
 		var c: Dictionary = c_var
 		var sid := str(c.get("id", ""))
+		var is_emb := bool(c.get("isEmbedded", false)) or sid == "__embedded__"
+		c["isAdmin"] = bool(c.get("isAdmin", false)) or is_emb
+		server_connections[i] = c
 		var r_val: Variant = c.get("rooms", null)
 		if not sid.is_empty() and typeof(r_val) == TYPE_ARRAY:
 			server_rooms_by_id[sid] = (r_val as Array).duplicate(true)
@@ -570,14 +608,63 @@ func apply_server_connections(payload: Variant) -> void:
 
 
 func apply_server_rooms(server_id: String, raw_rooms: Variant) -> void:
-	if server_id.is_empty() or typeof(raw_rooms) != TYPE_ARRAY:
+	if server_id.is_empty():
 		return
-	var dup := (raw_rooms as Array).duplicate(true)
+	if typeof(raw_rooms) != TYPE_ARRAY and raw_rooms != null:
+		return
+	var dup: Array = (raw_rooms as Array).duplicate(true) if typeof(raw_rooms) == TYPE_ARRAY else []
 	server_rooms_by_id[server_id] = dup
+	for i in range(server_connections.size()):
+		var c_var: Variant = server_connections[i]
+		if typeof(c_var) == TYPE_DICTIONARY and str((c_var as Dictionary).get("id", "")) == server_id:
+			var c: Dictionary = c_var
+			c["rooms"] = dup.duplicate(true)
+			server_connections[i] = c
 	if server_id == active_server_id:
 		rooms = dup.duplicate(true)
+		if session_connected:
+			for r_var in dup:
+				if typeof(r_var) == TYPE_DICTIONARY and int((r_var as Dictionary).get("roomId", -1)) == room_id:
+					var rd: Dictionary = r_var
+					if rd.has("name"):
+						room_name = str(rd.get("name", room_name))
+					if rd.has("maxPlayers"):
+						room_max_players = maxi(1, int(rd.get("maxPlayers", room_max_players)))
+					break
 		rooms_updated.emit(rooms)
 	server_rooms_updated.emit(server_id, dup)
+
+
+func remove_server_room_local(server_id: String, removed_room_id: int) -> void:
+	if server_id.is_empty():
+		return
+	var existing: Variant = server_rooms_by_id.get(server_id, [])
+	var cur: Array = (existing as Array) if typeof(existing) == TYPE_ARRAY else []
+	var filtered: Array = []
+	for r_var in cur:
+		if typeof(r_var) == TYPE_DICTIONARY and int((r_var as Dictionary).get("roomId", -1)) == removed_room_id:
+			continue
+		filtered.append(r_var)
+	apply_server_rooms(server_id, filtered)
+
+
+func upsert_server_room_local(server_id: String, room_dict: Dictionary) -> void:
+	if server_id.is_empty() or room_dict.is_empty():
+		return
+	var target_rid := int(room_dict.get("roomId", -1))
+	if target_rid < 0:
+		return
+	var existing: Variant = server_rooms_by_id.get(server_id, [])
+	var cur: Array = (existing as Array).duplicate(true) if typeof(existing) == TYPE_ARRAY else []
+	var replaced := false
+	for i in range(cur.size()):
+		if typeof(cur[i]) == TYPE_DICTIONARY and int((cur[i] as Dictionary).get("roomId", -1)) == target_rid:
+			cur[i] = room_dict.duplicate(true)
+			replaced = true
+			break
+	if not replaced:
+		cur.append(room_dict.duplicate(true))
+	apply_server_rooms(server_id, cur)
 
 
 func apply_friends_payload(payload: Variant) -> void:
