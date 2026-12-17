@@ -25,7 +25,8 @@
 | `src/ui/menu/SocialTab.gd` | 好友管理、在线状态展示、房间公聊与 1v1 私信聊天窗口 |
 | `src/ui/menu/SettingsTab.gd` | 分区设置中心：服务器管理、内置服务端配置（默认名 `GoXRealm Embedded`）、视频画质、语音设备、Bot/MCP 配置及 Sherpa-ONNX ASR 一键下载与检测 |
 | `src/ui/lobby/LobbyView.gd` & `BotSettingsModal.gd` | 大厅弹窗组件与 Bot / MCP / VMC / ASR 独立配置弹窗（含「一键复制 MCP 配置 JSON」） |
-| `src/ui/hud/InWorldHud.gd` & `InWorldQuickPanel.gd` & `VideoSettingsPanel.gd` | 隐藏式房内 HUD（左上坐标与 RTT、左下透明聊天、Tab 玩家表、USD 世界加载横幅、Bot 接管条与可折叠 ASR 监视器）、ESC 快捷与管理面板及独立视频设置弹窗 |
+| `src/ui/LoadingBanner.gd` | 桌面与 XR 共用的加载进度条。连接和读取角色时显示等待动画，模型解析按阶段显示进度，空间网格按已收到的块数显示进度 |
+| `src/ui/hud/InWorldHud.gd` & `InWorldQuickPanel.gd` & `VideoSettingsPanel.gd` | 隐藏式房内 HUD（左上坐标与 RTT、左下透明聊天、Tab 玩家表、Bot 接管条与可折叠 ASR 监视器）、ESC 快捷与管理面板及独立视频设置弹窗 |
 | `src/ui/UiTheme.gd` & `VideoSettings.gd` | 暗黑主题样式、Windows/macOS HiDPI 缩放以及 `user://video_settings.cfg` 归一化与视口应用 |
 
 ---
@@ -50,6 +51,7 @@
 | 文件 | 职责与关键实现 |
 | :--- | :--- |
 | `src/world/WorldController.gd` | 房间场景总控：协调座位导引、远端玩家实例同步、XR 网格与 USD 世界切换、OpenXR 模式进入及 Bot 寻路/视觉抓拍 |
+| `src/world/ModelLoadQueue.gd` | 在后台串行导入 VRM、VRMA 和 GLB，避免同时修改 Godot 全局 glTF 扩展列表。世界模型优先，主线程只接收当前有效的结果。退房或更换角色会撤销待处理任务并丢弃过期结果 |
 | `src/world/SeatingMath.gd` | 与服务端一致的确定性 `Round`（3.75m 圆环）与 `Side by side`（0.96m 并排）座位几何计算 |
 | `src/world/XrMeshCodec.gd` & `XrMeshWorld.gd` | 解压 `xr_world_sync` 网格块，渲染 25 类语义材质（门窗半透明、线框切换、聚类 3D 尺寸标签）并构建 Jolt `ConcavePolygonShape3D` 碰撞体 |
 | `src/world/XrWorldCollisionRules.gd` | 与 PICO 端对齐的碰撞规则：补齐 `Y0` / `-Y` 与楼梯上方安全区防穿模机制，同时允许玩家穿门与穿窗 |

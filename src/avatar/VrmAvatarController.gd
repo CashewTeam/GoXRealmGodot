@@ -266,6 +266,10 @@ func _mount_stickman() -> void:
 
 func set_vrm_bytes(bytes: PackedByteArray, source_name: String = "avatar.vrm") -> Dictionary:
 	var res := VrmLoader.load_vrm_from_bytes(bytes, source_name, is_local_player)
+	return apply_vrm(res, source_name)
+
+
+func apply_vrm(res: Dictionary, source_name: String) -> Dictionary:
 	if not bool(res.get("ok", false)):
 		return res
 

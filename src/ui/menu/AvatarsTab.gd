@@ -24,6 +24,7 @@ var _clear_bind_btn: Button = null
 var _models_scroll: ScrollContainer = null
 var _models_box: VBoxContainer = null
 var _models_cache: Array = []
+var _wear_request := 0
 var _card_entries: Array[Dictionary] = [] # [{id, card, frame, is_worn}]
 var _selected_model_id_ui: String = ""
 
@@ -743,18 +744,29 @@ func _wear_model_by_id(model_id: String) -> void:
 		return
 	var state := get_node_or_null("/root/AppState")
 	var in_room := state != null and bool(state.session_connected)
+	_wear_request += 1
+	var request := _wear_request
+	_feedback_lbl.text = "正在准备角色…"
 	var res: Dictionary = await client.select_model(model_id, in_room)
+	if request != _wear_request:
+		return
 	if bool(res.get("ok", false)):
-		_feedback_lbl.text = "已绑定并穿戴: " + str(m.get("alias", m.get("fileName", "")))
+		_feedback_lbl.text = "已选择角色 " + str(m.get("alias", m.get("fileName", "")))
 		var plain_hash := str(m.get("plainHash", ""))
 		if not plain_hash.is_empty():
 			var fetched: Dictionary = await client.fetch_local_plain_avatar(plain_hash)
+			if request != _wear_request:
+				return
 			if bool(fetched.get("ok", false)):
 				local_vrm_selected.emit(fetched["body"], str(m.get("fileName", "avatar.vrm")))
-				call_deferred("_on_local_avatar_changed")
+			else:
+				_feedback_lbl.text = "角色数据读取失败"
+				status_feedback.emit(_feedback_lbl.text, true)
+				return
 		status_feedback.emit(_feedback_lbl.text, false)
 	else:
-		status_feedback.emit("穿戴模型失败: " + str(res.get("error", "")), true)
+		_feedback_lbl.text = "穿戴模型失败 " + str(res.get("error", ""))
+		status_feedback.emit(_feedback_lbl.text, true)
 
 
 func _on_rename_selected_model() -> void:

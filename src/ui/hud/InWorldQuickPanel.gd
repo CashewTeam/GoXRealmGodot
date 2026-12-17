@@ -1374,9 +1374,8 @@ func _on_local_avatar_changed() -> void:
 
 
 func _on_vrma_file_selected(file_path: String) -> void:
-	var bytes := FileAccess.get_file_as_bytes(file_path)
-	if not bytes.is_empty() and world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
-		var res: Dictionary = world_ctrl.local_player.avatar_ctrl.load_vrma_bytes(bytes, file_path.get_file())
+	if world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
+		var res: Dictionary = await world_ctrl.load_vrma(PackedByteArray(), file_path.get_file(), _vrma_loop_chk.button_pressed, file_path)
 		if bool(res.get("ok", false)):
 			var vp: Variant = world_ctrl.local_player.avatar_ctrl.get_vrma_player()
 			vp.set_loop(_vrma_loop_chk.button_pressed)
@@ -1397,6 +1396,7 @@ func _on_vrma_play_pause() -> void:
 
 func _on_vrma_stop() -> void:
 	if world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
+		world_ctrl.model_loads.cancel("animation")
 		world_ctrl.local_player.avatar_ctrl.stop_vrma()
 
 

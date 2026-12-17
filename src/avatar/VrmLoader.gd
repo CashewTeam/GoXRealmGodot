@@ -88,11 +88,14 @@ static func _make_vrm_extensions() -> Array[GLTFDocumentExtension]:
 static func load_vrm_from_bytes(
 	bytes: PackedByteArray,
 	source_name: String = "avatar.vrm",
-	is_local_player: bool = false
+	is_local_player: bool = false,
+	progress: Callable = Callable()
 ) -> Dictionary:
 	if bytes.is_empty():
 		return {"ok": false, "error": "empty VRM byte array"}
 
+	if progress.is_valid():
+		progress.call("解析模型与贴图", 12)
 	var gltf := GLTFDocument.new()
 	var exts := _make_vrm_extensions()
 	# register_gltf_document_extension(..., true) prepends to index 0, so register in reverse order
@@ -113,6 +116,8 @@ static func load_vrm_from_bytes(
 	GLTFDocument.unregister_gltf_document_extension(mipmaps)
 	var root: Node = null
 	if err == OK:
+		if progress.is_valid():
+			progress.call("生成骨架与材质", 60)
 		root = gltf.generate_scene(state)
 
 	for ext in exts:
@@ -123,6 +128,8 @@ static func load_vrm_from_bytes(
 			root.free()
 		return {"ok": false, "error": "GLTFDocument failed to parse VRM (%s, err=%d)" % [source_name, err]}
 
+	if progress.is_valid():
+		progress.call("准备骨骼与表情", 88)
 	var root3d := root as Node3D
 	var json_dict: Dictionary = state.json
 	var is_vrm0: bool = not json_dict.get("extensions", {}).has("VRMC_vrm")

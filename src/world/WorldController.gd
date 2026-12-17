@@ -9,6 +9,9 @@ const XrMeshWorld = preload("res://src/world/XrMeshWorld.gd")
 const UsdWorldSceneScript = preload("res://src/world/UsdWorldScene.gd")
 const BuiltInDemoWorldRegistry = preload("res://src/world/BuiltInDemoWorldRegistry.gd")
 const BuiltInVrmRegistry = preload("res://src/avatar/BuiltInVrmRegistry.gd")
+const VrmLoader = preload("res://src/avatar/VrmLoader.gd")
+const VrmaPlayer = preload("res://src/avatar/VrmaPlayer.gd")
+const ModelLoadQueue = preload("res://src/world/ModelLoadQueue.gd")
 const CacheManager = preload("res://src/ui/CacheManager.gd")
 const VoiceEngine = preload("res://src/audio/VoiceEngine.gd")
 const AppStateScript = preload("res://src/autoload/AppState.gd")
@@ -21,6 +24,8 @@ const XrWatchUiRigScript = preload("res://src/xr/XrWatchUiRig.gd")
 const XrUiPointerScript = preload("res://src/xr/XrUiPointer.gd")
 
 signal local_coords_updated(pos: Vector3)
+signal loading_changed
+signal loading_failed(message: String)
 
 class RemotePlayerEntry:
 	extends RefCounted
@@ -72,9 +77,17 @@ var _last_xr_sync_msec: int = 0
 var _last_xr_recovery_msec: int = 0
 var _active_usd_glb_hash: String = ""
 var _requested_usd_glb_hash: String = ""
+var _importing_glb := ""
+var _pending_players: Array[int] = []
+var _room_player_count := 0
+var _preparing_seats := false
+var model_loads := ModelLoadQueue.new()
 
 
 func _ready() -> void:
+	add_child(model_loads)
+	model_loads.progress.connect(_on_import_progress)
+	model_loads.changed.connect(loading_changed.emit)
 	_build_environment()
 	_build_default_world()
 	_build_seating_guides(SeatingMath.ROOM_LAYOUT_ROUND, SeatingMath.DEFAULT_ROUND_RADIUS)
@@ -619,6 +632,17 @@ func _on_bridge_ws_connected() -> void:
 
 func _process(delta: float) -> void:
 	var dt := minf(delta, 0.05)
+	if session_active and _preparing_seats:
+		_preparing_seats = false
+		_refresh_seating_guides_from_state()
+		loading_changed.emit()
+	elif session_active and not _pending_players.is_empty():
+		# Build at most one placeholder, nameplate and audio source per frame.
+		var pid: int = _pending_players.pop_front()
+		var state := get_node_or_null("/root/AppState")
+		if state != null and state.players.has(pid) and not _remotes.has(pid):
+			_spawn_or_update_remote(state.players[pid])
+		loading_changed.emit()
 	if not session_active:
 		if xr_client_active and xr_rig != null:
 			if idle_camera != null and idle_camera.current:
@@ -726,16 +750,11 @@ func _on_session_connected(welcome: Dictionary) -> void:
 	else:
 		_move_local_to_seat(layout_type, local_seat, round_radius)
 
-	var plist: Variant = welcome.get("players", [])
-	if typeof(plist) == TYPE_ARRAY:
-		for p in plist:
-			if typeof(p) == TYPE_DICTIONARY and int(p.get("playerId", 0)) != local_pid:
-				_spawn_or_update_remote(p)
+	_queue_room_players(welcome.get("players", []), local_pid)
 	if xr_watch_ui != null:
 		xr_watch_ui.set_in_room(true)
 		xr_watch_ui.set_menu_expanded(false)
 		xr_watch_ui.set_main_menu_visible(false)
-	_refresh_seating_guides_from_state()
 
 
 func _on_session_disconnected(_reason: String) -> void:
@@ -820,15 +839,29 @@ func _on_room_switched(ev: Dictionary) -> void:
 	else:
 		_move_local_to_seat(layout_type, _assigned_seat_index, round_radius)
 
-	var plist: Variant = ev.get("players", [])
-	if typeof(plist) == TYPE_ARRAY:
-		for p in plist:
-			if typeof(p) != TYPE_DICTIONARY:
-				continue
-			var pid := int(p.get("playerId", 0))
-			if pid > 0 and pid != local_pid:
-				_spawn_or_update_remote(p)
-	_refresh_seating_guides_from_state()
+	_queue_room_players(ev.get("players", []), local_pid)
+
+
+func _queue_room_players(players: Variant, local_pid: int) -> void:
+	_preparing_seats = true
+	_pending_players.clear()
+	if players is Array:
+		for player in players:
+			if player is Dictionary:
+				var pid := int(player.get("playerId", 0))
+				if pid > 0 and pid != local_pid:
+					_pending_players.append(pid)
+	_room_player_count = _pending_players.size()
+	loading_changed.emit()
+
+
+func room_players_progress() -> Dictionary:
+	if _preparing_seats:
+		return {"text": "进入世界 · 准备座位", "percent": -1.0}
+	if _pending_players.is_empty():
+		return {}
+	var loaded := _room_player_count - _pending_players.size()
+	return {"text": "进入世界 · 准备玩家 %d / %d" % [loaded, _room_player_count], "percent": 100.0 * loaded / _room_player_count}
 
 
 func _on_seat_updated(ev: Dictionary) -> void:
@@ -1002,6 +1035,7 @@ func set_world_type(world_type: Variant) -> void:
 	if usd_world_scene != null:
 		usd_world_scene.visible = is_usd
 		if not is_usd:
+			_cancel_world_load()
 			usd_world_scene.clear()
 			_active_usd_glb_hash = ""
 			_requested_usd_glb_hash = ""
@@ -1012,6 +1046,12 @@ func set_world_type(world_type: Variant) -> void:
 	if _bot_nav_world != null:
 		_bot_nav_world.set_xr_mode(is_xr)
 		_bot_nav_world.bump_geometry_version()
+
+
+func _cancel_world_load() -> void:
+	_importing_glb = ""
+	_requested_usd_glb_hash = ""
+	model_loads.cancel("world")
 
 
 func _sync_usd_world_from_state() -> void:
@@ -1027,6 +1067,7 @@ func _sync_usd_world_from_state() -> void:
 	var rot_deg: Vector3 = state.room_world_rotation_deg
 
 	if glb_hash.is_empty():
+		_cancel_world_load()
 		usd_world_scene.clear()
 		_active_usd_glb_hash = ""
 		_requested_usd_glb_hash = ""
@@ -1046,15 +1087,14 @@ func _sync_usd_world_from_state() -> void:
 	if _requested_usd_glb_hash == glb_hash:
 		return
 
+	_cancel_world_load()
 	usd_world_scene.clear()
 	_active_usd_glb_hash = ""
 	_requested_usd_glb_hash = glb_hash
 	set_world_type(AppStateScript.WORLD_TYPE_USD)
 	if BuiltInDemoWorldRegistry.is_builtin_glb_blob_hash(glb_hash):
-		var local_glb := BuiltInDemoWorldRegistry.ensure_glb_file()
-		if not local_glb.is_empty():
-			_load_ready_usd_glb(local_glb, glb_hash)
-			return
+		_load_ready_usd_glb("", glb_hash)
+		return
 	state.set_usd_world_status("checking", 0.0, "正在准备 USD 世界资源...")
 	_start_ensure_usd_world(glb_hash, glb_iv, glb_size, asset_name)
 
@@ -1064,11 +1104,14 @@ func _start_ensure_usd_world(glb_hash: String, glb_iv: String, glb_size: int, as
 	if client == null:
 		return
 	var resp: Dictionary = await client.ensure_world_asset(glb_hash, glb_iv, glb_size, asset_name)
-	if not is_inside_tree():
+	if not is_inside_tree() or _requested_usd_glb_hash != glb_hash or _importing_glb == glb_hash:
+		return
+	if _active_usd_glb_hash == glb_hash:
 		return
 	var state := get_node_or_null("/root/AppState")
 	if not bool(resp.get("ok", false)):
 		if _requested_usd_glb_hash == glb_hash and state != null:
+			_requested_usd_glb_hash = ""
 			state.set_usd_world_status("error", 0.0, "USD 世界请求失败: " + str(resp.get("error", "unknown")))
 		return
 	var d: Variant = resp.get("data", {})
@@ -1083,7 +1126,7 @@ func _on_world_asset_progress(ev: Dictionary) -> void:
 	if not session_active or state == null or int(state.room_world_type) != AppStateScript.WORLD_TYPE_USD:
 		return
 	var h := str(ev.get("hash", "")).strip_edges().to_lower()
-	if h.is_empty() or h != _requested_usd_glb_hash:
+	if h.is_empty() or h != _requested_usd_glb_hash or h == _importing_glb or h == _active_usd_glb_hash:
 		return
 	var phase := str(ev.get("phase", ""))
 	var done_mb := float(ev.get("bytesDone", 0)) / (1024.0 * 1024.0)
@@ -1094,19 +1137,43 @@ func _on_world_asset_progress(ev: Dictionary) -> void:
 			state.set_usd_world_status("checking", 0.0, "正在检查本地 USD 世界缓存...")
 		"downloading":
 			if total_mb > 0.0:
-				state.set_usd_world_status("downloading", pct, "正在下载 USD 世界 %.1f / %.1f MB (%d%%)" % [done_mb, total_mb, int(pct)])
+				state.set_usd_world_status("downloading", pct * 0.45, "下载世界 %.1f / %.1f MB" % [done_mb, total_mb])
 			else:
-				state.set_usd_world_status("downloading", pct, "正在下载 USD 世界 %.1f MB..." % done_mb)
+				state.set_usd_world_status("downloading", pct * 0.45, "下载世界 %.1f MB" % done_mb)
 		"verifying":
-			state.set_usd_world_status("verifying", 92.0, "正在校验 USD 世界模型完整性...")
+			state.set_usd_world_status("verifying", 47.0, "校验世界模型")
 		"decrypting":
-			state.set_usd_world_status("decrypting", 95.0, "正在解密 USD 世界模型...")
+			state.set_usd_world_status("decrypting", 49.0, "解密世界模型")
 		"ready":
 			var local_path := str(ev.get("localPath", ""))
 			if not local_path.is_empty():
 				_load_ready_usd_glb(local_path, h)
 		"error":
+			_requested_usd_glb_hash = ""
 			state.set_usd_world_status("error", 0.0, "USD 世界加载失败: " + str(ev.get("error", "")))
+
+
+static func _prepare_world(report: Callable, path: String, rotation: Vector3, glb_hash: String) -> Dictionary:
+	if path.is_empty():
+		path = BuiltInDemoWorldRegistry.ensure_glb_file()
+		if path.is_empty():
+			return {"ok": false, "missing_builtin": true}
+	var scene := UsdWorldSceneScript.new()
+	var err := scene.load_glb(path, rotation, glb_hash, report)
+	if err != OK:
+		scene.free()
+		return {"ok": false, "error": err}
+	CacheManager.enforce_limit(-1, [glb_hash, path.get_file().get_basename()])
+	return {"ok": true, "root": scene}
+
+
+func _on_import_progress(key: String, stage: String, percent: int) -> void:
+	if key != "world" or _importing_glb.is_empty():
+		return
+	var state := get_node_or_null("/root/AppState")
+	if state != null:
+		var start := 0.0 if BuiltInDemoWorldRegistry.is_builtin_glb_blob_hash(_importing_glb) else 50.0
+		state.set_usd_world_status("loading", lerpf(start, 100.0, percent / 100.0), "进入世界 · " + stage)
 
 
 func _load_ready_usd_glb(local_path: String, glb_hash: String) -> void:
@@ -1115,27 +1182,59 @@ func _load_ready_usd_glb(local_path: String, glb_hash: String) -> void:
 	var state := get_node_or_null("/root/AppState")
 	if not session_active or state == null or int(state.room_world_type) != AppStateScript.WORLD_TYPE_USD:
 		return
-	if _requested_usd_glb_hash != glb_hash:
+	if _requested_usd_glb_hash != glb_hash or _importing_glb == glb_hash:
 		return
 	if _active_usd_glb_hash == glb_hash and usd_world_scene.has_world_geometry():
 		return
 
-	state.set_usd_world_status("loading", 98.0, "正在加载 USD 场景与物理碰撞...")
-	var rot_deg: Vector3 = state.room_world_rotation_deg
-	var err: int = usd_world_scene.load_glb(local_path, rot_deg, glb_hash)
-	if err != OK:
-		state.set_usd_world_status("error", 0.0, "USD 场景解析失败 (err=%d)" % err)
+	_importing_glb = glb_hash
+	state.set_usd_world_status("loading", 0.0 if local_path.is_empty() else 50.0, "进入世界 · 等待加载模型")
+	var work := _prepare_world.bind(local_path, state.room_world_rotation_deg, glb_hash)
+	var result := await model_loads.submit("world", "进入世界", work)
+	if result.get("cancelled", false):
+		return
+	if result.get("missing_builtin", false):
+		_importing_glb = ""
+		_start_ensure_usd_world(glb_hash, state.room_world_glb_iv, state.room_world_glb_size, state.room_world_asset_name)
+		return
+	if not result.get("ok", false):
+		_importing_glb = ""
+		_requested_usd_glb_hash = ""
+		state.set_usd_world_status("error", 0.0, "USD 场景解析失败 (err=%d)" % result.get("error", FAILED))
 		return
 
-	_active_usd_glb_hash = glb_hash
+	var scene: UsdWorldSceneScript = result.root
+	if not session_active or _requested_usd_glb_hash != glb_hash or _world_type != AppStateScript.WORLD_TYPE_USD:
+		scene.free()
+		return
+	var rot_deg: Vector3 = state.room_world_rotation_deg
+	if scene.loaded_rotation_deg != rot_deg:
+		scene.set_world_rotation_deg(rot_deg)
+	remove_child(usd_world_scene)
+	usd_world_scene.queue_free()
+	usd_world_scene = scene
+	state.set_usd_world_status("loading", 97.0, "进入世界 · 显示场景")
+	add_child(usd_world_scene)
+	# Let the renderer submit the mesh work before setting up sky reflections.
+	await get_tree().process_frame
+	if _importing_glb != glb_hash or usd_world_scene != scene or scene.loaded_hash != glb_hash:
+		return
+	rot_deg = state.room_world_rotation_deg
+	if scene.loaded_rotation_deg != rot_deg:
+		scene.set_world_rotation_deg(rot_deg)
+	state.set_usd_world_status("loading", 99.0, "进入世界 · 设置环境光照")
 	_apply_usd_world_environment(
 		usd_world_scene.sky_panorama_texture,
 		rot_deg,
 		usd_world_scene.has_scene_lights,
 	)
 	set_world_type(AppStateScript.WORLD_TYPE_USD)
+	await get_tree().process_frame
+	if _importing_glb != glb_hash or usd_world_scene != scene or scene.loaded_hash != glb_hash:
+		return
+	_importing_glb = ""
+	_active_usd_glb_hash = glb_hash
 	state.set_usd_world_status("ready", 100.0, "")
-	CacheManager.enforce_limit(-1, [glb_hash, local_path.get_file().get_basename()])
 
 
 func _apply_usd_world_environment(sky_tex: Texture2D, rot_deg: Vector3, has_scene_lights: bool) -> void:
@@ -1403,6 +1502,19 @@ func _extract_player_transform(player: Dictionary, layout_type: int, round_radiu
 	return {"pos": Vector3.ZERO, "rot": Quaternion.IDENTITY}
 
 
+static func _prepare_avatar(report: Callable, bytes: PackedByteArray, file_name: String, local: bool, avatar_hash: String = "") -> Dictionary:
+	if bytes.is_empty() and not avatar_hash.is_empty() and BuiltInVrmRegistry.is_builtin_hash(avatar_hash):
+		bytes = BuiltInVrmRegistry.read_builtin_bytes(avatar_hash)
+		if bytes.is_empty():
+			return {"ok": false, "missing_builtin": true}
+	var result := VrmLoader.load_vrm_from_bytes(bytes, file_name, local, report)
+	if result.get("ok", false):
+		result["root"] = result.avatar.root
+		if not avatar_hash.is_empty():
+			CacheManager.enforce_limit(-1, [avatar_hash])
+	return result
+
+
 func _load_remote_avatar_if_needed(
 	entry: RemotePlayerEntry,
 	avatar_hash: String,
@@ -1410,40 +1522,48 @@ func _load_remote_avatar_if_needed(
 	iv: String,
 	file_name: String
 ) -> void:
+	var key := "%s|%s|%s" % [avatar_hash, "1" if encrypted else "0", iv]
+	if entry.loading_key == key:
+		return
+	var job_key := "remote:%d" % entry.player_id
+	model_loads.cancel(job_key)
+	entry.loading_key = ""
 	if avatar_hash.is_empty():
 		if not entry.avatar_hash.is_empty():
 			entry.avatar_hash = ""
-			entry.loading_key = ""
 			entry.avatar_ctrl.clear_vrm()
 		return
-	var key := "%s|%s|%s" % [avatar_hash, "1" if encrypted else "0", iv]
-	if entry.avatar_hash == key or entry.loading_key == key:
+	if entry.avatar_hash == key:
 		return
 	entry.loading_key = key
-
-	var bytes := PackedByteArray()
+	if file_name.is_empty():
+		file_name = "remote.vrm"
+	var title := "加载角色 · " + entry.player_name
+	var result := {}
 	if not encrypted and BuiltInVrmRegistry.is_builtin_hash(avatar_hash):
-		bytes = BuiltInVrmRegistry.read_builtin_bytes(avatar_hash)
-	if bytes.is_empty():
+		var work := _prepare_avatar.bind(PackedByteArray(), file_name, false, avatar_hash)
+		result = await model_loads.submit(job_key, title, work)
+	if result.is_empty() or result.get("missing_builtin", false):
 		var client := get_node_or_null("/root/BridgeClient")
 		if client == null:
 			entry.loading_key = ""
 			return
 		var resp: Dictionary = await client.fetch_avatar(avatar_hash, encrypted, iv)
-		if not is_instance_valid(entry.avatar_ctrl):
+		if _remotes.get(entry.player_id) != entry or entry.loading_key != key:
 			return
-		if not bool(resp.get("ok", false)):
+		if not resp.get("ok", false):
 			entry.loading_key = ""
 			return
-		bytes = resp.get("body", PackedByteArray())
-	if bytes.is_empty():
-		entry.loading_key = ""
+		var work := _prepare_avatar.bind(resp.get("body", PackedByteArray()), file_name, false, avatar_hash)
+		result = await model_loads.submit(job_key, title, work)
+	if result.get("cancelled", false):
 		return
-	var load_res := entry.avatar_ctrl.set_vrm_bytes(bytes, file_name if not file_name.is_empty() else "remote.vrm")
-	if bool(load_res.get("ok", false)):
-		entry.avatar_hash = key
-		CacheManager.enforce_limit(-1, [avatar_hash])
 	entry.loading_key = ""
+	if result.get("ok", false):
+		entry.avatar_ctrl.apply_vrm(result, file_name)
+		entry.avatar_hash = key
+	else:
+		loading_failed.emit("角色加载失败 · " + entry.player_name)
 
 
 func _remove_remote(pid: int) -> void:
@@ -1453,26 +1573,54 @@ func _remove_remote(pid: int) -> void:
 		return
 	var r: RemotePlayerEntry = _remotes[pid]
 	_remotes.erase(pid)
+	model_loads.cancel("remote:%d" % pid)
 	if r.root != null and is_instance_valid(r.root):
 		r.root.queue_free()
 
 
 func _clear_remotes() -> void:
+	_preparing_seats = false
+	_pending_players.clear()
 	if voice_engine != null:
 		voice_engine.clear_remote_players()
 	for pid in _remotes.keys():
+		model_loads.cancel("remote:%d" % pid)
 		var r: RemotePlayerEntry = _remotes[pid]
 		if r.root != null and is_instance_valid(r.root):
 			r.root.queue_free()
 	_remotes.clear()
+	loading_changed.emit()
 
 
 func load_local_vrm_bytes(bytes: PackedByteArray, file_name: String = "local.vrm") -> Dictionary:
 	if local_player == null or local_player.avatar_ctrl == null:
 		return {"ok": false, "error": "local player not ready"}
-	var res := local_player.avatar_ctrl.set_vrm_bytes(bytes, file_name)
-	if bool(res.get("ok", false)):
+	var work := _prepare_avatar.bind(bytes, file_name, true)
+	var res := await model_loads.submit("local", "加载我的角色", work)
+	if res.get("ok", false):
+		local_player.avatar_ctrl.apply_vrm(res, file_name)
 		local_player.set_camera_mode(local_player.camera_mode)
+	elif not res.get("cancelled", false):
+		loading_failed.emit("角色加载失败 · " + file_name)
+	return res
+
+
+static func _prepare_animation(report: Callable, bytes: PackedByteArray, file_name: String, path: String) -> Dictionary:
+	if not path.is_empty():
+		bytes = FileAccess.get_file_as_bytes(path)
+	report.call("解析动画", 25)
+	var player := VrmaPlayer.new()
+	var result := player.load_from_bytes(bytes, file_name)
+	result["player"] = player
+	return result
+
+
+func load_vrma(bytes: PackedByteArray, file_name: String, loop: bool, path: String = "") -> Dictionary:
+	var work := _prepare_animation.bind(bytes, file_name, path)
+	var res := await model_loads.submit("animation", "加载动作", work)
+	if res.get("ok", false):
+		local_player.avatar_ctrl.vrma_player = res.player
+		local_player.avatar_ctrl.vrma_player.set_loop(loop)
 	return res
 
 

@@ -68,7 +68,7 @@ func clear() -> void:
 	_sky_panorama_score = 0
 
 
-func load_glb(glb_path: String, rotation_deg: Vector3 = Vector3.ZERO, asset_hash: String = "") -> int:
+func load_glb(glb_path: String, rotation_deg: Vector3 = Vector3.ZERO, asset_hash: String = "", progress: Callable = Callable()) -> int:
 	clear()
 	_ensure_pivot()
 	set_world_rotation_deg(rotation_deg)
@@ -85,6 +85,8 @@ func load_glb(glb_path: String, rotation_deg: Vector3 = Vector3.ZERO, asset_hash
 	if magic.size() != 4 or magic[0] != 0x67 or magic[1] != 0x6C or magic[2] != 0x54 or magic[3] != 0x46:
 		return ERR_FILE_CORRUPT
 
+	if progress.is_valid():
+		progress.call("解析场景与贴图", 12)
 	var doc := GLTFDocument.new()
 	var state := GLTFState.new()
 	var mipmaps := GltfTextureMipmaps.new()
@@ -94,6 +96,8 @@ func load_glb(glb_path: String, rotation_deg: Vector3 = Vector3.ZERO, asset_hash
 	if err != OK:
 		return err
 
+	if progress.is_valid():
+		progress.call("生成世界模型", 55)
 	var generated := doc.generate_scene(state)
 	if generated == null or not (generated is Node3D):
 		if generated != null:
@@ -105,7 +109,11 @@ func load_glb(glb_path: String, rotation_deg: Vector3 = Vector3.ZERO, asset_hash
 	loaded_path = glb_path
 	loaded_hash = asset_hash
 
+	if progress.is_valid():
+		progress.call("构建物理碰撞", 70)
 	_attach_colliders_and_inspect(_scene_root)
+	if progress.is_valid():
+		progress.call("计算地面高度", 93)
 	_recompute_world_floor_min_y()
 	return OK
 

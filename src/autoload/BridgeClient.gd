@@ -25,6 +25,8 @@ signal room_layout_updated(ev: Dictionary)
 signal room_world_updated(ev: Dictionary)
 signal xr_world_sync(ev: Dictionary)
 signal world_asset_progress(ev: Dictionary)
+signal joining_changed
+signal avatar_fetch_changed
 signal player_role_updated(ev: Dictionary)
 signal server_error(ev: Dictionary)
 signal chat_received(msg: Dictionary)
@@ -48,6 +50,8 @@ signal dm_read(peer_uuid: String)
 signal room_left(reason: String)
 
 var transport: BridgeTransport = null
+var joining_room := false
+var avatar_fetches := 0
 var player_id: int = 0
 
 var _seq_transform: int = 0
@@ -611,7 +615,7 @@ func join_server_room(server_id: String, room_id: int, server_addr: String = "",
 		payload["serverAddr"] = server_addr
 	if not password.is_empty():
 		payload["password"] = password
-	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/rooms/join", payload)
+	var resp := await _request_room_entry("/bridge/rooms/join", payload)
 	if bool(resp.get("ok", false)):
 		var welcome: Variant = resp.get("data")
 		if typeof(welcome) == TYPE_DICTIONARY:
@@ -625,6 +629,20 @@ func join_server_room(server_id: String, room_id: int, server_addr: String = "",
 				_app_state().active_server_id = str(w.get("serverId", server_id))
 				_app_state().apply_welcome(w, str(w.get("serverAddr", server_addr)))
 	return resp
+
+
+func _request_room_entry(path: String, payload: Dictionary) -> Dictionary:
+	if joining_room:
+		return {"ok": false, "error": "正在进入世界，请稍候"}
+	joining_room = true
+	joining_changed.emit()
+	# Give the UI a frame even on a local server with an immediate response.
+	if is_inside_tree():
+		await get_tree().process_frame
+	var response := await ensure_transport().request_json(HTTPClient.METHOD_POST, path, payload)
+	joining_room = false
+	joining_changed.emit()
+	return response
 
 
 func leave_room() -> Dictionary:
@@ -845,7 +863,7 @@ func connect_to_server(
 	}
 	if room_id >= 0:
 		payload["roomId"] = room_id
-	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/connect", payload)
+	var resp := await _request_room_entry("/bridge/connect", payload)
 	if bool(resp.get("ok", false)):
 		var welcome: Variant = resp.get("data")
 		if typeof(welcome) == TYPE_DICTIONARY:
@@ -966,13 +984,22 @@ func restore_saved_avatar() -> Dictionary:
 	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/avatar/restore")
 
 
+func _request_avatar_data(path: String) -> Dictionary:
+	avatar_fetches += 1
+	avatar_fetch_changed.emit()
+	var response := await ensure_transport().request_raw(HTTPClient.METHOD_GET, path, PackedByteArray(), "")
+	avatar_fetches -= 1
+	avatar_fetch_changed.emit()
+	return response
+
+
 func fetch_local_plain_avatar(plain_hash: String) -> Dictionary:
 	var cache_key := "local:" + plain_hash
 	var state := _app_state()
 	if state != null and state.avatar_bytes_cache.has(cache_key):
 		return {"ok": true, "status": 200, "body": state.avatar_bytes_cache[cache_key], "error": ""}
 	var path := "/bridge/avatar/local/" + plain_hash.uri_encode()
-	var resp := await ensure_transport().request_raw(HTTPClient.METHOD_GET, path, PackedByteArray(), "")
+	var resp := await _request_avatar_data(path)
 	if bool(resp.get("ok", false)) and state != null:
 		state.avatar_bytes_cache[cache_key] = resp["body"]
 	return resp
@@ -1051,7 +1078,7 @@ func fetch_avatar(avatar_hash: String, encrypted: bool = false, iv: String = "")
 		query_parts.append("iv=" + iv.uri_encode())
 	if not query_parts.is_empty():
 		path += "?" + "&".join(query_parts)
-	var resp := await ensure_transport().request_raw(HTTPClient.METHOD_GET, path, PackedByteArray(), "")
+	var resp := await _request_avatar_data(path)
 	if bool(resp.get("ok", false)) and state != null:
 		state.avatar_bytes_cache[cache_key] = resp["body"]
 	return resp

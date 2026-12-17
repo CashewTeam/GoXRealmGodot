@@ -2,6 +2,8 @@ extends Node
 
 const WorldController = preload("res://src/world/WorldController.gd")
 const UiTheme = preload("res://src/ui/UiTheme.gd")
+const LoadingBanner = preload("res://src/ui/LoadingBanner.gd")
+const SpatialPanel = preload("res://src/xr/XrSpatialUiPanel.gd")
 const MainMenuScript = preload("res://src/ui/menu/MainMenu.gd")
 const InWorldHudScript = preload("res://src/ui/hud/InWorldHud.gd")
 const InWorldQuickPanelScript = preload("res://src/ui/hud/InWorldQuickPanel.gd")
@@ -14,6 +16,11 @@ const CacheManager = preload("res://src/ui/CacheManager.gd")
 @onready var world_ctrl: WorldController = $WorldController
 
 var _ui_root: Control = null
+var _loading_banner := LoadingBanner.new()
+var _xr_loading: SpatialPanel
+var _load_error := ""
+var _restoring_avatar := ""
+var _closing := false
 var _main_menu: MainMenuScript = null
 var _in_world_hud: Control = null
 var _quick_panel: InWorldQuickPanelScript = null
@@ -29,6 +36,9 @@ var disable_auto_boot: bool = false
 
 
 func _ready() -> void:
+	if not disable_auto_boot:
+		get_tree().auto_accept_quit = false
+		get_tree().quit_on_go_back = false
 	_launch_args = _parse_launch_args()
 	if bool(_launch_args.get("bot_mode", false)) and DisplayServer.get_name() != "headless":
 		DisplayServer.window_set_title("GoXRealm Bot (AI Agent)")
@@ -55,7 +65,7 @@ func _ready() -> void:
 			if world_ctrl != null and world_ctrl.xr_manager != null:
 				var pid := world_ctrl.xr_manager.relaunch_with_xr_mode(true)
 				if pid >= 0:
-					get_tree().quit()
+					_request_quit()
 					return
 		else:
 			call_deferred("enter_xr_mode")
@@ -143,11 +153,18 @@ func _exit_tree() -> void:
 		client.stop_sidecar()
 
 
+func _request_quit() -> void:
+	if _closing:
+		return
+	_closing = true
+	await world_ctrl.model_loads.shutdown()
+	get_tree().quit()
+
+
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_CLOSE_REQUEST:
-		var client := get_node_or_null("/root/BridgeClient")
-		if client != null and client.has_method("stop_sidecar"):
-			client.stop_sidecar()
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		if is_node_ready():
+			_request_quit()
 	elif what == Window.NOTIFICATION_WM_DPI_CHANGE or what == NOTIFICATION_WM_WINDOW_FOCUS_IN:
 		_configure_desktop_window(false)
 
@@ -245,6 +262,61 @@ func _build_ui() -> void:
 	_ui_root.add_child(_main_menu)
 	_main_menu.bind_world(world_ctrl)
 	_main_menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_mount_desktop_banner()
+
+
+func _mount_desktop_banner() -> void:
+	_ui_root.add_child(_loading_banner)
+	_loading_banner.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	_loading_banner.offset_left = -236
+	_loading_banner.offset_right = 236
+	_loading_banner.offset_top = 16
+	_loading_banner.offset_bottom = 80
+
+
+func _show_load_error(message: String) -> void:
+	_load_error = message
+	_refresh_loading()
+	await get_tree().create_timer(4.0).timeout
+	if _load_error == message:
+		_load_error = ""
+		_refresh_loading()
+
+
+func _refresh_loading() -> void:
+	if not is_inside_tree():
+		return
+	var state := get_node_or_null("/root/AppState")
+	var client := get_node_or_null("/root/BridgeClient")
+	var players := world_ctrl.room_players_progress()
+	var text := world_ctrl.model_loads.message
+	var value := float(world_ctrl.model_loads.percent)
+	var failed := false
+	if client != null and client.joining_room:
+		text = "进入世界 · 正在连接服务器"
+		value = -1.0
+	elif state != null and state.session_connected and state.usd_world_phase not in ["", "ready"]:
+		text = state.usd_world_status_text
+		value = state.usd_world_progress
+		failed = state.usd_world_phase in ["error", "unsupported"]
+	elif not players.is_empty():
+		text = players.text
+		value = players.percent
+	elif (
+		state != null and state.session_connected and state.room_world_type == 1
+		and state.world_subscribed and state.xr_mesh_expected_count > state.xr_mesh_chunk_count
+	):
+		text = "同步空间网格 · %d / %d" % [state.xr_mesh_chunk_count, state.xr_mesh_expected_count]
+		value = 100.0 * state.xr_mesh_chunk_count / state.xr_mesh_expected_count
+	elif text.is_empty() and client != null and client.avatar_fetches > 0:
+		text = "正在读取角色数据"
+		value = -1.0
+	elif text.is_empty() and not _load_error.is_empty():
+		text = _load_error
+		failed = true
+	_loading_banner.display(text, value, failed)
+	if _xr_loading != null:
+		_xr_loading.visible = _is_xr_client_active() and _loading_banner.visible
 
 
 func _input(event: InputEvent) -> void:
@@ -314,12 +386,18 @@ func _toggle_quick_panel() -> void:
 func _bind_signals() -> void:
 	var state := get_node_or_null("/root/AppState")
 	var client := get_node_or_null("/root/BridgeClient")
+	world_ctrl.loading_changed.connect(_refresh_loading)
+	world_ctrl.loading_failed.connect(_show_load_error)
 	if state != null:
+		state.usd_world_status_changed.connect(_refresh_loading)
+		state.xr_world_stats_updated.connect(_refresh_loading)
 		state.connected.connect(_on_state_connected)
 		state.room_left.connect(_on_state_room_left)
 		state.disconnected.connect(_on_state_disconnected)
 		state.bot_status_updated.connect(_on_bot_status_updated)
 	if client != null:
+		client.joining_changed.connect(_refresh_loading)
+		client.avatar_fetch_changed.connect(_refresh_loading)
 		client.transport_error.connect(func(msg: String) -> void:
 			if _main_menu != null:
 				_main_menu.set_sidecar_status("Bridge error: " + msg, false)
@@ -389,6 +467,18 @@ static func _parse_launch_args() -> Dictionary:
 	return out
 
 
+static func _prepare_builtin_assets(report: Callable) -> Dictionary:
+	var paths := {}
+	for spec in BuiltInVrmRegistry.BUILTIN_VRMS:
+		report.call("准备内置角色", 10 + paths.size() * 15)
+		paths[spec.sha256] = BuiltInVrmRegistry.extract_builtin_file(spec)
+	report.call("准备演示世界", 45)
+	var demo := BuiltInDemoWorldRegistry.ensure_prepared_for_server()
+	report.call("检查缓存", 95)
+	CacheManager.enforce_limit()
+	return {"paths": paths, "demo": demo}
+
+
 func _boot_sidecar() -> void:
 	var client := get_node_or_null("/root/BridgeClient")
 	if client == null:
@@ -429,11 +519,18 @@ func _boot_sidecar() -> void:
 		)
 	await _main_menu.refresh_all()
 
-	# Ensure built-in sample VRM models are extracted and registered in local library
+	# Read the shared manifest once before the worker reconstructs large assets.
+	BuiltInDemoWorldRegistry.load_manifest()
+	var assets := await world_ctrl.model_loads.submit("builtin", "初始化", _prepare_builtin_assets)
+	if assets.get("cancelled", false):
+		return
+	if not assets.has("paths"):
+		_show_load_error("内置资源准备失败")
+		return
 	var state := get_node_or_null("/root/AppState")
 	if state != null:
-		await BuiltInVrmRegistry.ensure_registered(client, state)
-	var demo_world := BuiltInDemoWorldRegistry.ensure_prepared_for_server()
+		await BuiltInVrmRegistry.ensure_registered(client, state, BuiltInVrmRegistry.DEFAULT_EXTRACT_DIR, assets.paths)
+	var demo_world: Dictionary = assets.demo
 	if bool(demo_world.get("ok", false)):
 		await client.register_embedded_demo_world(
 			str(demo_world.get("name", "春季教室 (演示)")),
@@ -441,16 +538,10 @@ func _boot_sidecar() -> void:
 			str(demo_world.get("glbPath", "")),
 			str(demo_world.get("coverPath", ""))
 		)
-	CacheManager.enforce_limit()
-
 	# Preload saved local VRM if active profile already has one
 	if state != null:
 		var prof: Dictionary = state.get_active_profile()
-		var plain_hash := str(prof.get("avatarPlainHash", ""))
-		if not plain_hash.is_empty() and world_ctrl != null:
-			var fetched: Dictionary = await client.fetch_local_plain_avatar(plain_hash)
-			if bool(fetched.get("ok", false)):
-				world_ctrl.load_local_vrm_bytes(fetched["body"], str(prof.get("avatarFileName", "avatar.vrm")))
+		_restore_local_avatar(prof)
 
 		_apply_bot_runtime_options(state.bot_status)
 		if not _auto_connect_attempted and not bool(state.session_connected):
@@ -468,13 +559,32 @@ func _boot_sidecar() -> void:
 					await client.connect_to_server(ac_addr, p_name, ac_pwd, uuid, ac_room, ct)
 
 
+func _restore_local_avatar(profile: Dictionary) -> void:
+	var plain_hash := str(profile.get("avatarPlainHash", ""))
+	if plain_hash.is_empty() or _restoring_avatar == plain_hash or world_ctrl.local_player.avatar_ctrl.has_vrm():
+		return
+	_restoring_avatar = plain_hash
+	var client := get_node("/root/BridgeClient")
+	var fetched: Dictionary = await client.fetch_local_plain_avatar(plain_hash)
+	if _restoring_avatar != plain_hash:
+		return
+	if fetched.get("ok", false):
+		await world_ctrl.load_local_vrm_bytes(fetched["body"], str(profile.get("avatarFileName", "avatar.vrm")))
+	if _restoring_avatar == plain_hash:
+		_restoring_avatar = ""
+
+
 func _on_local_vrm_selected(bytes: PackedByteArray, file_name: String) -> void:
 	if world_ctrl == null or bytes.is_empty():
 		return
-	world_ctrl.load_local_vrm_bytes(bytes, file_name)
+	_restoring_avatar = ""
 	var state := get_node_or_null("/root/AppState")
+	var player_id := int(state.local_player_id) if state != null and state.session_connected else 0
+	var result := await world_ctrl.load_local_vrm_bytes(bytes, file_name)
+	if not result.get("ok", false):
+		return
 	var client := get_node_or_null("/root/BridgeClient")
-	if state != null and bool(state.get("session_connected")) and client != null:
+	if player_id > 0 and state.session_connected and state.local_player_id == player_id and client != null:
 		await client.upload_avatar(bytes, file_name)
 
 
@@ -500,13 +610,8 @@ func _on_state_connected(_welcome: Dictionary) -> void:
 		var prof: Dictionary = state.get_active_profile()
 		if not str(prof.get("avatarPlainHash", "")).is_empty() or not str(prof.get("avatarModelId", "")).is_empty():
 			await client.restore_saved_avatar()
-			if world_ctrl != null and world_ctrl.local_player != null and world_ctrl.local_player.avatar_ctrl != null:
-				if not world_ctrl.local_player.avatar_ctrl.has_vrm():
-					var plain_hash := str(prof.get("avatarPlainHash", ""))
-					if not plain_hash.is_empty():
-						var fetched: Dictionary = await client.fetch_local_plain_avatar(plain_hash)
-						if bool(fetched.get("ok", false)):
-							world_ctrl.load_local_vrm_bytes(fetched["body"], str(prof.get("avatarFileName", "avatar.vrm")))
+			if state.session_connected:
+				_restore_local_avatar(state.get_active_profile())
 
 
 func _on_state_room_left(reason: String) -> void:
@@ -687,7 +792,7 @@ func _handle_bridge_rpc(method: String, params: Dictionary) -> Variant:
 			if not bool(fetched.get("ok", false)):
 				return {"__rpc_error": "加载本地缓存 VRM 失败 (%d)" % int(fetched.get("status", 0))}
 			var body_bytes: PackedByteArray = fetched.get("body", PackedByteArray())
-			var load_res := world_ctrl.load_local_vrm_bytes(body_bytes, file_name if not file_name.is_empty() else "avatar.vrm")
+			var load_res := await world_ctrl.load_local_vrm_bytes(body_bytes, file_name if not file_name.is_empty() else "avatar.vrm")
 			if not bool(load_res.get("ok", false)):
 				return {"__rpc_error": str(load_res.get("error", "load vrm failed"))}
 			if _in_world_hud != null and _in_world_hud.has_method("_on_local_avatar_changed"):
@@ -739,6 +844,7 @@ func _handle_bridge_rpc(method: String, params: Dictionary) -> Variant:
 				return {"__rpc_error": "avatar controller unavailable"}
 			var v_action := str(params.get("action", "play")).strip_edges().to_lower()
 			if v_action == "stop":
+				world_ctrl.model_loads.cancel("animation")
 				world_ctrl.local_player.avatar_ctrl.stop_vrma()
 				if _in_world_hud != null and _in_world_hud.has_method("sync_bot_vrma_ui"):
 					_in_world_hud.sync_bot_vrma_ui()
@@ -753,7 +859,7 @@ func _handle_bridge_rpc(method: String, params: Dictionary) -> Variant:
 			var vrma_resp: Dictionary = await client.fetch_bot_vrma(token)
 			if not bool(vrma_resp.get("ok", false)):
 				return {"__rpc_error": "读取 VRMA 文件失败 (%d)" % int(vrma_resp.get("status", 0))}
-			var load_vrma := world_ctrl.local_player.avatar_ctrl.load_vrma_bytes(vrma_resp.get("body", PackedByteArray()), anim_name, loop_play)
+			var load_vrma := await world_ctrl.load_vrma(vrma_resp.get("body", PackedByteArray()), anim_name, loop_play)
 			if not bool(load_vrma.get("ok", false)):
 				return {"__rpc_error": str(load_vrma.get("error", "load vrma failed"))}
 			if _in_world_hud != null and _in_world_hud.has_method("sync_bot_vrma_ui"):
@@ -790,7 +896,7 @@ func enter_xr_mode() -> void:
 			return
 		var pid := world_ctrl.xr_manager.relaunch_with_xr_mode(true)
 		if pid >= 0:
-			get_tree().quit()
+			_request_quit()
 		elif _main_menu != null:
 			_main_menu.set_sidecar_status("重启进入 OpenXR 失败", false)
 		return
@@ -842,6 +948,15 @@ func enter_xr_mode() -> void:
 		watch_ui.set_in_room(connected_now)
 		watch_ui.set_menu_expanded(false)
 		watch_ui.set_main_menu_visible(not connected_now)
+		if _xr_loading == null:
+			_xr_loading = SpatialPanel.new()
+			_xr_loading.name = "LoadingProgress"
+			_xr_loading.configure(Vector2i(480, 68), Vector2(0.57, 0.081), 1.5)
+			_xr_loading.position = Vector3(0, 0.26, -0.94)
+			_xr_loading.rotation_degrees.x = 15
+			world_ctrl.xr_rig.camera.add_child(_xr_loading)
+		_xr_loading.mount_control(_loading_banner)
+		_refresh_loading()
 
 	if _main_menu != null:
 		_main_menu.refresh_xr_status()
@@ -865,7 +980,7 @@ func _on_quest_focus_gained() -> void:
 
 func exit_xr_mode() -> void:
 	if _is_quest:
-		get_tree().quit()
+		_request_quit()
 		return
 	if world_ctrl == null:
 		return
@@ -882,6 +997,10 @@ func exit_xr_mode() -> void:
 			mm.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	world_ctrl.exit_xr_mode(get_viewport())
+	if _xr_loading != null and _xr_loading.get_mounted_control() == _loading_banner:
+		_xr_loading.visible = false
+		_xr_loading.unmount_control()
+		_mount_desktop_banner()
 
 	var state := get_node_or_null("/root/AppState")
 	var connected_now := state != null and bool(state.session_connected)

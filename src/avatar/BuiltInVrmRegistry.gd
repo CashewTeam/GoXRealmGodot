@@ -105,7 +105,8 @@ static func extract_builtin_file(spec: Dictionary, target_dir_uri: String = DEFA
 static func ensure_registered(
 	client: Node,
 	state: Node,
-	target_dir_uri: String = DEFAULT_EXTRACT_DIR
+	target_dir_uri: String = DEFAULT_EXTRACT_DIR,
+	extracted_paths: Dictionary = {}
 ) -> Dictionary:
 	if client == null or state == null:
 		return {"ok": false, "added": 0, "relocated": 0}
@@ -126,7 +127,7 @@ static func ensure_registered(
 
 	for spec in BUILTIN_VRMS:
 		var sha := str(spec.get("sha256", "")).to_lower()
-		var abs_path := extract_builtin_file(spec, target_dir_uri)
+		var abs_path := str(extracted_paths[sha]) if extracted_paths.has(sha) else extract_builtin_file(spec, target_dir_uri)
 		if abs_path.is_empty():
 			continue
 		if not existing_by_hash.has(sha):
