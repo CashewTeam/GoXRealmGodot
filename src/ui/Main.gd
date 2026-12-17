@@ -109,11 +109,14 @@ func _on_window_changed() -> void:
 
 
 func _apply_video_settings(settings: Dictionary, persist: bool = true) -> void:
+	var previous_max_fps := int(_video_settings.get("max_fps", 0))
 	_video_settings = VideoSettings.normalize_settings(settings)
 	if persist:
 		VideoSettings.save_settings(_video_settings)
 	if _is_quest:
 		var xr := world_ctrl.xr_manager.xr_interface
+		if previous_max_fps != _video_settings["max_fps"]:
+			world_ctrl.xr_manager.set_quest_max_fps(_video_settings["max_fps"])
 		var eye_size := Vector2i(xr.get_render_target_size())
 		var scale := float(_video_settings["render_scale"])
 		var region := VideoSettings.quest_render_region(eye_size, scale)
@@ -971,6 +974,8 @@ func _on_quest_focus_lost() -> void:
 
 
 func _on_quest_focus_gained() -> void:
+	# The runtime can reset its display mode while the headset is asleep.
+	world_ctrl.xr_manager.set_quest_max_fps(_video_settings["max_fps"])
 	world_ctrl.sync_quest_passthrough()
 	_sync_input_suppression()
 	world_ctrl.xr_rig.reset_room_walk_baseline()

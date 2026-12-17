@@ -200,8 +200,11 @@ func start_xr(viewport: Viewport, enable_passthrough: bool = false) -> Dictionar
 		var queried := float(xr_interface.call("get_display_refresh_rate"))
 		if not is_nan(queried) and queried >= 50.0 and queried <= 240.0:
 			rate = queried
-	display_refresh_rate = clampf(rate, MIN_REFRESH_RATE, MAX_REFRESH_RATE)
-	Engine.physics_ticks_per_second = int(roundf(display_refresh_rate))
+	_sync_display_rate(rate)
+	if OS.has_feature("quest"):
+		var xr := xr_interface as OpenXRInterface
+		if not xr.refresh_rate_changed.is_connected(_sync_display_rate):
+			xr.refresh_rate_changed.connect(_sync_display_rate)
 
 	var info: Dictionary = xr_interface.get_system_info()
 	runtime_name = str(info.get("XRRuntimeName", xr_interface.get_name()))
@@ -228,6 +231,35 @@ func start_xr(viewport: Viewport, enable_passthrough: bool = false) -> Dictionar
 	}
 
 
+func _sync_display_rate(rate: float) -> void:
+	if not is_finite(rate) or rate <= 0.0:
+		return
+	display_refresh_rate = clampf(rate, MIN_REFRESH_RATE, MAX_REFRESH_RATE)
+	Engine.physics_ticks_per_second = roundi(display_refresh_rate)
+	if OS.has_feature("quest"):
+		print("[Quest] Display refresh rate ", display_refresh_rate, " Hz")
+
+
+func set_quest_max_fps(max_fps: int) -> void:
+	var xr := xr_interface as OpenXRInterface
+	if not xr_active or xr == null:
+		return
+	# Let OpenXR pace rendering. The runtime confirms a change asynchronously.
+	var rates := xr.get_available_display_refresh_rates()
+	var target := 0.0
+	for rate: float in rates:
+		if roundi(rate) <= max_fps:
+			target = maxf(target, rate)
+	var current := xr.display_refresh_rate
+	if not is_equal_approx(current, display_refresh_rate):
+		_sync_display_rate(current)
+	print("[Quest] Max FPS ", max_fps, ", available Hz ", rates, ", current Hz ", current)
+	# At focus the compositor can still report the system's 90 Hz while
+	# queuing the app default of 72 Hz. Always submit the user's preference.
+	if target > 0.0:
+		xr.display_refresh_rate = target
+
+
 func stop_xr(viewport: Viewport) -> void:
 	if passthrough_enabled:
 		set_passthrough(false)
@@ -238,6 +270,9 @@ func stop_xr(viewport: Viewport) -> void:
 	if xr_interface == null:
 		xr_interface = XRServer.find_interface("OpenXR")
 	if xr_interface != null and xr_interface.is_initialized():
+		var xr := xr_interface as OpenXRInterface
+		if xr != null and xr.refresh_rate_changed.is_connected(_sync_display_rate):
+			xr.refresh_rate_changed.disconnect(_sync_display_rate)
 		xr_interface.uninitialize()
 
 	if DisplayServer.get_name() != "headless":

@@ -385,6 +385,7 @@ func _build_video_section(parent: VBoxContainer) -> void:
 			scales[scale] = "原生 100%" if scale == 1.0 else "%d%%" % roundi(scale * 100)
 		_add_quest_video_options(v, "渲染分辨率", "render_scale", scales)
 		_add_quest_video_options(v, "抗锯齿", "aa_mode", VideoSettings.QUEST_AA)
+		_add_quest_video_options(v, "最高帧率", "max_fps", VideoSettings.QUEST_FPS)
 	else:
 		_build_desktop_video_controls(v)
 

@@ -4,6 +4,7 @@ extends RefCounted
 const CONFIG_PATH := "user://video_settings.cfg"
 const QUEST_SCALES := [0.7, 0.8, 0.9, 1.0]
 const QUEST_AA := {"off": "关闭", "msaa_2x": "MSAA 2×", "msaa_4x": "MSAA 4×"}
+const QUEST_FPS := {72: "72 FPS", 90: "90 FPS", 120: "120 FPS"}
 
 const DEFAULT_SETTINGS := {
 	"render_scale": 1.0,
@@ -47,7 +48,10 @@ const STANDARD_RESOLUTIONS := [
 
 
 static func default_settings() -> Dictionary:
-	return DEFAULT_SETTINGS.duplicate(true)
+	var settings := DEFAULT_SETTINGS.duplicate(true)
+	if OS.has_feature("quest"):
+		settings["max_fps"] = 90
+	return settings
 
 
 static func quest_native_multiplier(recommended: Vector2, panel: Vector2i) -> float:
@@ -117,6 +121,9 @@ static func normalize_settings(raw: Dictionary) -> Dictionary:
 	if OS.has_feature("quest"):
 		if not QUEST_AA.has(aa):
 			out["aa_mode"] = DEFAULT_SETTINGS["aa_mode"]
+		var fps := int(raw.get("max_fps", out["max_fps"]))
+		if QUEST_FPS.has(fps):
+			out["max_fps"] = fps
 		return out
 
 	var wmode := str(raw.get("window_mode", out["window_mode"])).strip_edges().to_lower()
@@ -284,6 +291,8 @@ static func save_settings(settings: Dictionary, path: String = CONFIG_PATH) -> E
 	var cfg := ConfigFile.new()
 	cfg.set_value("video", "render_scale", float(norm["render_scale"]))
 	cfg.set_value("video", "aa_mode", str(norm["aa_mode"]))
+	if OS.has_feature("quest"):
+		cfg.set_value("video", "max_fps", int(norm["max_fps"]))
 	cfg.set_value("video", "anisotropy", int(norm["anisotropy"]))
 	cfg.set_value("video", "window_mode", str(norm["window_mode"]))
 	cfg.set_value("video", "fullscreen_resolution", str(norm["fullscreen_resolution"]))
