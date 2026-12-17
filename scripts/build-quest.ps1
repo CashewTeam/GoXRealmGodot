@@ -31,6 +31,9 @@ if (-not $JavaHome) { $JavaHome = $env:JAVA_HOME }
 if (-not (Test-Path "$JavaHome\bin\javac.exe")) { throw 'Set -JavaHome to an Android-compatible JDK 17.' }
 if (-not $env:ANDROID_HOME) { $env:ANDROID_HOME = $env:ANDROID_SDK_ROOT }
 if (-not $env:ANDROID_HOME) { throw 'Set ANDROID_HOME to the Android SDK directory.' }
+$aapt = Get-ChildItem "$env:ANDROID_HOME\build-tools\*\aapt2.exe" -File |
+    Sort-Object DirectoryName -Descending | Select-Object -First 1
+if (-not $aapt) { throw 'Install Android SDK Build-Tools to check the Quest APK manifest.' }
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 New-Item -ItemType Directory -Force -Path $out, "$root\dist" | Out-Null
@@ -58,7 +61,7 @@ try {
 
     $plugin = "$build\src\standard\java\com\cashewteam\goxrealm"
     # Godot generates src/debug during export. The variant manifest has priority
-    # over it and keeps the Quest categories on GodotAppLauncher.
+    # over it and puts launcher and VR categories on the rendering activity.
     $variant = "$build\src\standardDebug"
     New-Item -ItemType Directory -Force -Path $plugin, $variant | Out-Null
     Copy-Item "$out\questbridge.aar" -Destination "$build\libs\debug"
@@ -69,6 +72,11 @@ try {
     $candidate = "$out\GoXRealm-$([guid]::NewGuid().ToString('N')).apk"
     & $editor.Source --headless --path $root --export-debug 'Meta Quest' $candidate
     if ($LASTEXITCODE -ne 0) { throw 'Godot Android export failed.' }
+    # Explicit adb launches can succeed even when the launcher entry is missing.
+    $badging = & $aapt.FullName dump badging $candidate
+    if ($LASTEXITCODE -ne 0 -or -not ($badging -match "^launchable-activity: name='com\.godot\.game\.GodotApp'")) {
+        throw 'Quest APK must launch the GodotApp activity directly. Check the merged Android manifest.'
+    }
     $zip = [IO.Compression.ZipFile]::OpenRead($candidate)
     try {
         foreach ($file in @('lib/arm64-v8a/libgojni.so', 'lib/arm64-v8a/libgodot_android.so',

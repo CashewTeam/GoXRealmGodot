@@ -10,10 +10,10 @@ Quest 直接运行 Android ARM64 应用，头显可独立加入房间或托管�
 $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 & $adb devices -l
 & $adb install -r .\dist\GoXRealm-Quest.apk
-& $adb shell am start -a android.intent.action.MAIN -c com.oculus.intent.category.VR -n com.cashewteam.goxrealm.quest/com.godot.game.GodotAppLauncher
+& $adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.cashewteam.goxrealm.quest
 ```
 
-以后可以在头显应用库的未知来源中启动 **GoXRealm**。
+以后可以在头显应用库的未知来源中启动 **GoXRealm**。验收时先从头显应用库冷启动一次，确认能直接看见主菜单。上面的命令通过普通启动器入口启动，和 Quest Home、OpenXR 一样应解析到 `com.godot.game.GodotApp`。
 
 - **加入已有服务器**。进入「世界 → LAN 扫描」。同一局域网下，默认使用 UDP 25545 发现服务端。选择「收藏并连接」，或点「输入密码」后保存，再选择「进入房间」。
 - **按地址加入**。点「世界 → + 添加」，用射线点击主机地址、端口和密码框，再点面板上的键盘。地址填服务器的 IP 或域名。默认端口为 25545，服务器改过端口时以实际配置为准。其他设备上的服务器不能填成 `127.0.0.1`。
