@@ -1,14 +1,16 @@
 class_name XrWatchUiRig
 extends Node3D
 
-## Manages the 3 spatial UI panels in OpenXR mode:
+## Manages the spatial UI panels in OpenXR mode:
 ## 1) Left-wrist collapsed Watch Pill (220x72 px, 0.11m x 0.036m)
 ## 2) Left-wrist expanded Watch Deck (520x700 px, 0.36m x 0.48m) hosting InWorldQuickPanel + XR footer
 ## 3) Floating Main Menu Panel (1280x800 px, 1.45m x 0.91m) ~1.35m in front of HMD
+## 4) Window drag handle and a shared, tilted keyboard for focused text fields
 
 const UiTheme = preload("res://src/ui/UiTheme.gd")
 const XrWatchPoseSolverScript = preload("res://src/xr/XrWatchPoseSolver.gd")
 const XrSpatialUiPanelScript = preload("res://src/xr/XrSpatialUiPanel.gd")
+const QuestKeyboard = preload("res://src/xr/QuestKeyboard.gd")
 
 signal watch_expanded_changed(expanded: bool)
 signal open_main_menu_requested(tab_id: String)
@@ -41,6 +43,9 @@ var _wrist_container: Node3D = null
 var _pill_panel: XrSpatialUiPanelScript = null
 var _deck_panel: XrSpatialUiPanelScript = null
 var _main_menu_panel: XrSpatialUiPanelScript = null
+var _menu_handle: XrSpatialUiPanelScript
+var _keyboard_panel: XrSpatialUiPanelScript
+var _keyboard: QuestKeyboard
 
 var _pill_btn: Button = null
 var _deck_root: Control = null
@@ -128,6 +133,37 @@ func _ensure_rig_nodes() -> void:
 	)
 	_main_menu_panel.visible = false
 	add_child(_main_menu_panel)
+	_build_menu_handle(menu_size.y)
+
+	_keyboard_panel = XrSpatialUiPanelScript.new()
+	_keyboard_panel.name = "SpatialKeyboard"
+	_keyboard_panel.configure(Vector2i(1080, 400), Vector2(1.08, 0.40), 1.5 if quest else 1.0)
+	_keyboard_panel.visible = false
+	add_child(_keyboard_panel)
+	_keyboard = QuestKeyboard.new()
+	_keyboard_panel.mount_control(_keyboard)
+
+
+func _build_menu_handle(menu_height: float) -> void:
+	# Make the ray target taller than the visible bar to tolerate hand jitter.
+	_menu_handle = XrSpatialUiPanelScript.new()
+	_menu_handle.name = "MainMenuHandle"
+	_menu_handle.configure(Vector2i(420, 84), Vector2(0.42, 0.084))
+	_menu_handle.position = Vector3(0.0, -menu_height * 0.5 - 0.056, 0.006)
+	_menu_handle.drag_target = _main_menu_panel
+	_main_menu_panel.add_child(_menu_handle)
+	var area := CenterContainer.new()
+	var bar := Panel.new()
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bar.custom_minimum_size = Vector2(344, 16)
+	var style := UiTheme.make_flat_box(Color.WHITE, Color(0, 0, 0, 0.32), 12, 0, 0, 2)
+	style.shadow_color = Color(0, 0, 0, 0.5)
+	style.shadow_size = 6
+	bar.add_theme_stylebox_override("panel", style)
+	area.add_child(bar)
+	area.mouse_entered.connect(func() -> void: bar.custom_minimum_size = Vector2(384, 24))
+	area.mouse_exited.connect(func() -> void: bar.custom_minimum_size = Vector2(344, 16))
+	_menu_handle.mount_control(area)
 
 
 func _build_pill_ui() -> void:
@@ -296,6 +332,7 @@ func mount_quick_panel(panel: Control) -> void:
 	if panel.get_parent() != _quick_panel_slot:
 		_quick_panel_slot.add_child(panel)
 	_mounted_quick_panel = panel
+	_disable_system_keyboard(panel)
 	panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	panel.visible = true
 	if _quick_placeholder != null:
@@ -317,6 +354,13 @@ func mount_main_menu(menu: Control) -> void:
 	if menu != null and menu.theme == null:
 		menu.theme = UiTheme.build_dark_theme()
 	_main_menu_panel.mount_control(menu)
+	_disable_system_keyboard(menu)
+
+
+func _disable_system_keyboard(form: Control) -> void:
+	if OS.has_feature("quest") and form != null:
+		for field: LineEdit in form.find_children("*", "LineEdit", true, false):
+			field.virtual_keyboard_enabled = false
 
 
 func unmount_main_menu() -> Control:
@@ -395,10 +439,48 @@ func get_main_menu_panel() -> XrSpatialUiPanelScript:
 	return _main_menu_panel
 
 
+func get_keyboard_panel() -> XrSpatialUiPanelScript:
+	return _keyboard_panel
+
+
+func _focused_field(panel: XrSpatialUiPanelScript) -> LineEdit:
+	if not panel.visible or not panel.is_visible_in_tree():
+		return null
+	var viewport := panel.get_sub_viewport()
+	# Embedded dialogs (including server passwords) own their own GUI focus.
+	for window in viewport.get_embedded_subwindows():
+		if window.visible and window.has_focus():
+			return window.gui_get_focus_owner() as LineEdit
+	return viewport.gui_get_focus_owner() as LineEdit
+
+
+func _sync_keyboard() -> void:
+	var field := _focused_field(_main_menu_panel)
+	var on_menu := field != null
+	if field == null:
+		field = _focused_field(_deck_panel)
+	if field == null or not field.editable or not field.is_visible_in_tree():
+		_keyboard.target = null
+		_keyboard_panel.visible = false
+		return
+
+	if on_menu:
+		var offset := Vector3(0, -_main_menu_panel.get_physical_size().y * 0.5 - 0.29, 0.16)
+		_keyboard_panel.transform = _main_menu_panel.transform.translated_local(offset)
+		_keyboard_panel.rotate_object_local(Vector3.RIGHT, deg_to_rad(-32.0))
+	elif _keyboard.target != field:
+		# Keep the chat keyboard still while the user moves their wrist.
+		var yaw := Basis(Vector3.UP, _last_hmd_rot.get_euler().y)
+		_keyboard_panel.global_position = _last_hmd_pos + yaw * Vector3(0, -0.42, -0.94)
+		_keyboard_panel.global_basis = yaw * Basis(Vector3.RIGHT, deg_to_rad(-24.0))
+	_keyboard.target = field
+	_keyboard_panel.visible = true
+
+
 func get_interactive_panels() -> Array[XrSpatialUiPanelScript]:
 	_ensure_rig_nodes()
 	var out: Array[XrSpatialUiPanelScript] = []
-	for p: XrSpatialUiPanelScript in [_pill_panel, _deck_panel, _main_menu_panel]:
+	for p: XrSpatialUiPanelScript in [_pill_panel, _deck_panel, _main_menu_panel, _menu_handle, _keyboard_panel]:
 		if p != null and p.visible:
 			out.append(p)
 	return out
@@ -639,6 +721,8 @@ func _sync_panel_visibility() -> void:
 		_deck_panel.visible = _wrist_visible and _menu_expanded
 	if _main_menu_panel != null:
 		_main_menu_panel.visible = _main_menu_visible
+		_menu_handle.visible = _main_menu_visible
+	_sync_keyboard()
 
 
 func _extract_valid_wrist_pose(left_hand: Dictionary) -> Dictionary:

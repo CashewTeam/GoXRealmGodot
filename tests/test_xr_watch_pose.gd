@@ -65,6 +65,8 @@ func _run_all() -> void:
 		return
 	if not await _test_main_menu_grip_drag_and_right_button():
 		return
+	if not await _test_window_handle():
+		return
 	if not _test_ergonomic_hand_aim_helper():
 		return
 	if not await _test_y_button_and_real_main_menu_trigger_click():
@@ -958,6 +960,57 @@ func _test_main_menu_grip_drag_and_right_button() -> bool:
 	return true
 
 
+func _test_window_handle() -> bool:
+	var rig := WatchRigScript.new()
+	root.add_child(rig)
+	var pointer := UiPointerScript.new()
+	rig.add_child(pointer)
+	rig.set_main_menu_visible(true)
+	var head := Vector3(0, 1.6, 0)
+	rig.recenter_main_menu(head, Quaternion.IDENTITY)
+	var menu := rig.get_main_menu_panel()
+	var handle := menu.get_node("MainMenuHandle") as SpatialPanelScript
+	var start := menu.global_position
+	var origin := Vector3(0.2, 1.3, -0.2)
+	var aim := origin.direction_to(handle.to_global(Vector3(0.12, 0, 0)))
+	var hand := {"tracked": true, "aim_origin": origin, "aim_forward": aim, "ext_pinch_pressed": false}
+	var frame := {"hmd_pos": head, "right_hand": hand}
+	var dt := 1.0 / 90.0
+	pointer.update_from_tracking(frame, rig.get_interactive_panels(), dt)
+	hand.ext_pinch_pressed = true
+	hand.aim_forward = (aim + Vector3.DOWN * 0.15).normalized()
+	for i in 10:
+		pointer.update_from_tracking(frame, rig.get_interactive_panels(), dt)
+	if not _assert_vec3_near(menu.global_position, start, 0.001, "pinch deflection does not pull handle down or snap to center"):
+		return false
+	hand.aim_origin = origin + Vector3.RIGHT * 0.3
+	for i in 10:
+		pointer.update_from_tracking(frame, rig.get_interactive_panels(), dt)
+	var dropped := menu.global_position
+	if not _assert_true(dropped.x > 0.2, "pinch moves window even after aiming outside handle"):
+		return false
+	hand.ext_pinch_pressed = false
+	hand.aim_forward = aim
+	pointer.update_from_tracking(frame, rig.get_interactive_panels(), dt)
+	if not _assert_vec3_near(menu.global_position, dropped, 0.001, "release leaves the window in place"):
+		return false
+
+	hand.tracked = false
+	var controller := {"tracked": true, "aim_pos": origin, "trigger": 1.0}
+	frame.right_controller = controller
+	controller.aim_rot = PoseSolverScript.look_at_neg_z(origin, handle.global_position)
+	var result := pointer.update_from_tracking(frame, rig.get_interactive_panels(), 0.0)
+	if not _assert_true(result.grip_dragging and result.hit_panel == menu, "trigger grabs the handle without a grip press"):
+		return false
+	rig.set_main_menu_visible(false)
+	result = pointer.update_from_tracking(frame, rig.get_interactive_panels(), dt)
+	if not _assert_true(not result.grip_dragging and not result.pointing, "hidden window cancels drag and handle hits"):
+		return false
+	rig.queue_free()
+	await process_frame
+	return true
+
+
 func _test_ergonomic_hand_aim_helper() -> bool:
 	var joints := {
 		XRHandTracker.HAND_JOINT_WRIST: Transform3D(Basis.IDENTITY, Vector3(0.15, 1.32, -0.32)),
@@ -1311,6 +1364,33 @@ func _test_y_button_and_real_main_menu_trigger_click() -> bool:
 	frame["left_controller"]["by_pressed"] = true
 	rig.update_from_tracking(frame, 1.0 / 90.0)
 	if not _assert_near(mm_panel.global_position.x, 0.0, 0.02, "left Y button recenters MainMenu in lobby"):
+		return false
+
+	# Modal fields live in another Window. Clicking the separate keyboard
+	# viewport must preserve the field selection and never edit a stale field.
+	real_menu.select_tab("worlds")
+	var worlds := real_menu._worlds_tab
+	worlds._open_server_dialog({"host": "old"})
+	await process_frame
+	worlds._srv_host_edit.grab_focus()
+	worlds._srv_host_edit.select_all()
+	rig.update_from_tracking(frame, 0.016)
+	var keyboard := rig.get_keyboard_panel()
+	if not _assert_true(keyboard in rig.get_interactive_panels(), "dialog focus opens spatial keyboard"):
+		return false
+	await process_frame
+	var key: Button = keyboard.get_mounted_control()._keys[0]
+	var uv := key.get_global_rect().get_center() / Vector2(keyboard.get_pixel_size())
+	var size := keyboard.get_physical_size()
+	var point := keyboard.to_global(Vector3((uv.x - 0.5) * size.x, (0.5 - uv.y) * size.y, 0))
+	keyboard.dispatch_pointer(point, true, true, false)
+	keyboard.dispatch_pointer(point, false, false, true)
+	if not _assert_true(worlds._srv_host_edit.text == "1", "space keyboard replaces selected dialog text"):
+		return false
+	worlds._srv_dlg.hide()
+	await process_frame
+	rig.update_from_tracking(frame, 0.016)
+	if not _assert_true(keyboard not in rig.get_interactive_panels(), "closing dialog dismisses keyboard"):
 		return false
 
 	var unmounted := rig.unmount_main_menu()

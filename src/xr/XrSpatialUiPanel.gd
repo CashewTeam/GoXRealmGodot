@@ -11,6 +11,7 @@ const HAND_SCROLL_PIXELS_PER_NOTCH: float = 28.0
 const MAX_WHEEL_STEPS_PER_FRAME: int = 6
 
 var grip_repositionable: bool = false
+var drag_target: XrSpatialUiPanel = null
 
 var _pixel_size: Vector2i = Vector2i(512, 512)
 var _physical_size: Vector2 = Vector2(0.5, 0.5)
@@ -173,7 +174,7 @@ func enable_quest_layer(origin: XROrigin3D, order: int) -> void:
 	surface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	# Keep the laser, hands and closer objects in front of the menu.
-	# The Meta passthrough layer is behind both panels at order -100.
+	# The Meta passthrough layer is behind the panels at order -100.
 	layer.name = str(name) + "Layer"
 	layer.sort_order = order
 	layer.alpha_blend = true

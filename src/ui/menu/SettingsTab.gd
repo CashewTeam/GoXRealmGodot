@@ -5,7 +5,6 @@ const UiTheme = preload("res://src/ui/UiTheme.gd")
 const VideoSettings = preload("res://src/ui/VideoSettings.gd")
 const CacheManager = preload("res://src/ui/CacheManager.gd")
 const AsrAssetDownloaderScript = preload("res://src/bot/AsrAssetDownloader.gd")
-const QuestKeyboard = preload("res://src/xr/QuestKeyboard.gd")
 
 const ABOUT_GITHUB_DISPLAY := "CashewTeam/GoXRealm"
 const ABOUT_GITHUB_URL := "https://github.com/CashewTeam/GoXRealm"
@@ -353,8 +352,6 @@ func _build_profile_section(parent: VBoxContainer) -> void:
 	UiTheme.style_primary_button(save_btn)
 	save_btn.pressed.connect(_on_save_profile_name)
 	row2.add_child(save_btn)
-	if OS.has_feature("quest"):
-		v.add_child(QuestKeyboard.new([_profile_name_edit]))
 
 	_profile_uuid_lbl = Label.new()
 	_profile_uuid_lbl.text = "UUID: --"
@@ -616,8 +613,6 @@ func _build_embedded_section(parent: VBoxContainer) -> void:
 
 	_emb_pwd_edit = _mk_edit_row(v, "连接密码 (留空无密码):", "")
 	_emb_pwd_edit.secret = true
-	if OS.has_feature("quest"):
-		v.add_child(QuestKeyboard.new([_emb_name_edit, _emb_port_spin.get_line_edit(), _emb_max_spin.get_line_edit(), _emb_pwd_edit]))
 
 	var lr := HBoxContainer.new()
 	lr.add_theme_constant_override("separation", 8)
@@ -1109,7 +1104,6 @@ func _build_dialogs() -> void:
 	dv.add_child(_srv_auto_chk)
 	if OS.has_feature("quest"):
 		_srv_host_edit.placeholder_text = "例如 192.168.1.100"
-		dv.add_child(QuestKeyboard.new([_srv_host_edit, _srv_port_spin.get_line_edit(), _srv_pwd_edit, _srv_name_edit]))
 
 
 func _mk_lbl(t: String) -> Label:

@@ -3,7 +3,6 @@ extends MarginContainer
 
 const UiTheme = preload("res://src/ui/UiTheme.gd")
 const BuiltInDemoWorldRegistry = preload("res://src/world/BuiltInDemoWorldRegistry.gd")
-const QuestKeyboard = preload("res://src/xr/QuestKeyboard.gd")
 
 signal status_feedback(msg: String, is_err: bool)
 signal open_embedded_settings_requested()
@@ -302,7 +301,6 @@ func _build_dialogs() -> void:
 	sv.add_child(_srv_auto_chk)
 	if OS.has_feature("quest"):
 		_srv_host_edit.placeholder_text = "例如 192.168.1.100"
-		sv.add_child(QuestKeyboard.new([_srv_host_edit, _srv_port_spin.get_line_edit(), _srv_pwd_edit, _srv_name_edit]))
 
 	# Create Room Dialog (Grouped Card Composer + Local USDZ/GLB/Cover Import)
 	_build_create_room_dialog()
@@ -349,8 +347,6 @@ func _build_dialogs() -> void:
 		_on_password_confirmed()
 	)
 	pv.add_child(_pwd_input_edit)
-	if OS.has_feature("quest"):
-		pv.add_child(QuestKeyboard.new([_pwd_input_edit]))
 
 
 func _add_labeled_edit(parent: VBoxContainer, lbl_text: String, placeholder: String) -> LineEdit:
@@ -1009,8 +1005,6 @@ func _build_create_room_dialog() -> void:
 	_room_name_edit.placeholder_text = "输入房间名称（如：休闲茶室）"
 	_room_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	name_row.add_child(_room_name_edit)
-	if OS.has_feature("quest"):
-		c1.add_child(QuestKeyboard.new([_room_name_edit]))
 	for preset_name in ["休闲茶室", "观影厅", "XR 协作室", "3D 展厅"]:
 		var pb := Button.new()
 		pb.text = preset_name

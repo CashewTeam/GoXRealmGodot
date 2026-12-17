@@ -58,6 +58,9 @@ var _pinch_forward := Vector3.FORWARD
 var _grip_drag_panel: XrSpatialUiPanelScript = null
 var _grip_drag_side: String = ""
 var _grip_drag_distance: float = 1.35
+var _drag_input := ""
+var _drag_start := Vector3.ZERO
+var _drag_local := Vector3.ZERO
 
 var _smooth_state: Dictionary = {
 	"left": { "valid": false, "mode": "none", "origin": Vector3.ZERO, "forward": Vector3(0.0, 0.0, -1.0) },
@@ -340,42 +343,19 @@ func update_from_tracking(frame: Dictionary, panels: Array, dt: float) -> Dictio
 		_pinch_progress = pinch_strength
 	_hand_hover_side = _active_side if input_mode == "hand" else ""
 
-	if _grip_drag_panel == null and input_mode == "controller" and hit_panel != null and hit_panel.grip_repositionable and grip_value >= GRIP_DRAG_ENGAGE:
-		_grip_drag_panel = hit_panel
-		_grip_drag_side = _active_side
-		var panel_pos := _grip_drag_panel.global_position if _grip_drag_panel.is_inside_tree() else _grip_drag_panel.position
-		_grip_drag_distance = clampf(origin.distance_to(panel_pos), GRIP_DRAG_MIN_DIST_M, GRIP_DRAG_MAX_DIST_M)
-		_clear_last_hover()
-		_emit_haptic(_active_side, input_mode, 0.22, 0.020)
+	if _grip_drag_panel == null and hit_panel != null:
+		_try_begin_drag(hit_panel, best["hit"]["position"], side_state)
 
 	if _grip_drag_panel != null:
-		var keep_drag := (
-			input_mode == "controller"
-			and grip_value >= GRIP_DRAG_RELEASE
-			and is_instance_valid(_grip_drag_panel)
-			and _grip_drag_panel.visible
-			and (not _grip_drag_panel.is_inside_tree() or _grip_drag_panel.is_visible_in_tree())
-		)
-		if not keep_drag:
+		var held := input_mode == _drag_input and pressed
+		if _drag_input == "grip":
+			held = input_mode == "controller" and grip_value >= GRIP_DRAG_RELEASE
+		if not held or _grip_drag_panel not in active_panels:
 			_grip_drag_panel = null
 			_grip_drag_side = ""
 		else:
 			var hmd_pos: Vector3 = frame.get("hmd_pos", origin + Vector3(0.0, 0.2, 0.0))
-			var target_pos := origin + forward * _grip_drag_distance
-			target_pos.y = clampf(target_pos.y, hmd_pos.y - 0.65, hmd_pos.y + 0.65)
-			var target_rot := XrWatchPoseSolverScript.look_at_pos_z(target_pos, hmd_pos)
-			var move_alpha := clampf(1.0 - exp(-22.0 * maxf(dt, 0.016)), 0.25, 1.0)
-			if _grip_drag_panel.is_inside_tree():
-				var cur_pos := _grip_drag_panel.global_position
-				var cur_rot := _grip_drag_panel.global_basis.orthonormalized().get_rotation_quaternion().normalized()
-				_grip_drag_panel.global_position = cur_pos.lerp(target_pos, move_alpha)
-				_grip_drag_panel.global_basis = Basis(cur_rot.slerp(target_rot, move_alpha))
-			else:
-				var cur_pos := _grip_drag_panel.position
-				var cur_rot := _grip_drag_panel.quaternion.normalized()
-				_grip_drag_panel.position = cur_pos.lerp(target_pos, move_alpha)
-				_grip_drag_panel.quaternion = cur_rot.slerp(target_rot, move_alpha)
-			var end_pos := _grip_drag_panel.global_position if _grip_drag_panel.is_inside_tree() else _grip_drag_panel.position
+			var end_pos := _move_dragged_panel(side_state, hmd_pos, dt)
 			_show_beam(origin, end_pos, false, true, 0.0, true)
 			return {
 				"pointing": true,
@@ -425,6 +405,60 @@ func update_from_tracking(frame: Dictionary, panels: Array, dt: float) -> Dictio
 		"pressed": pressed,
 		"grip_dragging": false,
 	}
+
+
+func _try_begin_drag(hit_panel: XrSpatialUiPanelScript, point: Vector3, state: Dictionary) -> void:
+	var handle := hit_panel.drag_target != null
+	var mode: String = state["input_mode"]
+	if handle and state["just_pressed"]:
+		_drag_input = mode
+	elif mode == "controller" and state["grip_value"] >= GRIP_DRAG_ENGAGE and (handle or hit_panel.grip_repositionable):
+		_drag_input = "grip"
+	else:
+		return
+
+	var panel := hit_panel.drag_target if handle else hit_panel
+	var panel_xf := panel.global_transform if panel.is_inside_tree() else panel.transform
+	var origin: Vector3 = state["origin"]
+	_grip_drag_panel = panel
+	_grip_drag_side = _active_side
+	_drag_start = point
+	_drag_local = panel_xf.affine_inverse() * point
+	_grip_drag_distance = clampf(origin.distance_to(point), GRIP_DRAG_MIN_DIST_M, GRIP_DRAG_MAX_DIST_M)
+	if _drag_input == "hand":
+		_pinch_origin = state["drag_origin"]
+		_pinch_forward = state["raw_forward"]
+		_pinch_settle_left = PINCH_SETTLE_SEC
+	_clear_last_hover()
+	_emit_haptic(_active_side, mode, 0.22, 0.020)
+
+
+func _move_dragged_panel(state: Dictionary, hmd_pos: Vector3, dt: float) -> Vector3:
+	var anchor: Vector3 = state["origin"] + state["forward"] * _grip_drag_distance
+	if _drag_input == "hand":
+		# Finger flexion deflects the ray. Track palm translation immediately,
+		# then add aim changes relative to the settled, closed hand.
+		var aim: Vector3 = state["raw_forward"]
+		if _pinch_settle_left > 0.0:
+			_pinch_forward = aim
+			_pinch_settle_left -= dt
+		var palm: Vector3 = state["drag_origin"]
+		anchor = _drag_start + (palm - _pinch_origin) + (aim - _pinch_forward) * _grip_drag_distance
+
+	var panel := _grip_drag_panel
+	var current := panel.global_transform if panel.is_inside_tree() else panel.transform
+	# Turn the window toward the user around the grabbed point, not its center.
+	var center := anchor - current.basis * _drag_local
+	var facing := Basis(XrWatchPoseSolverScript.look_at_pos_z(center, hmd_pos))
+	var target := Transform3D(facing, anchor - facing * _drag_local)
+	target.origin.y = clampf(target.origin.y, hmd_pos.y - 0.65, hmd_pos.y + 0.65)
+	var alpha := clampf(1.0 - exp(-22.0 * maxf(dt, 0.016)), 0.25, 1.0)
+	var moved := current.interpolate_with(target, alpha)
+	if panel.is_inside_tree():
+		panel.global_transform = moved
+	else:
+		panel.transform = moved
+	return moved * _drag_local
 
 
 func _sample_side(frame: Dictionary, side: String, dt: float) -> Dictionary:
