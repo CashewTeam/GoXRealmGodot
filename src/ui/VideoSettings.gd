@@ -61,6 +61,15 @@ static func quest_native_multiplier(recommended: Vector2, panel: Vector2i) -> fl
 	return minf(panel.x / recommended.x, panel.y / recommended.y)
 
 
+static func quest_render_region(eye_size: Vector2i, scale: float) -> Rect2i:
+	# An empty region restores the full swapchain. Equal margins keep the
+	# projection centered even when the native eye width is odd.
+	if scale >= 1.0 or eye_size.x <= 0 or eye_size.y <= 0:
+		return Rect2i()
+	var margin := Vector2i((Vector2(eye_size) * ((1.0 - scale) * 0.5)).round())
+	return Rect2i(margin, eye_size - margin * 2)
+
+
 static func _is_valid_aa_mode(mode_id: String) -> bool:
 	for opt in AA_OPTIONS:
 		if str(opt["id"]) == mode_id:
@@ -190,7 +199,8 @@ static func apply_rendering_to_viewport(vp: Viewport, settings: Dictionary) -> v
 		return
 	var norm := normalize_settings(settings)
 	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-	vp.scaling_3d_scale = compute_effective_3d_scale(norm, vp.size)
+	# Quest uses the OpenXR render region, bypassing the GLES stereo upscale pass.
+	vp.scaling_3d_scale = 1.0 if OS.has_feature("quest") else compute_effective_3d_scale(norm, vp.size)
 
 	var aa := str(norm["aa_mode"])
 	match aa:

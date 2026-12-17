@@ -103,8 +103,14 @@ func _apply_video_settings(settings: Dictionary, persist: bool = true) -> void:
 	if persist:
 		VideoSettings.save_settings(_video_settings)
 	if _is_quest:
+		var eye_size := Vector2i(world_ctrl.xr_manager.xr_interface.get_render_target_size())
+		var scale := float(_video_settings["render_scale"])
+		var region := VideoSettings.quest_render_region(eye_size, scale)
+		# GLES draws into the same sub-rectangle that OpenXR submits for both eyes.
+		OpenXRAPIExtension.new().set_render_region(region)
 		_reapply_rendering_settings()
-		print("[Quest] Render scale ", roundi(get_viewport().scaling_3d_scale * 100), "%, AA ", _video_settings["aa_mode"])
+		print("[Quest] Render scale ", roundi(scale * 100), "%, per eye ",
+			eye_size if region == Rect2i() else region.size, ", AA ", _video_settings["aa_mode"])
 		return
 	_saved_windowed_rect = VideoSettings.apply_window_mode(get_window(), _video_settings, _saved_windowed_rect)
 	if str(_video_settings["window_mode"]) == "windowed":

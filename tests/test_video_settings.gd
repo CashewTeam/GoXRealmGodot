@@ -53,6 +53,18 @@ func _test_normalization_and_scale_math() -> bool:
 		return false
 	if not _assert_near(VideoSettingsScript.quest_native_multiplier(recommended, Vector2i.ZERO), 1.0, 0.001, "missing panel uses runtime recommendation"):
 		return false
+	var eye_size := Vector2i(recommended * native)
+	for scale: float in VideoSettingsScript.QUEST_SCALES:
+		var region := VideoSettingsScript.quest_render_region(eye_size, scale)
+		if scale == 1.0:
+			if not _assert_true(region == Rect2i(), "100% clears any previous OpenXR region"):
+				return false
+			continue
+		if not _assert_true(region.position + region.end == eye_size, "Quest render region stays centered"):
+			return false
+		var error := (Vector2(region.size) - Vector2(eye_size) * scale).abs()
+		if not _assert_true(error.x <= 1.0 and error.y <= 1.0, "both axes use the same scale within pixel rounding"):
+			return false
 	var n := VideoSettingsScript.normalize_settings({
 		"render_scale": 1.37,
 		"aa_mode": "taa",
