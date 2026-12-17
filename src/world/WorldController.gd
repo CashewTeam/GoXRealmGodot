@@ -105,7 +105,7 @@ func _build_environment() -> void:
 	sun_light.name = "SunLight"
 	sun_light.light_color = Color.WHITE
 	sun_light.light_energy = 0.82
-	sun_light.shadow_enabled = true
+	sun_light.shadow_enabled = not OS.has_feature("quest")
 	sun_light.position = Vector3(12.0, 20.0, 10.0)
 	sun_light.look_at_from_position(Vector3(12.0, 20.0, 10.0), Vector3.ZERO, Vector3.UP)
 	add_child(sun_light)
@@ -614,6 +614,11 @@ func _process(delta: float) -> void:
 			idle_camera.position = Vector3(sin(_idle_orbit_t) * 10.0, 5.5, cos(_idle_orbit_t) * 10.0)
 			idle_camera.look_at(Vector3(0.0, 1.2, 0.0), Vector3.UP)
 		return
+
+	if OS.has_feature("quest") and xr_client_active and voice_engine.mic_active:
+		var left := xr_rig.left_controller
+		var can_talk := voice_engine.mode == "ptt" and not local_player.user_input_suppressed
+		voice_engine.set_ptt_pressed(can_talk and left.get_has_tracking_data() and left.is_button_pressed(&"ax_button"))
 
 	var alpha := 1.0 - exp(-14.0 * dt)
 	for pid in _remotes.keys():

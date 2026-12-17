@@ -806,7 +806,7 @@ func _build_voice_tab(parent: VBoxContainer) -> void:
 	mode_row.add_theme_constant_override("separation", 6)
 	voice_v.add_child(mode_row)
 	_voice_vad_btn = Button.new()
-	_voice_vad_btn.text = "自由麦 (VAD · V开关)"
+	_voice_vad_btn.text = "自由麦 (VAD)" if OS.has_feature("quest") else "自由麦 (VAD · V开关)"
 	_voice_vad_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_voice_vad_btn.add_theme_font_size_override("font_size", 11)
 	_voice_vad_btn.pressed.connect(func() -> void:
@@ -815,7 +815,7 @@ func _build_voice_tab(parent: VBoxContainer) -> void:
 	)
 	mode_row.add_child(_voice_vad_btn)
 	_voice_ptt_btn = Button.new()
-	_voice_ptt_btn.text = "按键说话 (按住 V)"
+	_voice_ptt_btn.text = "按键说话 (开麦后按住 X)" if OS.has_feature("quest") else "按键说话 (按住 V)"
 	_voice_ptt_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_voice_ptt_btn.add_theme_font_size_override("font_size", 11)
 	_voice_ptt_btn.pressed.connect(func() -> void:

@@ -1,0 +1,68 @@
+# Meta Quest 一体机
+
+Quest 直接运行 Android ARM64 应用，头显可独立加入房间或托管本地服务器。PC 桌面和 PCVR 仍使用 Windows 客户端及原来的 `bin/vrm-bridge.exe`。APK 安装后可以断开 USB，联机走头显自己的网络。
+
+## 安装和联机
+
+当前构建产物是用于侧载的调试签名包 `dist/GoXRealm-Quest.apk`，包名为 `com.cashewteam.goxrealm.quest`。在 Quest 开发者模式下允许 USB 调试，连接电脑后执行以下命令。连接了多台设备时，请在 `adb` 后加 `-s <设备序列号>`。
+
+```powershell
+$adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
+& $adb devices -l
+& $adb install -r .\dist\GoXRealm-Quest.apk
+& $adb shell am start -a android.intent.action.MAIN -c com.oculus.intent.category.VR -n com.cashewteam.goxrealm.quest/com.godot.game.GodotAppLauncher
+```
+
+以后可以在头显应用库的未知来源中启动 **GoXRealm**。
+
+- **加入已有服务器**。进入「世界 → LAN 扫描」。同一局域网下，默认使用 UDP 25545 发现服务端。选择「收藏并连接」，或点「输入密码」后保存，再选择「进入房间」。
+- **按地址加入**。点「世界 → + 添加」，用射线点击主机地址、端口和密码框，再点面板上的键盘。地址填服务器的 IP 或域名。默认端口为 25545，服务器改过端口时以实际配置为准。其他设备上的服务器不能填成 `127.0.0.1`。
+- **由 Quest 开服**。在「设置 → 本地内置服务端」配置密码和端口并保存，然后在「世界」页选择「启动本地服务器」。选择本地房间并进入。其他玩家可用 LAN 扫描或输入头显显示的局域网地址。托管期间保持应用在前台，退出应用会停止内置服务端。
+
+手柄扳机用于点击。左手 Y 键在大厅重新定位主菜单，进房后可开关主菜单。左手菜单键展开腕表。在「设置」开启麦克风时才会请求 Android 录音权限。选择按键说话模式并开麦后按住左手 X 键发言。应用失去 XR 焦点时会停止采集。
+
+## 从源码构建
+
+在 Windows PowerShell 中从本仓库根目录运行。需要 Godot 4.7.2 标准版及同版导出模板、JDK 17、Android SDK 和 NDK、Go 和 `gomobile`、`gobind`。Godot 编辑器的 Android SDK 与 Java SDK 路径应指向本机安装目录。可参考 [Godot Android 导出说明](https://docs.godotengine.org/en/4.7/tutorials/export/exporting_for_android.html) 和 [Android OpenXR 部署说明](https://docs.godotengine.org/en/4.7/tutorials/xr/deploying_to_android.html)。
+
+请使用包含 `src/client/questbridge` 和 `scripts/build-android.ps1 -Quest` 的 `VRMLanServer` 仓库。本次验证使用 Go 1.27.4、NDK 28.2.13676358 和 SDK 平台 36。Go 版本需满足服务端的 `go.mod`。以下两个工具的版本与该模块中的 `golang.org/x/mobile` 一致，已装好时可跳过。
+
+```powershell
+go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261117202452-47699113848a
+go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261117202452-47699113848a
+```
+
+确保工具位于 `PATH` 中，设置 `ANDROID_HOME`，按需指定 `ANDROID_NDK_HOME`。首次构建需要下载 Go 模块和 Gradle 依赖。
+
+```powershell
+$godot = 'D:\Program Files\Godot_v4.7.2-stable_win64\Godot_v4.7.2-stable_win64_console.exe'
+.\scripts\build-quest.ps1 -Godot $godot -ServerRoot ..\VRMLanServer -TestBridge
+```
+
+脚本调用 `VRMLanServer/scripts/build-android.ps1 -Quest`，将 Go 仓库生成的 `bin/android/questbridge.aar` 复制到本仓库的 `.godot/quest/`。随后脚本从 Godot 导出模板安装缺失的 `android/build`，注入 `quest/android/` 中的 Kotlin 插件和 Quest 启动配置，导出并检查 APK。已有配套 AAR 时可将它放到 `.godot/quest/questbridge.aar`，使用 `-SkipBridge` 跳过 Go 构建。
+
+| 参数 | 用途 |
+| --- | --- |
+| `-Godot` | 指定控制台版可执行文件。也可设置环境变量 `GODOT` |
+| `-ServerRoot` | 指定服务端源码目录，默认是同级的 `VRMLanServer` |
+| `-JavaHome` | 指定 JDK。默认优先采用 Godot 编辑器的 Android Java SDK 配置 |
+| `-TestBridge` | 在开发机上启动临时服务端和桌面客户端，验证 XR 玩家身份、加密进房、聊天与位姿传输 |
+| `-SkipBridge` | 只改了 Godot 或 Kotlin 代码时复用本机的 `.godot/quest/questbridge.aar`。Go 代码或服务端版本改变后应重建 |
+
+## 实现边界
+
+- 只有 `Meta Quest` 导出预设带有 `quest` 特性。它使用 OpenXR、OpenGL ES Compatibility、2× MSAA 和 ARM64。PC 的渲染设置与 OpenXR 重启流程保持独立。
+- `BridgeClient` 在 Quest 上选择 `AndroidAarTransport`。Kotlin 插件调用进程内的 Go `Start` 和 `Stop`，复用现有带随机令牌的本机 HTTP 与 WebSocket 接口。桥接器仅监听 `127.0.0.1` 随机端口。供其他玩家加入的端口由内置服务端单独管理。
+- Go 入口和跨端联机测试位于 `VRMLanServer/src/client/questbridge/`。共用桥接器在 Quest 模式下使用应用私有缓存路径，并在先建立社交连接再加入房间时保持 XR 玩家身份。可在 Go 仓库中单独运行 `.\scripts\build-android.ps1 -Quest -TestBridge`。
+- 角色配置、内置 VRM 和缓存保存在 Android 应用私有目录。覆盖安装时保留原有数据。Quest 不显示桌面画质与 Bot 配置页，本次范围不含 Meta 空间扫描、透视或商店发布。
+
+## 排查与验证
+
+头显必须与主机网络互通。广播发现受访客网络、接入点隔离或防火墙影响时，可先手动填入服务器地址。使用非默认端口的服务器也请直接添加。启动异常时可检查当前应用的日志。
+
+```powershell
+$appPid = & $adb shell pidof com.cashewteam.goxrealm.quest
+& $adb logcat -d "--pid=$appPid" | Select-String '\[Quest\]|SCRIPT ERROR|AndroidRuntime|OpenXR'
+```
+
+正常启动时应能看到 `[Quest] OpenXR ready` 和 `[Quest] In-process bridge ready`。验收时可分别用 Quest 和 PC 托管带密码的双人房间，确认对方能扫描发现、加入、看到彼此移动、离房并再次加入。

@@ -1,8 +1,8 @@
-# GoXRealm（Godot 桌面端 / PCVR / AI Bot 客户端）
+# GoXRealm（Godot 桌面端 / PCVR / Meta Quest / AI Bot 客户端）
 
-**GoXRealm（Godot 客户端）** 是面向 **GoXRealm Server** 的跨平台原生 3D 联机客户端，基于 **Godot 4.7.2（Forward Plus + Jolt Physics 3D）** 构建，通过内嵌纯 Go 无头 Sidecar（`bin/vrm-bridge.exe`）实现零证书端到端加密联机。
+**GoXRealm** 是基于 Godot 4.7.2 和 Jolt Physics 3D 的多人联机客户端。桌面端和 PCVR 使用 Forward Plus 与独立的 Go Sidecar。Meta Quest 一体机使用 OpenXR、OpenGL ES 和 APK 内的 Go 桥接库。
 
-同一套客户端支持 **PC 键鼠桌面游玩**、**PC OpenXR（PCVR）沉浸体验** 以及 **AI Bot / MCP 托管模式**，可与 **PICO OS 6 头显** 和其他 PC 好友在同一局域网或自建房间内实时共处、语音聊天与跨世界漫游。
+同一套客户端支持 **PC 键鼠桌面游玩**、**PC OpenXR（PCVR）**、**Quest 独立运行** 以及 **AI Bot / MCP 托管模式**，可与 **PICO OS 6 头显** 和其他 PC 好友在同一局域网或自建房间内实时共处。
 
 ---
 
@@ -41,11 +41,17 @@
 
 ## 快速开始
 
-### 环境要求
+### Meta Quest 一体机
+
+将 Quest 调试 APK 安装到头显后，进入「世界」页，使用「LAN 扫描」或「+ 添加」连接服务器，也可以直接「启动本地服务器」。运行时无需 PC、Link 或外部 `vrm-bridge.exe`。
+
+在 Windows 上运行 `.\scripts\build-quest.ps1 -Godot <Godot控制台路径> -TestBridge` 可生成 `dist/GoXRealm-Quest.apk`。构建依赖、安装命令和真机验证步骤见 [Quest 开发与联机说明](docs/quest.md)。
+
+### PC 环境要求
 - **Godot 4.7.2-stable**（`Forward Plus`）
 - **Go `1.24+`**（仅在需要重新编译更新 `bin/vrm-bridge.exe` 时需要；仓库已随附配套二进制）
 
-### 启动方式
+### PC 启动方式
 
 ```powershell
 # 1. 启动普通桌面客户端

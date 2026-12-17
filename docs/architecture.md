@@ -8,19 +8,19 @@
 
 | 项目 | 当前配置 |
 | :--- | :--- |
-| 引擎与渲染后端 | Godot `4.7.2-stable`（`Forward Plus`） |
+| 引擎与渲染后端 | Godot `4.7.2-stable`，PC 使用 Forward Plus，Quest 使用 OpenGL ES Compatibility |
 | 物理引擎 | `Jolt Physics 3D` |
 | VRM / 材质插件 | `addons/vrm`（`godot-vrm`）+ `addons/Godot-MToon-Shader`（`TONE_MAPPER_FILMIC` 抗过曝） |
-| 网络与加密后端 | 无头纯 Go Sidecar `bin/vrm-bridge.exe`（`CGO_ENABLED=0`，复用 `VRMLanServer` 的 `src/client/core`） |
+| 网络与加密后端 | PC 使用独立的 `bin/vrm-bridge.exe`，Quest 使用进程内 `questbridge.aar`。两者复用 `VRMLanServer` 的 Go 客户端与内置服务端 |
 | 用户数据目录 | `config/name="GoXRealm"`，并固定 `config/custom_user_dir_name="Godot/app_userdata/VRMLanGodot"` 以兼容既有配置 |
-| 运行模式 | 普通桌面模式（`Desktop = 2`）、PC OpenXR 模式（`XR = 1`）、AI Bot 托管模式（`Headless = 0`） |
-| 自动化测试 | `tests/` 下共 **21 个** Godot Headless 测试脚本 |
+| 运行模式 | 普通桌面模式（`Desktop = 2`）、PC OpenXR 与 Quest 一体机（`XR = 1`）、AI Bot 托管模式（`Headless = 0`） |
+| 自动化测试 | `tests/` 下的 Godot Headless 脚本和 Go 仓库 `VRMLanServer/src/client/questbridge/bridge_test.go` 的跨客户端联机测试 |
 
 ---
 
 ## 2. 总体架构与 Sidecar 通信边界
 
-Godot 端专注 3D 渲染、物理碰撞、角色动作混合、OpenXR 交互、空间语音与 UI；所有网络协议、X25519/AES-256-GCM 加解密、收敛缓存、内置开服、Bot 自动化网关与流式 ASR 均由本地无头 Go Sidecar（`bin/vrm-bridge.exe`）承担。
+Godot 端处理 3D 渲染、物理碰撞、角色动作混合、OpenXR 交互、空间语音与 UI。下图展示 PC 端的独立进程架构。`Meta Quest` 导出预设通过 `quest` 特性选择 `AndroidAarTransport`，由 Kotlin 插件在应用内启动 Go Bridge，沿用同一套本机 HTTP、WebSocket 与远端房间协议。详情见 [Quest 开发与联机说明](quest.md)。
 
 ```mermaid
 flowchart LR

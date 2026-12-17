@@ -11,6 +11,7 @@ const VAD_HANGOVER_FRAMES: int = 13 # ~260ms hangover
 const JITTER_PREBUFFER_FRAMES: int = 2 # 40ms jitter buffer
 const JITTER_MAX_FRAMES: int = 12 # 240ms max latency clamp
 const MIC_BUS_NAME: String = "VRMMicCapture"
+const RECORD_AUDIO_PERMISSION := "android.permission.RECORD_AUDIO"
 
 signal voice_frame_ready(codec_flag: int, pcm_bytes: PackedByteArray)
 signal local_activity(rms: float, transmitting: bool)
@@ -199,6 +200,11 @@ func set_loopback_test(enabled: bool) -> void:
 func start_mic() -> bool:
 	if mic_active:
 		return true
+	if OS.has_feature("quest") and not OS.request_permission(RECORD_AUDIO_PERMISSION):
+		var result := get_tree().on_request_permissions_result
+		if not result.is_connected(_on_mic_permission):
+			result.connect(_on_mic_permission)
+		return false
 	if OS.has_feature("headless") or AudioServer.get_driver_name() == "Dummy":
 		mic_active = true
 		_resample_read_pos = 0.0
@@ -240,6 +246,18 @@ func start_mic() -> bool:
 	mic_active = true
 	mic_state_changed.emit(mic_active, muted, mode)
 	return true
+
+
+func _on_mic_permission(permission: String, granted: bool) -> void:
+	if permission != RECORD_AUDIO_PERMISSION:
+		return
+	get_tree().on_request_permissions_result.disconnect(_on_mic_permission)
+	if granted:
+		start_mic()
+	else:
+		var state := get_node_or_null("/root/AppState")
+		if state != null:
+			state.status_message.emit("未获得麦克风权限，语音输入已关闭")
 
 
 func stop_mic() -> void:

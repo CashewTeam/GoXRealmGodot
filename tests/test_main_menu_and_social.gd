@@ -1028,8 +1028,6 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 		return false
 
 	# Verify VRM thumbnail sidecar endpoint GET /bridge/avatar/local/{hash}/thumbnail + AppState ImageTexture & negative-404 cache + AvatarsTab render
-	st.avatar_thumbnail_cache.clear()
-	st.avatar_thumbnail_missing.clear()
 	var vrm_with_thumb := _build_test_vrm_glb(true)
 	var vrm_no_thumb := _build_test_vrm_glb(false)
 	var hash_with_thumb := _sha256_hex(vrm_with_thumb)
@@ -1041,6 +1039,9 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 		main_node.queue_free()
 		return false
 
+	# AvatarsTab may prefetch the thumbnails in response to either import.
+	st.avatar_thumbnail_cache.clear()
+	st.avatar_thumbnail_missing.clear()
 	var th_hit: Dictionary = await _bridge_client.fetch_local_avatar_thumbnail(hash_with_thumb)
 	var th_hit_cached: Dictionary = await _bridge_client.fetch_local_avatar_thumbnail(hash_with_thumb)
 	if not _assert_true(

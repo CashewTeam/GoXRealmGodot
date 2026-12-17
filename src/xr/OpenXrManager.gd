@@ -156,12 +156,14 @@ func can_start_in_process() -> bool:
 		return false
 	if iface.is_initialized():
 		return true
-	if bool(ProjectSettings.get_setting("xr/openxr/enabled", false)):
+	if bool(ProjectSettings.get_setting_with_override("xr/openxr/enabled")):
 		return true
 	return is_xr_mode_on_in_cmdline()
 
 
 func relaunch_with_xr_mode(enable_xr: bool, extra_args: Array[String] = []) -> int:
+	if OS.has_feature("quest"):
+		return -1
 	var client := get_node_or_null("/root/BridgeClient")
 	if client != null and client.has_method("stop_sidecar"):
 		client.stop_sidecar()
@@ -183,6 +185,8 @@ func start_xr(viewport: Viewport, enable_passthrough: bool = false) -> Dictionar
 
 	if not xr_interface.is_initialized():
 		if not xr_interface.initialize():
+			if OS.has_feature("quest"):
+				return {"ok": false, "error": "Quest OpenXR runtime unavailable"}
 			return {"ok": false, "error": "OpenXRInterface.initialize() failed (ensure HMD/SteamVR runtime is active and launched with --xr-mode on)"}
 
 	XRServer.primary_interface = xr_interface
@@ -191,7 +195,7 @@ func start_xr(viewport: Viewport, enable_passthrough: bool = false) -> Dictionar
 	if DisplayServer.get_name() != "headless":
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 
-	var rate := DEFAULT_REFRESH_RATE
+	var rate := 72.0 if OS.has_feature("quest") else DEFAULT_REFRESH_RATE
 	if xr_interface.has_method("get_display_refresh_rate"):
 		var queried := float(xr_interface.call("get_display_refresh_rate"))
 		if not is_nan(queried) and queried >= 50.0 and queried <= 240.0:

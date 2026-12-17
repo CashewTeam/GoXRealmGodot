@@ -1516,7 +1516,7 @@ Objects:  {
 		}
 		UseMipMap: 0
 		Filename: "C:\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\specular_cube.dds"
-		RelativeFilename: "..\..\..\..\..\..\..\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\specular_cube.dds"
+		RelativeFilename: ""
 	}
 	Video: 2071751531376, "Video::file7", "Clip" {
 		Type: "Clip"
@@ -1526,7 +1526,7 @@ Objects:  {
 		}
 		UseMipMap: 0
 		Filename: "C:\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\diffuse_cube.dds"
-		RelativeFilename: "..\..\..\..\..\..\..\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\diffuse_cube.dds"
+		RelativeFilename: ""
 	}
 	Video: 2071751520816, "Video::file9", "Clip" {
 		Type: "Clip"
@@ -1536,7 +1536,7 @@ Objects:  {
 		}
 		UseMipMap: 0
 		Filename: "C:\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\ibl_brdf_lut.png"
-		RelativeFilename: "..\..\..\..\..\..\..\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\ibl_brdf_lut.png"
+		RelativeFilename: ""
 	}
 	Video: 2071751521296, "Video::file5", "Clip" {
 		Type: "Clip"
@@ -1546,7 +1546,7 @@ Objects:  {
 		}
 		UseMipMap: 0
 		Filename: "C:\Users\nassyrsaya22\Downloads\controllers\crystalControllers_left_BaseColor.png"
-		RelativeFilename: "..\..\..\..\..\Downloads\controllers\crystalControllers_left_BaseColor.png"
+		RelativeFilename: ""
 	}
 	Video: 2071751526576, "Video::file14", "Clip" {
 		Type: "Clip"
@@ -1556,7 +1556,7 @@ Objects:  {
 		}
 		UseMipMap: 0
 		Filename: "C:\Users\nassyrsaya22\Downloads\Textures\crystalControllers_Normals.png"
-		RelativeFilename: "..\..\..\..\..\Downloads\Textures\crystalControllers_Normals.png"
+		RelativeFilename: ""
 	}
 	Video: 2071751532336, "Video::file18", "Clip" {
 		Type: "Clip"
@@ -1566,7 +1566,7 @@ Objects:  {
 		}
 		UseMipMap: 0
 		Filename: "C:\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\specular_cube.dds"
-		RelativeFilename: "..\..\..\..\..\..\..\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\specular_cube.dds"
+		RelativeFilename: ""
 	}
 	Video: 2071751527056, "Video::file19", "Clip" {
 		Type: "Clip"
@@ -1576,7 +1576,7 @@ Objects:  {
 		}
 		UseMipMap: 0
 		Filename: "C:\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\diffuse_cube.dds"
-		RelativeFilename: "..\..\..\..\..\..\..\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\diffuse_cube.dds"
+		RelativeFilename: ""
 	}
 	Video: 2071751513136, "Video::file20", "Clip" {
 		Type: "Clip"
@@ -1586,7 +1586,7 @@ Objects:  {
 		}
 		UseMipMap: 0
 		Filename: "C:\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\ibl_brdf_lut.png"
-		RelativeFilename: "..\..\..\..\..\..\..\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\ibl_brdf_lut.png"
+		RelativeFilename: ""
 	}
 	Video: 2071751533776, "Video::lambert2SG1F", "Clip" {
 		Type: "Clip"
@@ -1596,7 +1596,7 @@ Objects:  {
 		}
 		UseMipMap: 0
 		Filename: "C:\Users\nassyrsaya22\Downloads\controllers\batteryIndicatorTexture32.png"
-		RelativeFilename: "..\..\..\..\..\Downloads\controllers\batteryIndicatorTexture32.png"
+		RelativeFilename: ""
 	}
 	Texture: 2071751546736, "Texture::file8", "" {
 		Type: "TextureVideoClip"
@@ -1606,8 +1606,8 @@ Objects:  {
 			P: "UseMaterial", "bool", "", "",1
 		}
 		Media: "Video::file8"
-		FileName: "C:\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\specular_cube.dds"
-		RelativeFilename: "..\..\..\..\..\..\..\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\specular_cube.dds"
+		FileName: ""
+		RelativeFilename: ""
 		ModelUVTranslation: 0,0
 		ModelUVScaling: 1,1
 		Texture_Alpha_Source: "None"
@@ -1621,8 +1621,8 @@ Objects:  {
 			P: "UseMaterial", "bool", "", "",1
 		}
 		Media: "Video::file7"
-		FileName: "C:\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\diffuse_cube.dds"
-		RelativeFilename: "..\..\..\..\..\..\..\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\diffuse_cube.dds"
+		FileName: ""
+		RelativeFilename: ""
 		ModelUVTranslation: 0,0
 		ModelUVScaling: 1,1
 		Texture_Alpha_Source: "None"
@@ -1636,8 +1636,8 @@ Objects:  {
 			P: "UseMaterial", "bool", "", "",1
 		}
 		Media: "Video::file9"
-		FileName: "C:\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\ibl_brdf_lut.png"
-		RelativeFilename: "..\..\..\..\..\..\..\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\ibl_brdf_lut.png"
+		FileName: ""
+		RelativeFilename: ""
 		ModelUVTranslation: 0,0
 		ModelUVScaling: 1,1
 		Texture_Alpha_Source: "None"
@@ -1651,8 +1651,8 @@ Objects:  {
 			P: "UseMaterial", "bool", "", "",1
 		}
 		Media: "Video::file5"
-		FileName: "C:\Users\nassyrsaya22\Downloads\controllers\crystalControllers_left_BaseColor.png"
-		RelativeFilename: "..\..\..\..\..\Downloads\controllers\crystalControllers_left_BaseColor.png"
+		FileName: ""
+		RelativeFilename: ""
 		ModelUVTranslation: 0,0
 		ModelUVScaling: 1,1
 		Texture_Alpha_Source: "None"
@@ -1666,8 +1666,8 @@ Objects:  {
 			P: "UseMaterial", "bool", "", "",1
 		}
 		Media: "Video::file14"
-		FileName: "C:\Users\nassyrsaya22\Downloads\Textures\crystalControllers_Normals.png"
-		RelativeFilename: "..\..\..\..\..\Downloads\Textures\crystalControllers_Normals.png"
+		FileName: ""
+		RelativeFilename: ""
 		ModelUVTranslation: 0,0
 		ModelUVScaling: 1,1
 		Texture_Alpha_Source: "None"
@@ -1681,8 +1681,8 @@ Objects:  {
 			P: "UseMaterial", "bool", "", "",1
 		}
 		Media: "Video::file18"
-		FileName: "C:\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\specular_cube.dds"
-		RelativeFilename: "..\..\..\..\..\..\..\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\specular_cube.dds"
+		FileName: ""
+		RelativeFilename: ""
 		ModelUVTranslation: 0,0
 		ModelUVScaling: 1,1
 		Texture_Alpha_Source: "None"
@@ -1696,8 +1696,8 @@ Objects:  {
 			P: "UseMaterial", "bool", "", "",1
 		}
 		Media: "Video::file19"
-		FileName: "C:\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\diffuse_cube.dds"
-		RelativeFilename: "..\..\..\..\..\..\..\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\midday\diffuse_cube.dds"
+		FileName: ""
+		RelativeFilename: ""
 		ModelUVTranslation: 0,0
 		ModelUVScaling: 1,1
 		Texture_Alpha_Source: "None"
@@ -1711,8 +1711,8 @@ Objects:  {
 			P: "UseMaterial", "bool", "", "",1
 		}
 		Media: "Video::file20"
-		FileName: "C:\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\ibl_brdf_lut.png"
-		RelativeFilename: "..\..\..\..\..\..\..\Program Files\Autodesk\Maya2022\presets\ShaderFX\Images\PBS\ibl_brdf_lut.png"
+		FileName: ""
+		RelativeFilename: ""
 		ModelUVTranslation: 0,0
 		ModelUVScaling: 1,1
 		Texture_Alpha_Source: "None"
@@ -1726,8 +1726,8 @@ Objects:  {
 			P: "UseMaterial", "bool", "", "",1
 		}
 		Media: "Video::lambert2SG1F"
-		FileName: "C:\Users\nassyrsaya22\Downloads\controllers\batteryIndicatorTexture32.png"
-		RelativeFilename: "..\..\..\..\..\Downloads\controllers\batteryIndicatorTexture32.png"
+		FileName: ""
+		RelativeFilename: ""
 		ModelUVTranslation: 0,0
 		ModelUVScaling: 1,1
 		Texture_Alpha_Source: "None"

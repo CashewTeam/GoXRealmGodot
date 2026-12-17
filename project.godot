@@ -43,9 +43,16 @@ enabled=PackedStringArray("res://addons/Godot-MToon-Shader/plugin.cfg", "res://a
 
 3d/physics_engine="Jolt Physics"
 
+[rendering]
+
+renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
+
 [xr]
 
 openxr/enabled=false
+openxr/enabled.quest=true
+openxr/foveation_with_subsampled_images.quest=false
 openxr/default_action_map="res://openxr_action_map.tres"
 openxr/reference_space=1
 openxr/startup_alert=false

@@ -1,0 +1,88 @@
+param(
+    [string]$Godot = $env:GODOT,
+    [string]$ServerRoot = "$PSScriptRoot\..\..\VRMLanServer",
+    [string]$JavaHome,
+    [switch]$TestBridge,
+    [switch]$SkipBridge
+)
+
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path "$PSScriptRoot\..").Path
+$build = "$root\android\build"
+$out = "$root\.godot\quest"
+$apk = "$root\dist\GoXRealm-Quest.apk"
+$version = '4.7.2.stable'
+if ($TestBridge -and $SkipBridge) { throw 'Choose either -TestBridge or -SkipBridge.' }
+if (-not $Godot) { $Godot = 'godot.exe' }
+$editor = Get-Command $Godot -CommandType Application -ErrorAction SilentlyContinue
+if (-not $editor) { throw 'Pass -Godot with the full path to the Godot 4.7.2 console executable.' }
+$editorVersion = & $editor.Source --version | Select-Object -First 1
+if (-not $editorVersion -or -not $editorVersion.StartsWith($version)) {
+    throw "Expected Godot $version, got $editorVersion."
+}
+
+# Use the JDK configured for Android exports when the system Java is newer.
+$settings = "$env:APPDATA\Godot\editor_settings-4.7.tres"
+if (-not $JavaHome -and (Test-Path $settings)) {
+    $javaPath = Select-String -Path $settings -Pattern '^export/android/java_sdk_path = "(.+)"'
+    if ($javaPath) { $JavaHome = $javaPath.Matches[0].Groups[1].Value.Replace('\\', '\') }
+}
+if (-not $JavaHome) { $JavaHome = $env:JAVA_HOME }
+if (-not (Test-Path "$JavaHome\bin\javac.exe")) { throw 'Set -JavaHome to an Android-compatible JDK 17.' }
+if (-not $env:ANDROID_HOME) { $env:ANDROID_HOME = $env:ANDROID_SDK_ROOT }
+if (-not $env:ANDROID_HOME) { throw 'Set ANDROID_HOME to the Android SDK directory.' }
+
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+New-Item -ItemType Directory -Force -Path $out, "$root\dist" | Out-Null
+if (-not (Test-Path "$build\build.gradle")) {
+    $template = "$env:APPDATA\Godot\export_templates\$version\android_source.zip"
+    if (-not (Test-Path $template)) { throw "Install Godot export templates for $version." }
+    New-Item -ItemType Directory -Force -Path $build | Out-Null
+    [IO.Compression.ZipFile]::ExtractToDirectory($template, $build)
+    [IO.File]::WriteAllText("$build\.gdignore", '')
+    [IO.File]::WriteAllText("$root\android\.build_version", $version)
+} elseif (-not (Test-Path "$root\android\.build_version") -or
+          (Get-Content "$root\android\.build_version" -Raw).Trim() -ne $version) {
+    throw "Reinstall the Android build template for Godot $version before exporting."
+}
+
+$oldJava = $env:JAVA_HOME
+$oldPath = $env:PATH
+try {
+    $env:JAVA_HOME = $JavaHome
+    $env:PATH = "$JavaHome\bin;$oldPath"
+    if (-not $SkipBridge) {
+        & "$PSScriptRoot\build-quest-bridge.ps1" -ServerRoot $ServerRoot -JavaHome $JavaHome -TestBridge:$TestBridge
+    }
+    if (-not (Test-Path "$out\questbridge.aar")) { throw 'Run without -SkipBridge to build questbridge.aar first.' }
+
+    $plugin = "$build\src\standard\java\com\cashewteam\goxrealm"
+    # Godot generates src/debug during export. The variant manifest has priority
+    # over it and keeps the Quest categories on GodotAppLauncher.
+    $variant = "$build\src\standardDebug"
+    New-Item -ItemType Directory -Force -Path $plugin, $variant | Out-Null
+    Copy-Item "$out\questbridge.aar" -Destination "$build\libs\debug"
+    Copy-Item "$root\quest\android\QuestBridge.kt" -Destination $plugin
+    Copy-Item "$root\quest\android\AndroidManifest.xml" -Destination "$build\src\standard"
+    Copy-Item "$root\quest\android\QuestLauncher.xml" -Destination "$variant\AndroidManifest.xml"
+
+    $candidate = "$out\GoXRealm-$([guid]::NewGuid().ToString('N')).apk"
+    & $editor.Source --headless --path $root --export-debug 'Meta Quest' $candidate
+    if ($LASTEXITCODE -ne 0) { throw 'Godot Android export failed.' }
+    $zip = [IO.Compression.ZipFile]::OpenRead($candidate)
+    try {
+        foreach ($file in @('lib/arm64-v8a/libgojni.so', 'lib/arm64-v8a/libgodot_android.so',
+                           'lib/arm64-v8a/libopenxr_loader.so', 'assets/src/net/AndroidAarTransport.gdc',
+                           'assets/openxr_action_map.tres.remap', 'assets/assets/vrm/AvatarSample_A.vrm',
+                           'assets/assets/vrm/AvatarSample_C.vrm')) {
+            if (-not $zip.GetEntry($file)) { throw "Missing Quest APK entry: $file" }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+    Move-Item -LiteralPath $candidate -Destination $apk -Force
+    Write-Host "Built $apk"
+} finally {
+    $env:JAVA_HOME = $oldJava
+    $env:PATH = $oldPath
+}

@@ -24,6 +24,7 @@ var _saved_windowed_rect: Rect2i = Rect2i()
 var _launch_args: Dictionary = {}
 var _auto_connect_attempted: bool = false
 var _bot_low_power_applied: bool = false
+var _is_quest := OS.has_feature("quest")
 var disable_auto_boot: bool = false
 
 
@@ -31,10 +32,14 @@ func _ready() -> void:
 	_launch_args = _parse_launch_args()
 	if bool(_launch_args.get("bot_mode", false)) and DisplayServer.get_name() != "headless":
 		DisplayServer.window_set_title("GoXRealm Bot (AI Agent)")
-	_video_settings = VideoSettings.load_settings()
-	_configure_desktop_window(true)
-	_apply_video_settings(_video_settings, false)
-	if DisplayServer.get_name() != "headless":
+	if _is_quest:
+		_video_settings["aa_mode"] = "msaa_2x"
+		VideoSettings.apply_rendering_to_viewport(get_viewport(), _video_settings)
+	else:
+		_video_settings = VideoSettings.load_settings()
+		_configure_desktop_window(true)
+		_apply_video_settings(_video_settings, false)
+	if not _is_quest and DisplayServer.get_name() != "headless":
 		var win := get_window()
 		if win != null and not win.size_changed.is_connected(_on_window_changed):
 			win.size_changed.connect(_on_window_changed)
@@ -44,7 +49,11 @@ func _ready() -> void:
 	if client != null and client.has_method("set_rpc_handler"):
 		client.set_rpc_handler(_handle_bridge_rpc)
 
-	if bool(_launch_args.get("xr_mode", false)) and DisplayServer.get_name() != "headless":
+	if _is_quest:
+		enter_xr_mode()
+		if not _is_xr_client_active():
+			return
+	elif bool(_launch_args.get("xr_mode", false)) and DisplayServer.get_name() != "headless":
 		if not bool(_launch_args.get("xr_mode_on", false)) and not bool(_launch_args.get("xr_relaunched", false)):
 			if world_ctrl != null and world_ctrl.xr_manager != null:
 				var pid := world_ctrl.xr_manager.relaunch_with_xr_mode(true)
@@ -59,7 +68,7 @@ func _ready() -> void:
 
 
 func _configure_desktop_window(is_initial: bool) -> void:
-	if DisplayServer.get_name() == "headless":
+	if _is_quest or DisplayServer.get_name() == "headless":
 		return
 	var win := get_window()
 	if win == null:
@@ -93,6 +102,8 @@ func _on_window_changed() -> void:
 
 
 func _apply_video_settings(settings: Dictionary, persist: bool = true) -> void:
+	if _is_quest:
+		return
 	_video_settings = VideoSettings.normalize_settings(settings)
 	if persist:
 		VideoSettings.save_settings(_video_settings)
@@ -385,13 +396,22 @@ func _boot_sidecar() -> void:
 
 	var start_res: Dictionary = client.start_sidecar(opts)
 	if not bool(start_res.get("ok", false)):
-		_main_menu.set_sidecar_status("Failed to start vrm-bridge: " + str(start_res.get("error", "unknown")), false)
+		var error := str(start_res.get("error", "unknown"))
+		if _is_quest:
+			push_error("Quest bridge startup failed: " + error)
+			_main_menu.set_sidecar_status("联机服务启动失败：" + error, false)
+		else:
+			_main_menu.set_sidecar_status("Failed to start vrm-bridge: " + error, false)
 		return
 
-	_main_menu.set_sidecar_status(
-		"Sidecar ready (%s, PID %d)" % [str(start_res.get("addr", "")), int(start_res.get("pid", 0))],
-		true
-	)
+	if _is_quest:
+		print("[Quest] In-process bridge ready")
+		_main_menu.set_sidecar_status("联机服务已就绪", true)
+	else:
+		_main_menu.set_sidecar_status(
+			"Sidecar ready (%s, PID %d)" % [str(start_res.get("addr", "")), int(start_res.get("pid", 0))],
+			true
+		)
 	await _main_menu.refresh_all()
 
 	# Ensure built-in sample VRM models are extracted and registered in local library
@@ -545,6 +565,8 @@ func _on_bot_status_updated(st: Dictionary) -> void:
 
 
 func _apply_bot_runtime_options(st: Dictionary) -> void:
+	if _is_quest:
+		return
 	var active := bool(st.get("active", false))
 	var takeover := bool(st.get("manualTakeover", false))
 	var cfg: Dictionary = st.get("config", {}) if typeof(st.get("config")) == TYPE_DICTIONARY else {}
@@ -746,7 +768,7 @@ func enter_xr_mode() -> void:
 		return
 	if world_ctrl.xr_client_active:
 		return
-	if not world_ctrl.xr_manager.can_start_in_process():
+	if not _is_quest and not world_ctrl.xr_manager.can_start_in_process():
 		if DisplayServer.get_name() == "headless":
 			if _main_menu != null:
 				_main_menu.set_sidecar_status("无头模式无法启动 OpenXR", false)
@@ -760,9 +782,18 @@ func enter_xr_mode() -> void:
 
 	var res: Dictionary = world_ctrl.enter_xr_mode(get_viewport())
 	if not bool(res.get("ok", false)):
+		if _is_quest:
+			push_error("Quest OpenXR startup failed: " + str(res.get("error", "")))
 		if _main_menu != null:
 			_main_menu.set_sidecar_status("OpenXR 启动失败: " + str(res.get("error", "")), false)
 		return
+
+	if _is_quest:
+		print("[Quest] OpenXR ready: ", res.get("runtime_name"), " / ", RenderingServer.get_current_rendering_method())
+		var xr := world_ctrl.xr_manager.xr_interface as OpenXRInterface
+		xr.session_visible.connect(_on_quest_focus_lost)
+		xr.session_stopping.connect(_on_quest_focus_lost)
+		xr.session_focussed.connect(_on_quest_focus_gained)
 
 	var watch_ui := world_ctrl.xr_watch_ui
 	if watch_ui != null:
@@ -792,7 +823,24 @@ func enter_xr_mode() -> void:
 	_sync_input_suppression()
 
 
+func _on_quest_focus_lost() -> void:
+	world_ctrl.local_player.user_input_suppressed = true
+	world_ctrl.voice_engine.set_ptt_pressed(false)
+	if world_ctrl.voice_engine.mic_active:
+		world_ctrl.voice_engine.stop_mic()
+
+
+func _on_quest_focus_gained() -> void:
+	_sync_input_suppression()
+	world_ctrl.xr_rig.reset_room_walk_baseline()
+	if world_ctrl.xr_watch_ui.is_main_menu_visible():
+		world_ctrl.xr_watch_ui.recenter_main_menu(world_ctrl.xr_rig.get_hmd_world_pos(), world_ctrl.xr_rig.get_hmd_world_rot())
+
+
 func exit_xr_mode() -> void:
+	if _is_quest:
+		get_tree().quit()
+		return
 	if world_ctrl == null:
 		return
 	var watch_ui := world_ctrl.xr_watch_ui

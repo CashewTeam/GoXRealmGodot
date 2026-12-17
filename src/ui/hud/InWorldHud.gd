@@ -867,7 +867,7 @@ func _bind_signals() -> void:
 
 
 func _refresh_usd_world_banner() -> void:
-	if _usd_banner == null or _usd_banner_lbl == null or _usd_banner_bar == null:
+	if not is_inside_tree() or _usd_banner == null or _usd_banner_lbl == null or _usd_banner_bar == null:
 		return
 	var state := get_node_or_null("/root/AppState")
 	if state == null:

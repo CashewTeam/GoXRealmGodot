@@ -230,7 +230,7 @@ func _build_deck_ui() -> void:
 	fh.add_child(_full_menu_btn)
 
 	_exit_xr_btn = Button.new()
-	_exit_xr_btn.text = "退出XR"
+	_exit_xr_btn.text = "退出应用" if OS.has_feature("quest") else "退出XR"
 	_exit_xr_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_exit_xr_btn.add_theme_font_size_override("font_size", 12)
 	UiTheme.style_watch_chip(_exit_xr_btn, UiTheme.COL_WATCH_RED, false)

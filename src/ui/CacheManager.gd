@@ -26,6 +26,8 @@ static func save_limit_mb(limit_mb: int, config_path: String = CONFIG_PATH) -> i
 
 
 static func resolve_sidecar_cache_base() -> String:
+	if OS.has_feature("quest"):
+		return ProjectSettings.globalize_path("user://bridge_cache")
 	if OS.has_feature("editor"):
 		return ProjectSettings.globalize_path("res://cache")
 	var exe_dir := OS.get_executable_path().get_base_dir()

@@ -3,7 +3,6 @@
 .godot/
 .import/
 *.translation
-export_presets.cfg
 .mono/
 data_*/
 mono_crash.*.json
@@ -21,6 +20,7 @@ exports/
 
 # Android / Quest builds & keystores (Phase G5/G6)
 android/build/
+android/.build_version
 android/.gradle/
 android/local.properties
 *.apk

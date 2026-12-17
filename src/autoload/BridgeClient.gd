@@ -2,6 +2,7 @@ extends Node
 
 const BridgeTransport = preload("res://src/net/BridgeTransport.gd")
 const GoSidecarTransport = preload("res://src/net/GoSidecarTransport.gd")
+const AndroidAarTransport = preload("res://src/net/AndroidAarTransport.gd")
 const OscVmcCodec = preload("res://src/avatar/OscVmcCodec.gd")
 const BuiltInVrmRegistry = preload("res://src/avatar/BuiltInVrmRegistry.gd")
 const VrmThumbnailExtractor = preload("res://src/avatar/VrmThumbnailExtractor.gd")
@@ -61,7 +62,10 @@ func _ready() -> void:
 
 func ensure_transport() -> BridgeTransport:
 	if transport == null:
-		set_transport(GoSidecarTransport.new())
+		if OS.has_feature("quest"):
+			set_transport(AndroidAarTransport.new())
+		else:
+			set_transport(GoSidecarTransport.new())
 	return transport
 
 

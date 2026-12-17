@@ -169,6 +169,16 @@ func apply_embedded_status(status: Variant) -> void:
 	embedded_status_updated.emit(embedded_status)
 
 
+func get_embedded_lan_address() -> String:
+	# Android can restrict interface enumeration by Go. Ask Godot for the
+	# current IPv4 address so a network change is reflected on menu refresh.
+	for address in IP.get_local_addresses():
+		if address.contains(":") or address.begins_with("127.") or address == "0.0.0.0":
+			continue
+		return "%s:%d" % [address, int(embedded_status.get("port", 25545))]
+	return ""
+
+
 func apply_bot_status(status: Variant) -> void:
 	if typeof(status) != TYPE_DICTIONARY:
 		return

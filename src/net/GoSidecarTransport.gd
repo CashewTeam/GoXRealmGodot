@@ -122,10 +122,14 @@ func start(options: Dictionary = {}) -> Dictionary:
 		transport_error.emit(err_msg)
 		return {"ok": false, "error": err_msg}
 
-	_addr = str(handshake["addr"])
-	_token = str(handshake["token"])
 	if int(handshake["pid"]) > 0:
 		_pid = int(handshake["pid"])
+	return _connect_loopback(str(handshake["addr"]), str(handshake["token"]))
+
+
+func _connect_loopback(addr: String, token: String) -> Dictionary:
+	_addr = addr
+	_token = token
 	_base_url = "http://" + _addr
 	_running = true
 

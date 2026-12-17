@@ -2,8 +2,7 @@ class_name XrControllerVisual3D
 extends Node3D
 
 ## VR controller 3D visual attached to grip_pose.
-## Loads the official Meta Quest Touch Plus FBX + PBR textures directly from bytes
-## (zero .import dependency) and falls back to procedural geometry if missing.
+## Uses imported scenes and textures on Quest. Desktop also supports raw FBX/PNG.
 
 const MODEL_LEFT_PATH := "res://assets/xr/controllers/MetaQuestTouchPlus_Left.fbx"
 const MODEL_RIGHT_PATH := "res://assets/xr/controllers/MetaQuestTouchPlus_Right.fbx"
@@ -114,6 +113,10 @@ func get_visual_bounds_size() -> Vector3:
 static func _load_texture(res_path: String) -> Texture2D:
 	if _tex_cache.has(res_path):
 		return _tex_cache[res_path] as Texture2D
+	if OS.has_feature("quest") and ResourceLoader.exists(res_path):
+		var imported := ResourceLoader.load(res_path) as Texture2D
+		_tex_cache[res_path] = imported
+		return imported
 	if not FileAccess.file_exists(res_path):
 		return null
 	var bytes := FileAccess.get_file_as_bytes(res_path)
@@ -146,10 +149,12 @@ func _build_visuals() -> void:
 	_build_procedural_fallback()
 
 
-func _try_build_official_model() -> bool:
-	var model_path := MODEL_LEFT_PATH if is_left else MODEL_RIGHT_PATH
+func _load_controller_scene(model_path: String) -> Node:
+	if OS.has_feature("quest") and ResourceLoader.exists(model_path):
+		var scene := ResourceLoader.load(model_path) as PackedScene
+		return scene.instantiate() if scene != null else null
 	if not FileAccess.file_exists(model_path):
-		return false
+		return null
 	var raw_txt := FileAccess.get_file_as_string(model_path)
 	var bytes := PackedByteArray()
 	if not raw_txt.is_empty():
@@ -159,14 +164,18 @@ func _try_build_official_model() -> bool:
 	else:
 		bytes = FileAccess.get_file_as_bytes(model_path)
 	if bytes.is_empty():
-		return false
+		return null
 
 	var doc := FBXDocument.new()
 	var state := FBXState.new()
 	var err := doc.append_from_buffer(bytes, "res://assets/xr/controllers/", state)
 	if err != OK:
-		return false
-	var scene_root := doc.generate_scene(state)
+		return null
+	return doc.generate_scene(state)
+
+
+func _try_build_official_model() -> bool:
+	var scene_root := _load_controller_scene(MODEL_LEFT_PATH if is_left else MODEL_RIGHT_PATH)
 	if scene_root == null:
 		return false
 

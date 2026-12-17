@@ -5,6 +5,7 @@ const UiTheme = preload("res://src/ui/UiTheme.gd")
 const VideoSettings = preload("res://src/ui/VideoSettings.gd")
 const CacheManager = preload("res://src/ui/CacheManager.gd")
 const AsrAssetDownloaderScript = preload("res://src/bot/AsrAssetDownloader.gd")
+const QuestKeyboard = preload("res://src/xr/QuestKeyboard.gd")
 
 const ABOUT_GITHUB_DISPLAY := "CashewTeam/GoXRealm"
 const ABOUT_GITHUB_URL := "https://github.com/CashewTeam/GoXRealm"
@@ -148,7 +149,8 @@ func _ready() -> void:
 	add_theme_constant_override("margin_bottom", 12)
 	_build_ui()
 	_build_dialogs()
-	_init_asr_downloader()
+	if not OS.has_feature("quest"):
+		_init_asr_downloader()
 	_bind_signals()
 	_refresh_mic_devices()
 	select_section("profile")
@@ -202,7 +204,7 @@ func set_video_settings(settings: Dictionary) -> void:
 
 
 func apply_bot_status(st: Dictionary, sync_inputs: bool = true) -> void:
-	if st.is_empty():
+	if OS.has_feature("quest") or st.is_empty():
 		return
 	_bot_latest_status = st.duplicate(true)
 	var edition := str(st.get("edition", "sidecar"))
@@ -263,8 +265,12 @@ func _build_ui() -> void:
 	]
 	for item in nav_defs:
 		var sid := str(item[0])
+		if OS.has_feature("quest") and sid in ["video", "bot"]:
+			continue
 		var btn := Button.new()
 		btn.text = str(item[1])
+		if OS.has_feature("quest") and sid == "openxr":
+			btn.text = "Quest 设置"
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.custom_minimum_size = Vector2(0, 34)
 		btn.pressed.connect(func() -> void: select_section(sid))
@@ -289,11 +295,13 @@ func _build_ui() -> void:
 	scroll.add_child(content)
 
 	_build_profile_section(content)
-	_build_video_section(content)
+	if not OS.has_feature("quest"):
+		_build_video_section(content)
 	_build_audio_section(content)
 	_build_openxr_section(content)
 	_build_embedded_section(content)
-	_build_bot_section(content)
+	if not OS.has_feature("quest"):
+		_build_bot_section(content)
 	_build_servers_section(content)
 	_build_cache_section(content)
 	_build_about_section(content)
@@ -345,6 +353,8 @@ func _build_profile_section(parent: VBoxContainer) -> void:
 	UiTheme.style_primary_button(save_btn)
 	save_btn.pressed.connect(_on_save_profile_name)
 	row2.add_child(save_btn)
+	if OS.has_feature("quest"):
+		v.add_child(QuestKeyboard.new([_profile_name_edit]))
 
 	_profile_uuid_lbl = Label.new()
 	_profile_uuid_lbl.text = "UUID: --"
@@ -516,8 +526,8 @@ func _build_audio_section(parent: VBoxContainer) -> void:
 	v.add_child(r_mode)
 	r_mode.add_child(_mk_lbl("收音模式:"))
 	_voice_mode_opt = OptionButton.new()
-	_voice_mode_opt.add_item("自由麦 (VAD · 按 V 开关)", 0)
-	_voice_mode_opt.add_item("按键说话 (按住 V)", 1)
+	_voice_mode_opt.add_item("自由麦 (VAD)" if OS.has_feature("quest") else "自由麦 (VAD · 按 V 开关)", 0)
+	_voice_mode_opt.add_item("按键说话 (开麦后按住 X)" if OS.has_feature("quest") else "按键说话 (按住 V)", 1)
 	_voice_mode_opt.item_selected.connect(func(idx: int) -> void:
 		if world_ctrl != null and world_ctrl.voice_engine != null:
 			world_ctrl.voice_engine.set_mode("ptt" if idx == 1 else "vad")
@@ -574,6 +584,8 @@ func _build_embedded_section(parent: VBoxContainer) -> void:
 
 	_emb_pwd_edit = _mk_edit_row(v, "连接密码 (留空无密码):", "")
 	_emb_pwd_edit.secret = true
+	if OS.has_feature("quest"):
+		v.add_child(QuestKeyboard.new([_emb_name_edit, _emb_port_spin.get_line_edit(), _emb_max_spin.get_line_edit(), _emb_pwd_edit]))
 
 	var lr := HBoxContainer.new()
 	lr.add_theme_constant_override("separation", 8)
@@ -1063,6 +1075,9 @@ func _build_dialogs() -> void:
 	_srv_auto_chk.text = "打开客户端后自动连接"
 	_srv_auto_chk.button_pressed = true
 	dv.add_child(_srv_auto_chk)
+	if OS.has_feature("quest"):
+		_srv_host_edit.placeholder_text = "例如 192.168.1.100"
+		dv.add_child(QuestKeyboard.new([_srv_host_edit, _srv_port_spin.get_line_edit(), _srv_pwd_edit, _srv_name_edit]))
 
 
 func _mk_lbl(t: String) -> Label:
@@ -1218,11 +1233,13 @@ func _render_servers_list() -> void:
 func _open_srv_dlg(s: Dictionary) -> void:
 	_srv_edit_id = str(s.get("id", ""))
 	_srv_name_edit.text = str(s.get("name", ""))
-	_srv_host_edit.text = str(s.get("host", "127.0.0.1"))
+	_srv_host_edit.text = str(s.get("host", "" if OS.has_feature("quest") else "127.0.0.1"))
 	_srv_port_spin.value = float(s.get("port", 25545))
 	_srv_pwd_edit.text = ""
 	_srv_auto_chk.button_pressed = bool(s.get("autoConnect", true))
 	_srv_add_dlg.popup_centered(Vector2i(400, 310))
+	if OS.has_feature("quest"):
+		_srv_host_edit.grab_focus.call_deferred()
 
 
 func _on_srv_dlg_confirmed() -> void:
@@ -1232,6 +1249,8 @@ func _on_srv_dlg_confirmed() -> void:
 	var host := _srv_host_edit.text.strip_edges()
 	if host.is_empty():
 		return
+	if OS.has_feature("quest"):
+		_srv_port_spin.apply()
 	var payload := {
 		"name": _srv_name_edit.text.strip_edges() if not _srv_name_edit.text.strip_edges().is_empty() else host,
 		"host": host,
@@ -1305,7 +1324,10 @@ func _sync_embedded() -> void:
 			_emb_autostart_chk.set_pressed_no_signal(bool(cfg.get("autoStart", false)))
 	var last_err := str(st.get("lastError", ""))
 	if running:
-		_emb_status_lbl.text = "● 运行中 (127.0.0.1:%d)" % int(st.get("port", 25545))
+		var address := "127.0.0.1:%d" % int(st.get("port", 25545))
+		if OS.has_feature("quest"):
+			address = state.get_embedded_lan_address()
+		_emb_status_lbl.text = "● 运行中 (%s)" % address if not address.is_empty() else "● 运行中"
 		_emb_status_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
 	elif not last_err.is_empty():
 		_emb_status_lbl.text = "○ 未启动 (%s)" % last_err
@@ -1354,6 +1376,9 @@ func _on_delete_profile() -> void:
 
 
 func _collect_emb_cfg() -> Dictionary:
+	if OS.has_feature("quest"):
+		_emb_port_spin.apply()
+		_emb_max_spin.apply()
 	return {
 		"serverName": _emb_name_edit.text.strip_edges(),
 		"port": int(_emb_port_spin.value),
@@ -1546,7 +1571,8 @@ func _on_voice_activity(rms: float, transmitting: bool) -> void:
 
 
 func _build_openxr_section(parent: VBoxContainer) -> void:
-	var v := _new_section(parent, "openxr", "OpenXR (PCVR / SteamVR) 设置")
+	var quest := OS.has_feature("quest")
+	var v := _new_section(parent, "openxr", "Quest 设置" if quest else "OpenXR (PCVR / SteamVR) 设置")
 	var card := PanelContainer.new()
 	UiTheme.style_panel(card, UiTheme.COL_MENU_CARD, UiTheme.COL_BORDER, 8, 12, 10)
 	v.add_child(card)
@@ -1561,6 +1587,8 @@ func _build_openxr_section(parent: VBoxContainer) -> void:
 
 	_xr_runtime_lbl = Label.new()
 	_xr_runtime_lbl.text = "支持 SteamVR (Valve Index / HTC Vive)、Oculus Touch、PICO 4、手势追踪 (hand_interaction_ext)"
+	if quest:
+		_xr_runtime_lbl.text = "按左手菜单键展开腕表，按 Y 键打开主菜单或在大厅重新定位。"
 	_xr_runtime_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_xr_runtime_lbl.add_theme_font_size_override("font_size", 11)
 	_xr_runtime_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
@@ -1603,6 +1631,7 @@ func _build_openxr_section(parent: VBoxContainer) -> void:
 	loco_row.add_child(_xr_locomotion_opt)
 
 	_xr_passthrough_chk = CheckBox.new()
+	_xr_passthrough_chk.visible = not quest
 	_xr_passthrough_chk.text = "启用 MR 透视背景 (需运行时支持 Alpha Blend)"
 	_xr_passthrough_chk.toggled.connect(func(on: bool) -> void:
 		if _suppress_xr_sync:
@@ -1612,6 +1641,7 @@ func _build_openxr_section(parent: VBoxContainer) -> void:
 	v.add_child(_xr_passthrough_chk)
 
 	var hint := Label.new()
+	hint.visible = not quest
 	hint.text = "提示：默认以纯桌面模式启动且不会唤醒 SteamVR；点击按钮或使用 --xr / --openxr 参数进入 PCVR，左手菜单键/手腕胶囊可随时展开空间面板。"
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint.add_theme_font_size_override("font_size", 11)
@@ -1646,7 +1676,7 @@ func refresh_xr_status() -> void:
 			detail += " · " + sys_name
 		_xr_status_lbl.text = "● OpenXR 已激活 (%s @ %.0fHz)" % [detail, hz]
 		_xr_status_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
-		_xr_toggle_btn.text = "退出 OpenXR (返回桌面)"
+		_xr_toggle_btn.text = "退出应用" if OS.has_feature("quest") else "退出 OpenXR (返回桌面)"
 		UiTheme.style_danger_button(_xr_toggle_btn)
 	else:
 		_xr_status_lbl.text = "○ 当前为桌面模式 (OpenXR 未激活)"

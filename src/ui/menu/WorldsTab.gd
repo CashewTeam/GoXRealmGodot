@@ -3,6 +3,7 @@ extends MarginContainer
 
 const UiTheme = preload("res://src/ui/UiTheme.gd")
 const BuiltInDemoWorldRegistry = preload("res://src/world/BuiltInDemoWorldRegistry.gd")
+const QuestKeyboard = preload("res://src/xr/QuestKeyboard.gd")
 
 signal status_feedback(msg: String, is_err: bool)
 signal open_embedded_settings_requested()
@@ -298,6 +299,9 @@ func _build_dialogs() -> void:
 	_srv_auto_chk.text = "启动客户端后自动保持连接"
 	_srv_auto_chk.button_pressed = true
 	sv.add_child(_srv_auto_chk)
+	if OS.has_feature("quest"):
+		_srv_host_edit.placeholder_text = "例如 192.168.1.100"
+		sv.add_child(QuestKeyboard.new([_srv_host_edit, _srv_port_spin.get_line_edit(), _srv_pwd_edit, _srv_name_edit]))
 
 	# Create Room Dialog (Grouped Card Composer + Local USDZ/GLB/Cover Import)
 	_build_create_room_dialog()
@@ -344,6 +348,8 @@ func _build_dialogs() -> void:
 		_on_password_confirmed()
 	)
 	pv.add_child(_pwd_input_edit)
+	if OS.has_feature("quest"):
+		pv.add_child(QuestKeyboard.new([_pwd_input_edit]))
 
 
 func _add_labeled_edit(parent: VBoxContainer, lbl_text: String, placeholder: String) -> LineEdit:
@@ -515,6 +521,10 @@ func _render_embedded_status() -> void:
 		var port := int(st.get("port", 25545))
 		var sname := str(cfg.get("serverName", "本地服务器"))
 		_emb_status_lbl.text = "● 运行中: %s (:%d)" % [sname, port]
+		if OS.has_feature("quest"):
+			var address: String = state.get_embedded_lan_address()
+			if not address.is_empty():
+				_emb_status_lbl.text = "● 运行中 · " + address
 		_emb_status_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
 		_emb_status_lbl.tooltip_text = ""
 		_emb_toggle_btn.text = "停止本地服务器"
@@ -998,6 +1008,8 @@ func _build_create_room_dialog() -> void:
 	_room_name_edit.placeholder_text = "输入房间名称（如：休闲茶室）"
 	_room_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	name_row.add_child(_room_name_edit)
+	if OS.has_feature("quest"):
+		c1.add_child(QuestKeyboard.new([_room_name_edit]))
 	for preset_name in ["休闲茶室", "观影厅", "XR 协作室", "3D 展厅"]:
 		var pb := Button.new()
 		pb.text = preset_name
@@ -1924,11 +1936,14 @@ func _on_create_room_confirmed() -> void:
 func _open_server_dialog(existing: Dictionary) -> void:
 	_srv_edit_id = str(existing.get("id", ""))
 	_srv_name_edit.text = str(existing.get("name", ""))
-	_srv_host_edit.text = str(existing.get("host", "127.0.0.1"))
+	_srv_host_edit.text = str(existing.get("host", "" if OS.has_feature("quest") else "127.0.0.1"))
 	_srv_port_spin.value = float(existing.get("port", 25545))
 	_srv_pwd_edit.text = ""
 	_srv_auto_chk.button_pressed = bool(existing.get("autoConnect", true))
 	_srv_dlg.popup_centered(Vector2i(400, 330))
+	if OS.has_feature("quest"):
+		var field := _srv_pwd_edit if bool(existing.get("passwordEnabled", false)) else _srv_host_edit
+		field.grab_focus.call_deferred()
 
 
 func _on_server_dialog_confirmed() -> void:
@@ -1939,6 +1954,8 @@ func _on_server_dialog_confirmed() -> void:
 	if host.is_empty():
 		status_feedback.emit("服务器地址不能为空", true)
 		return
+	if OS.has_feature("quest"):
+		_srv_port_spin.apply()
 	var payload: Dictionary = {
 		"name": _srv_name_edit.text.strip_edges() if not _srv_name_edit.text.strip_edges().is_empty() else host,
 		"host": host,
@@ -1978,24 +1995,36 @@ func _on_scan_lan_pressed() -> void:
 		if typeof(s_var) != TYPE_DICTIONARY:
 			continue
 		var s: Dictionary = s_var
+		# DiscoveryInfo uses host/name/players. Keep compatibility with older bridges.
+		var host := str(s.get("host", s.get("ip", ""))).strip_edges()
+		if host.is_empty():
+			continue
+		var server_name := str(s.get("name", s.get("serverName", host)))
+		var port := int(s.get("port", 25545))
+		var players := int(s.get("players", s.get("onlinePlayers", 0)))
+		var needs_password := bool(s.get("passwordEnabled", false))
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 8)
 		_lan_list_box.add_child(row)
 		var lbl := Label.new()
 		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		lbl.text = "%s (%s:%d · %d 人)" % [str(s.get("serverName", "Server")), str(s.get("ip", "")), int(s.get("port", 25545)), int(s.get("onlinePlayers", 0))]
+		lbl.text = "%s (%s:%d · %d 人)" % [server_name, host, port, players]
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		row.add_child(lbl)
 		var save_btn := Button.new()
-		save_btn.text = "收藏并连接"
+		save_btn.text = "输入密码" if needs_password else "收藏并连接"
 		UiTheme.style_primary_button(save_btn)
-		var cap_s := s
+		var saved_server := {"name": server_name, "host": host, "port": port, "autoConnect": true}
 		save_btn.pressed.connect(func() -> void:
-			await client.add_server({
-				"name": str(cap_s.get("serverName", cap_s.get("ip", ""))),
-				"host": str(cap_s.get("ip", "127.0.0.1")),
-				"port": int(cap_s.get("port", 25545)),
-				"autoConnect": true,
-			})
+			if needs_password:
+				_lan_dlg.hide()
+				saved_server["passwordEnabled"] = true
+				_open_server_dialog(saved_server)
+				return
+			var added: Dictionary = await client.add_server(saved_server)
+			if not bool(added.get("ok", false)):
+				_lan_status_lbl.text = "保存服务器失败：" + str(added.get("error", ""))
+				return
 			await client.get_connections()
 			_lan_dlg.hide()
 		)
