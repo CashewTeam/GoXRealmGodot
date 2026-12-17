@@ -12,6 +12,8 @@ const MAX_WHEEL_STEPS_PER_FRAME: int = 6
 
 var grip_repositionable: bool = false
 var drag_target: XrSpatialUiPanel = null
+var manually_positioned := false
+var max_drag_below_head := 0.65
 
 var _pixel_size: Vector2i = Vector2i(512, 512)
 var _physical_size: Vector2 = Vector2(0.5, 0.5)

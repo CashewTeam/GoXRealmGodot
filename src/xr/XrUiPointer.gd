@@ -418,6 +418,7 @@ func _try_begin_drag(hit_panel: XrSpatialUiPanelScript, point: Vector3, state: D
 		return
 
 	var panel := hit_panel.drag_target if handle else hit_panel
+	panel.manually_positioned = true
 	var panel_xf := panel.global_transform if panel.is_inside_tree() else panel.transform
 	var origin: Vector3 = state["origin"]
 	_grip_drag_panel = panel
@@ -451,7 +452,7 @@ func _move_dragged_panel(state: Dictionary, hmd_pos: Vector3, dt: float) -> Vect
 	var center := anchor - current.basis * _drag_local
 	var facing := Basis(XrWatchPoseSolverScript.look_at_pos_z(center, hmd_pos))
 	var target := Transform3D(facing, anchor - facing * _drag_local)
-	target.origin.y = clampf(target.origin.y, hmd_pos.y - 0.65, hmd_pos.y + 0.65)
+	target.origin.y = clampf(target.origin.y, hmd_pos.y - panel.max_drag_below_head, hmd_pos.y + 0.65)
 	var alpha := clampf(1.0 - exp(-22.0 * maxf(dt, 0.016)), 0.25, 1.0)
 	var moved := current.interpolate_with(target, alpha)
 	if panel.is_inside_tree():

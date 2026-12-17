@@ -45,6 +45,7 @@ var _deck_panel: XrSpatialUiPanelScript = null
 var _main_menu_panel: XrSpatialUiPanelScript = null
 var _menu_handle: XrSpatialUiPanelScript
 var _keyboard_panel: XrSpatialUiPanelScript
+var _keyboard_handle: XrSpatialUiPanelScript
 var _keyboard: QuestKeyboard
 
 var _pill_btn: Button = null
@@ -133,25 +134,28 @@ func _ensure_rig_nodes() -> void:
 	)
 	_main_menu_panel.visible = false
 	add_child(_main_menu_panel)
-	_build_menu_handle(menu_size.y)
+	_menu_handle = _build_drag_handle(_main_menu_panel, "MainMenuHandle")
 
 	_keyboard_panel = XrSpatialUiPanelScript.new()
 	_keyboard_panel.name = "SpatialKeyboard"
+	# The keyboard starts lower than the main window's drag limit.
+	_keyboard_panel.max_drag_below_head = 1.4
 	_keyboard_panel.configure(Vector2i(1080, 400), Vector2(1.08, 0.40), 1.5 if quest else 1.0)
 	_keyboard_panel.visible = false
 	add_child(_keyboard_panel)
 	_keyboard = QuestKeyboard.new()
 	_keyboard_panel.mount_control(_keyboard)
+	_keyboard_handle = _build_drag_handle(_keyboard_panel, "KeyboardHandle")
 
 
-func _build_menu_handle(menu_height: float) -> void:
+func _build_drag_handle(panel: XrSpatialUiPanelScript, handle_name: String) -> XrSpatialUiPanelScript:
 	# Make the ray target taller than the visible bar to tolerate hand jitter.
-	_menu_handle = XrSpatialUiPanelScript.new()
-	_menu_handle.name = "MainMenuHandle"
-	_menu_handle.configure(Vector2i(420, 84), Vector2(0.42, 0.084))
-	_menu_handle.position = Vector3(0.0, -menu_height * 0.5 - 0.056, 0.006)
-	_menu_handle.drag_target = _main_menu_panel
-	_main_menu_panel.add_child(_menu_handle)
+	var handle := XrSpatialUiPanelScript.new()
+	handle.name = handle_name
+	handle.configure(Vector2i(420, 84), Vector2(0.42, 0.084))
+	handle.position = Vector3(0.0, -panel.get_physical_size().y * 0.5 - 0.056, 0.006)
+	handle.drag_target = panel
+	panel.add_child(handle)
 	var area := CenterContainer.new()
 	var bar := Panel.new()
 	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -163,7 +167,8 @@ func _build_menu_handle(menu_height: float) -> void:
 	area.add_child(bar)
 	area.mouse_entered.connect(func() -> void: bar.custom_minimum_size = Vector2(384, 24))
 	area.mouse_exited.connect(func() -> void: bar.custom_minimum_size = Vector2(344, 16))
-	_menu_handle.mount_control(area)
+	handle.mount_control(area)
+	return handle
 
 
 func _build_pill_ui() -> void:
@@ -464,12 +469,13 @@ func _sync_keyboard() -> void:
 		_keyboard_panel.visible = false
 		return
 
-	if on_menu:
+	if on_menu and not _keyboard_panel.manually_positioned:
 		var offset := Vector3(0, -_main_menu_panel.get_physical_size().y * 0.5 - 0.29, 0.16)
 		_keyboard_panel.transform = _main_menu_panel.transform.translated_local(offset)
 		_keyboard_panel.rotate_object_local(Vector3.RIGHT, deg_to_rad(-32.0))
-	elif _keyboard.target != field:
+	elif not on_menu and _keyboard.target != field:
 		# Keep the chat keyboard still while the user moves their wrist.
+		_keyboard_panel.manually_positioned = false
 		var yaw := Basis(Vector3.UP, _last_hmd_rot.get_euler().y)
 		_keyboard_panel.global_position = _last_hmd_pos + yaw * Vector3(0, -0.42, -0.94)
 		_keyboard_panel.global_basis = yaw * Basis(Vector3.RIGHT, deg_to_rad(-24.0))
@@ -480,14 +486,15 @@ func _sync_keyboard() -> void:
 func get_interactive_panels() -> Array[XrSpatialUiPanelScript]:
 	_ensure_rig_nodes()
 	var out: Array[XrSpatialUiPanelScript] = []
-	for p: XrSpatialUiPanelScript in [_pill_panel, _deck_panel, _main_menu_panel, _menu_handle, _keyboard_panel]:
-		if p != null and p.visible:
+	for p: XrSpatialUiPanelScript in [_pill_panel, _deck_panel, _main_menu_panel, _menu_handle, _keyboard_panel, _keyboard_handle]:
+		if p.visible and (p.drag_target == null or p.drag_target.visible):
 			out.append(p)
 	return out
 
 
 func recenter_main_menu(hmd_pos: Vector3, hmd_rot: Quaternion) -> void:
 	_ensure_rig_nodes()
+	_keyboard_panel.manually_positioned = false
 	var fwd := hmd_rot.normalized() * Vector3(0.0, 0.0, -1.0)
 	var flat_fwd := Vector3(fwd.x, 0.0, fwd.z)
 	if flat_fwd.length_squared() < 1e-6:
@@ -721,7 +728,6 @@ func _sync_panel_visibility() -> void:
 		_deck_panel.visible = _wrist_visible and _menu_expanded
 	if _main_menu_panel != null:
 		_main_menu_panel.visible = _main_menu_visible
-		_menu_handle.visible = _main_menu_visible
 	_sync_keyboard()
 
 

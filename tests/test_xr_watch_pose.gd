@@ -1379,6 +1379,30 @@ func _test_y_button_and_real_main_menu_trigger_click() -> bool:
 	if not _assert_true(keyboard in rig.get_interactive_panels(), "dialog focus opens spatial keyboard"):
 		return false
 	await process_frame
+	var handle := keyboard.get_node("KeyboardHandle") as SpatialPanelScript
+	var initial_keyboard := keyboard.global_position
+	var initial_menu := mm_panel.global_transform
+	var palm := Vector3(0.2, 1.3, -0.2)
+	var hand := {"tracked": true, "aim_origin": palm, "aim_forward": palm.direction_to(handle.global_position), "ext_pinch_pressed": true}
+	var drag_frame := {"hmd_pos": hmd_pos, "right_hand": hand}
+	var grab := ptr.update_from_tracking(drag_frame, rig.get_interactive_panels(), 0.016)
+	if not _assert_true(grab.grip_dragging and grab.hit_panel == keyboard, "pinching the lower bar captures only the keyboard"):
+		return false
+	if not _assert_vec3_near(keyboard.global_position, initial_keyboard, 0.01, "keyboard does not jump up to the window height limit"):
+		return false
+	hand.aim_origin = palm + Vector3.RIGHT * 0.35
+	for i in 12:
+		rig.update_from_tracking(frame, 0.016)
+		ptr.update_from_tracking(drag_frame, rig.get_interactive_panels(), 0.016)
+	hand.ext_pinch_pressed = false
+	ptr.update_from_tracking(drag_frame, rig.get_interactive_panels(), 0.016)
+	var dropped := keyboard.global_position
+	if not _assert_true(dropped.x > initial_keyboard.x + 0.3 and mm_panel.global_transform.is_equal_approx(initial_menu), "keyboard moves independently"):
+		return false
+	mm_panel.global_position.x -= 0.2
+	rig.update_from_tracking(frame, 0.016)
+	if not _assert_vec3_near(keyboard.global_position, dropped, 0.001, "moved keyboard stays put when window moves"):
+		return false
 	var key: Button = keyboard.get_mounted_control()._keys[0]
 	var uv := key.get_global_rect().get_center() / Vector2(keyboard.get_pixel_size())
 	var size := keyboard.get_physical_size()
@@ -1387,10 +1411,18 @@ func _test_y_button_and_real_main_menu_trigger_click() -> bool:
 	keyboard.dispatch_pointer(point, false, false, true)
 	if not _assert_true(worlds._srv_host_edit.text == "1", "space keyboard replaces selected dialog text"):
 		return false
+	worlds._srv_pwd_edit.grab_focus()
+	rig.update_from_tracking(frame, 0.016)
+	if not _assert_vec3_near(keyboard.global_position, dropped, 0.001, "switching fields preserves keyboard placement"):
+		return false
+	rig.recenter_main_menu(hmd_pos, Quaternion.IDENTITY)
+	rig.update_from_tracking(frame, 0.016)
+	if not _assert_vec3_near(keyboard.global_position, initial_keyboard, 0.001, "recentering restores keyboard below menu"):
+		return false
 	worlds._srv_dlg.hide()
 	await process_frame
 	rig.update_from_tracking(frame, 0.016)
-	if not _assert_true(keyboard not in rig.get_interactive_panels(), "closing dialog dismisses keyboard"):
+	if not _assert_true(keyboard not in rig.get_interactive_panels() and handle not in rig.get_interactive_panels(), "closing dialog dismisses keyboard and handle"):
 		return false
 
 	var unmounted := rig.unmount_main_menu()
