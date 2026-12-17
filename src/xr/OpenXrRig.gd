@@ -317,10 +317,17 @@ static func compute_ergonomic_hand_aim_local(
 	joints_local: Dictionary,
 	hmd_local_pos: Vector3,
 	hmd_local_rot: Quaternion,
-	is_left: bool
+	is_left: bool,
+	for_ui: bool = false
 ) -> Dictionary:
 	var aim_local_origin := Vector3.ZERO
-	if joints_local.has(XRHandTracker.HAND_JOINT_THUMB_TIP) and joints_local.has(XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP):
+	# The index knuckle stays on the palm as the fingertips close. Moving the
+	# origin also rotates the shoulder ray, amplifying tip motion at a distance.
+	if for_ui and joints_local.has(XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL):
+		aim_local_origin = _joint_origin(joints_local[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL])
+	elif for_ui and joints_local.has(XRHandTracker.HAND_JOINT_PALM):
+		aim_local_origin = _joint_origin(joints_local[XRHandTracker.HAND_JOINT_PALM])
+	elif joints_local.has(XRHandTracker.HAND_JOINT_THUMB_TIP) and joints_local.has(XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP):
 		var thumb_pos := _joint_origin(joints_local[XRHandTracker.HAND_JOINT_THUMB_TIP])
 		var index_pos := _joint_origin(joints_local[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP])
 		aim_local_origin = (thumb_pos + index_pos) * 0.5
@@ -438,6 +445,7 @@ func _sample_hand_side(
 		return empty
 
 	var aim_res := compute_ergonomic_hand_aim_local(joints_local, hmd_local_pos, hmd_local_rot, is_left)
+	var ui_aim := compute_ergonomic_hand_aim_local(joints_local, hmd_local_pos, hmd_local_rot, is_left, true)
 	var aim_local_origin: Vector3 = aim_res["origin"]
 	var aim_local_forward: Vector3 = aim_res["forward"]
 
@@ -450,6 +458,8 @@ func _sample_hand_side(
 		"joints_local": joints_local,
 		"aim_origin": aim_origin,
 		"aim_forward": aim_forward,
+		"ui_aim_origin": origin_xf * (ui_aim["origin"] as Vector3),
+		"ui_aim_forward": origin_rot * (ui_aim["forward"] as Vector3),
 		"aim_local_origin": aim_local_origin,
 		"aim_local_forward": aim_local_forward,
 		"ext_aim_valid": false,

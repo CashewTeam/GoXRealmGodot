@@ -55,6 +55,8 @@ func _run_all() -> void:
 		return
 	if not await _test_click_deadzone_and_slider_drag():
 		return
+	if not await _test_hand_pinch_target():
+		return
 	if not await _test_controller_and_hand_scrolling():
 		return
 	if not await _test_dual_hand_hover_switch_and_haptics():
@@ -485,6 +487,107 @@ func _test_click_deadzone_and_slider_drag() -> bool:
 	return true
 
 
+func _test_hand_pinch_target() -> bool:
+	var pointer := UiPointerScript.new()
+	var panel := SpatialPanelScript.new()
+	root.add_child(pointer)
+	root.add_child(panel)
+	panel.configure(Vector2i(1000, 600), Vector2(1.0, 0.6))
+	panel.position = Vector3.FORWARD
+	var ui := Control.new()
+	var button := Button.new()
+	button.position = Vector2(440, 282)
+	button.size = Vector2(120, 36)
+	ui.add_child(button)
+	var clicks := [0]
+	button.pressed.connect(func() -> void: clicks[0] += 1)
+	panel.mount_control(ui)
+	await process_frame
+	await process_frame
+
+	# At 1 m even a small downward rotation during closure misses a 36 px button.
+	var hand := {"tracked": true, "aim_origin": Vector3.ZERO, "aim_forward": Vector3.FORWARD}
+	var frame := {"right_hand": hand}
+	var dt := 1.0 / 90.0
+	var max_drift := 0.0
+	for i in range(10):
+		hand["ext_pinch_value"] = minf(1.0, i * 0.14)
+		hand["aim_forward"] = Vector3(0.0, -0.012 * i, -1.0).normalized()
+		pointer.update_from_tracking(frame, [panel], dt)
+		max_drift = maxf(max_drift, absf(pointer._reticle_inst.position.y))
+	await process_frame
+	hand["ext_pinch_value"] = 0.0
+	pointer.update_from_tracking(frame, [panel], dt)
+	await process_frame
+	print("Pinch test: drift=%.2f mm, clicks=%d" % [max_drift * 1000.0, clicks[0]])
+	if not _assert_near(max_drift, 0.0, 0.004, "closing the pinch keeps the visible target"):
+		return false
+	if not _assert_true(clicks[0] == 1, "pinch releases on the button aimed at before closure"):
+		return false
+
+	# A quick drag starting within the first few frames must still work.
+	hand["aim_forward"] = Vector3.FORWARD
+	for i in range(30):
+		pointer.update_from_tracking(frame, [panel], dt)
+	hand["ext_pinch_value"] = 1.0
+	pointer.update_from_tracking(frame, [panel], dt)
+	hand["aim_origin"] = Vector3(0.12, 0.0, 0.0)
+	for i in range(15):
+		pointer.update_from_tracking(frame, [panel], dt)
+	if not _assert_true(pointer._reticle_inst.position.x > 0.08, "intentional hand drag escapes pinch lock"):
+		return false
+	hand["ext_pinch_value"] = 0.0
+	pointer.update_from_tracking(frame, [panel], dt)
+	await process_frame
+	if not _assert_true(clicks[0] == 1, "dragging off the button cancels the click"):
+		return false
+
+	# Switch hands. A slower pinch on a moving wrist panel must stay on the
+	# same UI pixel even when the live ray would miss the panel on release.
+	frame = {"left_hand": hand}
+	hand["aim_origin"] = Vector3.ZERO
+	hand["ext_aim_valid"] = true
+	hand["ui_aim_forward"] = Vector3.RIGHT
+	var joints := {
+		XRHandTracker.HAND_JOINT_PALM: Vector3.BACK * 0.05,
+		XRHandTracker.HAND_JOINT_THUMB_TIP: Vector3.ZERO,
+		XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP: Vector3.UP * 0.065,
+	}
+	hand["joints_world"] = joints
+	for i in range(36):
+		var progress := float(i) / 35.0
+		joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP] = Vector3.UP * lerpf(0.065, 0.012, progress)
+		panel.position.x = 0.05 * progress
+		hand["aim_forward"] = Vector3(0.0, -0.08 * progress, -1.0).normalized()
+		pointer.update_from_tracking(frame, [panel], 1.0 / 72.0)
+	await process_frame
+	hand["aim_origin"] = Vector3.DOWN * 0.025
+	for i in range(12):
+		pointer.update_from_tracking(frame, [panel], 1.0 / 72.0)
+	joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP] = Vector3.UP * 0.028
+	hand["aim_forward"] = Vector3.DOWN
+	pointer.update_from_tracking(frame, [panel], 1.0 / 72.0)
+	joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP] = Vector3.UP * 0.055
+	pointer.update_from_tracking(frame, [panel], 1.0 / 72.0)
+	await process_frame
+	if not _assert_true(clicks[0] == 2, "slow left-hand pinch follows the moving panel through release"):
+		return false
+
+	joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP] = Vector3.UP * 0.04
+	hand["aim_forward"] = Vector3.FORWARD
+	pointer.update_from_tracking(frame, [panel], dt)
+	pointer.update_from_tracking({}, [panel], dt)
+	hand["aim_origin"] = Vector3.RIGHT * 0.2
+	joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP] = Vector3.UP * 0.01
+	pointer.update_from_tracking(frame, [panel], dt)
+	if not _assert_near(pointer._reticle_inst.position.x, 0.2, 0.001, "tracking loss discards the old pinch target"):
+		return false
+	pointer.queue_free()
+	panel.queue_free()
+	await process_frame
+	return true
+
+
 func _test_controller_and_hand_scrolling() -> bool:
 	var scene_root := Node3D.new()
 	root.add_child(scene_root)
@@ -767,6 +870,16 @@ func _test_ergonomic_hand_aim_helper() -> bool:
 	if not _assert_true(str(aim["aim_source"]) == "shoulder_palm_blend", "ergonomic aim blends shoulder and palm"):
 		return false
 	if not _assert_true((aim["forward"] as Vector3).z < -0.5 and is_equal_approx((aim["forward"] as Vector3).length(), 1.0), "ergonomic forward points forward & normalized"):
+		return false
+	var knuckle := Vector3(0.16, 1.35, -0.41)
+	joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_PHALANX_PROXIMAL] = knuckle
+	var hmd := Vector3(0.0, 1.6, 0.0)
+	var open := OpenXrRigScript.compute_ergonomic_hand_aim_local(joints, hmd, Quaternion.IDENTITY, false, true)
+	joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP] = Vector3(0.15, 1.32, -0.44)
+	var closed := OpenXrRigScript.compute_ergonomic_hand_aim_local(joints, hmd, Quaternion.IDENTITY, false, true)
+	if not _assert_vec3_near(closed["origin"], knuckle, 1e-5, "UI ray starts at the knuckle"):
+		return false
+	if not _assert_vec3_near(closed["forward"], open["forward"], 1e-5, "index flexion cannot tilt the UI ray"):
 		return false
 	return true
 

@@ -19,6 +19,11 @@ const HAND_PINCH_RELEASE_M: float = 0.032
 const HAND_MIDDLE_CONFLICT_M: float = 0.022
 const HAND_INDEX_CONFLICT_CLEAR_M: float = 0.026
 const HAND_PINCH_PREVIEW_START_M: float = 0.065
+const PINCH_PROGRESS_STEP := 0.07
+const PINCH_PREVIEW_SEC := 0.14
+const PINCH_SETTLE_SEC := 0.075
+const PINCH_DRAG_DISTANCE_M := 0.016
+const PINCH_DRAG_ANGLE_RAD := 0.035
 const EXT_PINCH_ENGAGE: float = 0.75
 const EXT_PINCH_RELEASE: float = 0.45
 const CONTROLLER_TRIGGER_ENGAGE: float = 0.55
@@ -42,6 +47,14 @@ var _xr_rig: Node = null
 var haptic_callback: Callable = Callable()
 
 var _locked_press_side: String = ""
+var _hand_hover_side := ""
+var _hand_hover_local := Vector3.ZERO
+var _pinch_progress := 0.0
+var _pinch_preview_left := 0.0
+var _pinch_locked := false
+var _pinch_settle_left := 0.0
+var _pinch_origin := Vector3.ZERO
+var _pinch_forward := Vector3.FORWARD
 var _grip_drag_panel: XrSpatialUiPanelScript = null
 var _grip_drag_side: String = ""
 var _grip_drag_distance: float = 1.35
@@ -185,6 +198,50 @@ func _raycast_panels(origin: Vector3, forward: Vector3, active_panels: Array) ->
 	return { "panel": best_panel, "hit": best_hit }
 
 
+func _stabilize_hand_hit(state: Dictionary, live_hit: Dictionary, dt: float) -> Dictionary:
+	# Capture the last visible point before finger flexion moves the aim pose.
+	# Keep it in panel space so a moving wrist menu carries the target with it.
+	var strength: float = state["pinch_strength"]
+	var origin: Vector3 = state["drag_origin"]
+	var forward: Vector3 = state["raw_forward"]
+	if state["just_pressed"]:
+		_pinch_locked = true
+		_pinch_origin = origin
+		_pinch_forward = forward
+		_pinch_progress = strength
+		_pinch_settle_left = PINCH_SETTLE_SEC
+		_pinch_preview_left = 0.0
+	elif not state["pressed"] and not state["just_released"]:
+		# Renew only on real progress. A slow pinch stays stable, while a
+		# half-closed resting hand can aim freely despite tracking noise.
+		_pinch_preview_left = maxf(0.0, _pinch_preview_left - dt)
+		if strength < _pinch_progress - PINCH_PROGRESS_STEP or strength < 0.04:
+			_pinch_progress = strength
+			_pinch_preview_left = 0.0
+		elif strength >= _pinch_progress + PINCH_PROGRESS_STEP:
+			_pinch_progress = strength
+			_pinch_preview_left = PINCH_PREVIEW_SEC
+
+	elif _pinch_locked and state["pressed"]:
+		# Measure dragging from the closed pose. Ignore the reverse deflection
+		# while the fingers separate but haven't crossed the release threshold.
+		_pinch_progress = maxf(_pinch_progress, strength)
+		var opening := strength < _pinch_progress - PINCH_PROGRESS_STEP
+		if not opening and origin.distance_to(_pinch_origin) > PINCH_DRAG_DISTANCE_M:
+			_pinch_locked = false
+		elif _pinch_settle_left > 0.0:
+			_pinch_forward = forward
+			_pinch_settle_left -= dt
+		elif not opening and forward.angle_to(_pinch_forward) > PINCH_DRAG_ANGLE_RAD:
+			_pinch_locked = false
+
+	if not _pinch_locked and _pinch_preview_left <= 0.0:
+		return live_hit
+	var panel_xf := _last_hit_panel.global_transform if _last_hit_panel.is_inside_tree() else _last_hit_panel.transform
+	var target := panel_xf * _hand_hover_local
+	return {"panel": _last_hit_panel, "hit": {"position": target, "local_point": _hand_hover_local}}
+
+
 func update_from_tracking(frame: Dictionary, panels: Array, dt: float) -> Dictionary:
 	_ensure_visuals()
 
@@ -217,10 +274,15 @@ func update_from_tracking(frame: Dictionary, panels: Array, dt: float) -> Dictio
 	var left_hit: Dictionary = _raycast_panels(left_state["origin"], left_state["forward"], active_panels) if bool(left_state["tracked"]) else {}
 	var right_hit: Dictionary = _raycast_panels(right_state["origin"], right_state["forward"], active_panels) if bool(right_state["tracked"]) else {}
 	var hits := { "left": left_hit, "right": right_hit }
+	var current: Dictionary = states[_active_side]
+	if _hand_hover_side == _active_side and current["input_mode"] == "hand" and _last_hit_panel in active_panels:
+		hits[_active_side] = _stabilize_hand_hit(current, hits[_active_side], dt)
 
+	var locked: Dictionary = states.get(_locked_press_side, {})
+	var releasing_hand: bool = locked.get("input_mode") == "hand" and locked["just_released"]
 	if _grip_drag_panel != null:
 		_active_side = _grip_drag_side
-	elif _locked_press_side != "" and bool((states[_locked_press_side] as Dictionary)["tracked"]) and bool((states[_locked_press_side] as Dictionary)["pressed"]):
+	elif not locked.is_empty() and locked["tracked"] and (locked["pressed"] or releasing_hand):
 		_active_side = _locked_press_side
 	else:
 		_locked_press_side = ""
@@ -268,6 +330,15 @@ func update_from_tracking(frame: Dictionary, panels: Array, dt: float) -> Dictio
 
 	var best: Dictionary = hits[_active_side]
 	var hit_panel: XrSpatialUiPanelScript = best.get("panel", null) if not best.is_empty() else null
+	if input_mode != "hand" or _hand_hover_side != _active_side or hit_panel != _last_hit_panel or just_released:
+		if just_released and _pinch_locked and hit_panel != null and input_mode == "hand":
+			# Resume smoothing from the visible cursor, not the deflected ray.
+			var target: Vector3 = best["hit"]["position"]
+			_smooth_state[_active_side]["forward"] = origin.direction_to(target)
+		_pinch_locked = false
+		_pinch_preview_left = 0.0
+		_pinch_progress = pinch_strength
+	_hand_hover_side = _active_side if input_mode == "hand" else ""
 
 	if _grip_drag_panel == null and input_mode == "controller" and hit_panel != null and hit_panel.grip_repositionable and grip_value >= GRIP_DRAG_ENGAGE:
 		_grip_drag_panel = hit_panel
@@ -318,6 +389,8 @@ func update_from_tracking(frame: Dictionary, panels: Array, dt: float) -> Dictio
 	if hit_panel != null:
 		var hit_info: Dictionary = best["hit"]
 		var hit_pos: Vector3 = hit_info.get("position", origin)
+		if input_mode == "hand":
+			_hand_hover_local = hit_info["local_point"]
 		if _last_hit_panel != hit_panel:
 			if _last_hit_panel != null and is_instance_valid(_last_hit_panel):
 				_last_hit_panel.clear_hover()
@@ -391,6 +464,9 @@ func _sample_side(frame: Dictionary, side: String, dt: float) -> Dictionary:
 	if bool(hand.get("tracked", false)):
 		var raw_origin: Vector3 = hand.get("aim_origin", Vector3.ZERO)
 		var raw_forward: Vector3 = hand.get("aim_forward", Vector3(0.0, 0.0, -1.0))
+		if not hand.get("ext_aim_valid", false):
+			raw_origin = hand.get("ui_aim_origin", raw_origin)
+			raw_forward = hand.get("ui_aim_forward", raw_forward)
 		var joints: Dictionary = hand.get("joints_world", {})
 		if raw_forward.length_squared() < 1e-6:
 			if joints.has(HAND_JOINT_WRIST) and joints.has(HAND_JOINT_MIDDLE_METACARPAL):
@@ -404,6 +480,10 @@ func _sample_side(frame: Dictionary, side: String, dt: float) -> Dictionary:
 			raw_forward = raw_forward.normalized()
 
 		var sm := _smooth_ray(side, "hand", raw_origin, raw_forward, dt)
+		# An OpenXR aim pose can follow the tips even when the palm is still.
+		var drag_origin := raw_origin
+		if joints.has(XRHandTracker.HAND_JOINT_PALM):
+			drag_origin = _joint_pos(joints[XRHandTracker.HAND_JOINT_PALM])
 		var pinched := bool(_hand_pinched.get(side, false))
 		var pinch_strength := 0.0
 		if joints.has(HAND_JOINT_THUMB_TIP) and joints.has(HAND_JOINT_INDEX_TIP):
@@ -418,6 +498,7 @@ func _sample_side(frame: Dictionary, side: String, dt: float) -> Dictionary:
 					middle_conflict = true
 			if middle_conflict:
 				pinched = false
+				pinch_strength = 0.0
 			else:
 				pinched = (index_dist < HAND_PINCH_RELEASE_M) if pinched else (index_dist < HAND_PINCH_ENGAGE_M)
 		elif hand.has("ext_pinch_pressed") or hand.has("ext_pinch_value"):
@@ -436,6 +517,8 @@ func _sample_side(frame: Dictionary, side: String, dt: float) -> Dictionary:
 			"input_mode": "hand",
 			"origin": sm["origin"],
 			"forward": sm["forward"],
+			"drag_origin": drag_origin,
+			"raw_forward": raw_forward,
 			"pressed": pinched,
 			"just_pressed": pinched and not prev_pressed,
 			"just_released": not pinched and prev_pressed,
@@ -473,6 +556,9 @@ func _joint_pos(joint_val: Variant) -> Vector3:
 
 
 func _clear_last_hover() -> void:
+	_hand_hover_side = ""
+	_pinch_locked = false
+	_pinch_preview_left = 0.0
 	if _last_hit_panel != null and is_instance_valid(_last_hit_panel):
 		_last_hit_panel.clear_hover()
 	_last_hit_panel = null
