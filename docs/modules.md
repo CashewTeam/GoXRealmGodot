@@ -35,6 +35,7 @@
 | 文件 | 职责与关键实现 |
 | :--- | :--- |
 | `src/avatar/VrmLoader.gd` | 基于 `godot-vrm` 从字节流运行时加载 VRM 0.x / 1.0，自动对齐角色朝向、修复多子网格形态键绑定、配置 SpringBone 动态骨重置 |
+| `src/rendering/GltfTextureMipmaps.gd` | PC、PCVR 和 Quest 共用的运行时贴图导入扩展。加载本地和远端 VRM、世界 GLB 时为内嵌 JPEG、PNG、WebP 生成 mipmap，线性过滤材质启用各向异性过滤，保留最近邻材质的采样方式。MToon 着色器在主色、阴影色和法线贴图上使用各向异性过滤。 |
 | `src/avatar/StickmanAvatar.gd` | 无模型或下载加载期间的轻量火柴人骨骼占位 |
 | `src/avatar/VrmAvatarController.gd` | 三层动作混合核心：`Layer 0`（VRMA / `CharacterAnimator`）+ `Layer 1`（外部 UDP VMC `upper_body` / `full` 或 OpenXR IK）+ `Layer 2`（自动眨眼、语音口型、手动与 Bot 表情混合） |
 | `src/avatar/CharacterAnimator.gd` & `characterAnimations.json` | JSON 数据驱动的 10 状态全身动作（站/走/跑/跳/蹲/趴）与 4 套手型 Smoothstep 过渡状态机 |

@@ -189,6 +189,7 @@ func show_photo_bubble(image_b64: String, mime_type: String = "image/jpeg", send
 	if err != OK or img.is_empty():
 		return false
 
+	img.generate_mipmaps()
 	var tex := ImageTexture.create_from_image(img)
 	_photo_mat.albedo_texture = tex
 

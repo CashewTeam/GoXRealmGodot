@@ -1,6 +1,7 @@
 class_name VrmLoader
 extends RefCounted
 
+const GltfTextureMipmaps = preload("res://src/rendering/GltfTextureMipmaps.gd")
 const VrmExtensionScript = preload("res://addons/vrm/vrm_extension.gd")
 const VrmConstantsScript = preload("res://addons/vrm/vrm_constants.gd")
 const VrmcVrmScript = preload("res://addons/vrm/1.0/VRMC_vrm.gd")
@@ -106,9 +107,10 @@ static func load_vrm_from_bytes(
 		state.set_additional_data(&"vrm/third_person_layers", LAYER_THIRD_PERSON)
 	else:
 		state.set_additional_data(&"vrm/head_hiding_method", VrmConstantsScript.HeadHidingSetting.IgnoreHeadHiding)
-	state.handle_binary_image = GLTFState.HANDLE_BINARY_EMBED_AS_UNCOMPRESSED
-
+	var mipmaps := GltfTextureMipmaps.new()
+	mipmaps.register_for(state)
 	var err := gltf.append_from_buffer(bytes, "", state, IMPORT_USE_NAMED_SKIN_BINDS)
+	GLTFDocument.unregister_gltf_document_extension(mipmaps)
 	var root: Node = null
 	if err == OK:
 		root = gltf.generate_scene(state)

@@ -125,6 +125,7 @@ static func _load_texture(res_path: String) -> Texture2D:
 	var img := Image.new()
 	if img.load_png_from_buffer(bytes) != OK:
 		return null
+	img.generate_mipmaps(res_path == NORMAL_PATH)
 	var tex := ImageTexture.create_from_image(img)
 	_tex_cache[res_path] = tex
 	return tex
@@ -195,6 +196,7 @@ func _try_build_official_model() -> bool:
 	var battery_tex := _load_texture(BATTERY_PATH)
 
 	var main_mat := StandardMaterial3D.new()
+	main_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	main_mat.albedo_color = Color.WHITE
 	if albedo_tex != null:
 		main_mat.albedo_texture = albedo_tex

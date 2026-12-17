@@ -335,6 +335,7 @@ class _HandDragIndicator:
 				else:
 					img.set_pixel(x, y, bg_color)
 
+		img.generate_mipmaps()
 		return ImageTexture.create_from_image(img)
 
 

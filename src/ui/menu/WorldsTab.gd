@@ -1253,6 +1253,7 @@ func _build_create_room_dialog() -> void:
 	UiTheme.style_panel(prev_frame, UiTheme.COL_MENU_SIDEBAR, UiTheme.COL_BORDER, 6, 2, 2)
 	cov_row.add_child(prev_frame)
 	_room_cover_preview = TextureRect.new()
+	_room_cover_preview.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	_room_cover_preview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_room_cover_preview.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	_room_cover_preview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1573,6 +1574,7 @@ func _refresh_cover_preview(path_raw: String) -> void:
 	if img == null or img.is_empty():
 		_room_cover_preview.texture = null
 		return
+	img.generate_mipmaps()
 	_room_cover_preview.texture = ImageTexture.create_from_image(img)
 
 

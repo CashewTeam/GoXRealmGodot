@@ -42,27 +42,26 @@ func _init() -> void:
 	call_deferred("_run_all")
 
 
-func _test_quest_world_textures(glb_path: String) -> bool:
-	var state := GLTFState.new()
-	state.handle_binary_image = GLTFState.HANDLE_BINARY_EMBED_AS_UNCOMPRESSED
-	var loader := UsdWorldSceneScript.QuestWorldTextures.new()
-	var err := loader.append_file(GLTFDocument.new(), glb_path, state)
-	if not _assert_true(err == OK, "Quest demo texture import failed: %d" % err):
-		return false
-	var textures := state.get_images()
+func _test_world_textures(scene: Node3D) -> bool:
+	var textures := {}
+	for mesh: MeshInstance3D in scene.find_children("*", "MeshInstance3D", true, false):
+		for surface in mesh.mesh.get_surface_count():
+			var material := mesh.get_active_material(surface) as BaseMaterial3D
+			if not _assert_true(material != null, "Missing classroom material"):
+				return false
+			var filter := BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+			if not _assert_true(material.texture_filter == filter, "Missing anisotropic filtering on " + material.resource_name):
+				return false
+			for slot in BaseMaterial3D.TEXTURE_MAX:
+				var texture := material.get_texture(slot)
+				if texture != null:
+					textures[texture] = true
 	if not _assert_true(not textures.is_empty(), "Demo must contain textures"):
 		return false
 	for texture in textures:
-		if not _assert_true(texture != null and texture.get_image().has_mipmaps(), "Missing mipmaps on a Quest classroom texture"):
+		if not _assert_true(texture.get_image().has_mipmaps(), "Missing classroom mipmaps on " + texture.resource_name):
 			return false
-	var materials := state.get_materials()
-	if not _assert_true(not materials.is_empty(), "Demo must contain materials"):
-		return false
-	for material in materials:
-		var filtered: bool = material is BaseMaterial3D and material.texture_filter == BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-		if not _assert_true(filtered, "Missing anisotropic filtering on a Quest classroom material"):
-			return false
-	print("Quest classroom mipmaps OK: %d textures" % textures.size())
+	print("Classroom mipmaps OK: %d textures" % textures.size())
 	return true
 
 
@@ -115,10 +114,6 @@ func _run_all() -> void:
 		_rm_dir_recursive(test_abs)
 		return
 
-	if not _test_quest_world_textures(glb_path):
-		_rm_dir_recursive(test_abs)
-		return
-
 	# Load reassembled GLB in UsdWorldScene
 	var scene_node := UsdWorldSceneScript.new()
 	root.add_child(scene_node)
@@ -136,6 +131,11 @@ func _run_all() -> void:
 		_rm_dir_recursive(test_abs)
 		return
 	if not _assert_true(scene_node.has_world_geometry(), "SpringClassroom has_world_geometry must be true"):
+		scene_node.queue_free()
+		_rm_dir_recursive(test_abs)
+		return
+
+	if not _test_world_textures(scene_node):
 		scene_node.queue_free()
 		_rm_dir_recursive(test_abs)
 		return

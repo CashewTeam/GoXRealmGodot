@@ -38,6 +38,32 @@ func _process(_delta: float) -> bool:
 	return false
 
 
+func _check_avatar_textures(avatar: VrmLoaderScript.LoadedVrmAvatar) -> bool:
+	var textures := {}
+	for mesh in avatar.mesh_instances:
+		for surface in mesh.mesh.get_surface_count():
+			var material := mesh.get_active_material(surface)
+			var texture: Texture2D
+			if material is ShaderMaterial:
+				texture = material.get_shader_parameter("_MainTex")
+			elif material is BaseMaterial3D:
+				texture = material.albedo_texture
+				if texture != null and material.texture_filter == BaseMaterial3D.TEXTURE_FILTER_LINEAR:
+					_fail("Avatar material skips mipmaps: " + material.resource_name)
+					return false
+			if texture != null and texture.get_size() != Vector2.ONE:
+				textures[texture] = true
+	if textures.is_empty():
+		_fail("No avatar textures found")
+		return false
+	for texture in textures:
+		if not texture.get_image().has_mipmaps():
+			_fail("Missing avatar mipmaps on " + texture.resource_name)
+			return false
+	print("Avatar mipmaps OK: %d main textures" % textures.size())
+	return true
+
+
 func _run_async() -> void:
 	if BuiltInVrmRegistry.BUILTIN_VRMS.size() != 2:
 		_fail("expected 2 built-in VRMs")
@@ -67,6 +93,9 @@ func _run_async() -> void:
 		var av = parsed["avatar"]
 		if av.skeleton == null or av.bone_indices.size() < 20:
 			_fail("unexpected bone count on %s: %d" % [spec["file_name"], av.bone_indices.size()])
+			return
+		if not _check_avatar_textures(av):
+			av.root.free()
 			return
 		av.root.free()
 

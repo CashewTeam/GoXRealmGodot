@@ -31,7 +31,7 @@ $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 
 MSAA 主要平滑模型轮廓。主菜单和腕上展开面板使用 [OpenXR 合成层](https://docs.godotengine.org/en/4.7/tutorials/xr/openxr_composition_layers.html)，分别以 1920 × 1200 和 780 × 1050 绘制。降低 3D 分辨率时，菜单和文字仍保持原有清晰度。不支持独立合成层时回退到 3D 面板。
 
-在春季教室等 USD 世界中，Quest 客户端解码 GLB 内嵌的 JPEG 和 PNG 时会生成多级渐远纹理（mipmap）。使用线性 mipmap 过滤的材质还会开启各向异性过滤，减少远处细纹的闪烁并保留斜视地板时的细节。这会增加进房时的加载时间和纹理内存占用。
+Quest、PC 和 PCVR 共用[模型贴图加载逻辑](modules.md)。客户端在加载 VRM 人物和 GLB 世界时生成多级渐远纹理（mipmap），减少远处细纹的闪烁。贴图层级会增加加载时间和纹理内存占用，尤其是在同一房间加载多个高分辨率人物时。
 
 100% 按 OpenXR 推荐的画面比例等比放大到单眼面板能容纳的最大尺寸。例如，Quest 2 的单眼面板为 1832 × 1920，推荐尺寸为 1440 × 1584 时，实际渲染为 1745 × 1920。读取不到面板尺寸时使用运行时推荐值。此设置只调整虚拟画面的分辨率，透视由系统合成。
 
