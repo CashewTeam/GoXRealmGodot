@@ -11,6 +11,10 @@ const ABOUT_GITHUB_URL := "https://github.com/CashewTeam/GoXRealm"
 const ABOUT_QQ_GROUP := "416141651"
 const ABOUT_BILIBILI_DISPLAY := "映像同好会"
 const ABOUT_BILIBILI_URL := "https://space.bilibili.com/9565289"
+const ABOUT_BILIBILI_YINGXIANG_AVATAR := "res://assets/ui/avatar_yingxiang.png"
+const ABOUT_BILIBILI_AOSAKAYUKI_DISPLAY := "青坂雪"
+const ABOUT_BILIBILI_AOSAKAYUKI_URL := "https://space.bilibili.com/443962"
+const ABOUT_BILIBILI_AOSAKAYUKI_AVATAR := "res://assets/ui/avatar_aosakayuki.png"
 
 signal video_settings_changed(settings: Dictionary)
 signal status_feedback(msg: String, is_err: bool)
@@ -802,18 +806,173 @@ func _build_about_section(parent: VBoxContainer) -> void:
 			status_feedback.emit("已复制交流群号：" + ABOUT_QQ_GROUP, false)
 	)
 
-	_add_about_info_row(
-		v,
-		"哔哩哔哩",
+	_add_about_bilibili_card(v)
+
+
+func _load_about_avatar_texture(res_path: String) -> Texture2D:
+	if ResourceLoader.exists(res_path):
+		var loaded := load(res_path)
+		if loaded is Texture2D:
+			return loaded as Texture2D
+	if FileAccess.file_exists(res_path):
+		var bytes := FileAccess.get_file_as_bytes(res_path)
+		if not bytes.is_empty():
+			var img := Image.new()
+			if img.load_png_from_buffer(bytes) == OK:
+				img.generate_mipmaps()
+				return ImageTexture.create_from_image(img)
+	return null
+
+
+func _make_circular_avatar_ring_box(bg_col: Color, border_col: Color) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg_col
+	sb.border_color = border_col
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(999)
+	sb.anti_aliasing = true
+	sb.anti_aliasing_size = 1.25
+	sb.content_margin_left = 2
+	sb.content_margin_right = 2
+	sb.content_margin_top = 2
+	sb.content_margin_bottom = 2
+	return sb
+
+
+func _add_about_bilibili_card(parent: VBoxContainer) -> void:
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	UiTheme.style_panel(card, UiTheme.COL_MENU_CARD, UiTheme.COL_BORDER, 10, 14, 12)
+	parent.add_child(card)
+
+	var outer_v := VBoxContainer.new()
+	outer_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	outer_v.add_theme_constant_override("separation", 10)
+	card.add_child(outer_v)
+
+	var hdr_h := HBoxContainer.new()
+	hdr_h.add_theme_constant_override("separation", 8)
+	outer_v.add_child(hdr_h)
+
+	var title_lbl := Label.new()
+	title_lbl.text = "哔哩哔哩"
+	title_lbl.add_theme_font_size_override("font_size", 13)
+	title_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_h.add_child(title_lbl)
+
+	var hint_lbl := Label.new()
+	hint_lbl.text = "点击头像打开主页"
+	hint_lbl.add_theme_font_size_override("font_size", 11)
+	hint_lbl.add_theme_color_override("font_color", UiTheme.COL_TERTIARY)
+	hdr_h.add_child(hint_lbl)
+
+	var creators_row := HBoxContainer.new()
+	creators_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	creators_row.add_theme_constant_override("separation", 12)
+	outer_v.add_child(creators_row)
+
+	_add_bilibili_creator_item(
+		creators_row,
 		ABOUT_BILIBILI_DISPLAY,
 		ABOUT_BILIBILI_URL,
-		"打开链接",
-		func() -> void: OS.shell_open(ABOUT_BILIBILI_URL),
-		"复制",
-		func() -> void:
-			DisplayServer.clipboard_set(ABOUT_BILIBILI_URL)
-			status_feedback.emit("已复制哔哩哔哩主页地址", false)
+		ABOUT_BILIBILI_YINGXIANG_AVATAR
 	)
+	_add_bilibili_creator_item(
+		creators_row,
+		ABOUT_BILIBILI_AOSAKAYUKI_DISPLAY,
+		ABOUT_BILIBILI_AOSAKAYUKI_URL,
+		ABOUT_BILIBILI_AOSAKAYUKI_AVATAR
+	)
+
+
+func _add_bilibili_creator_item(
+	parent: HBoxContainer,
+	creator_name: String,
+	space_url: String,
+	avatar_res_path: String
+) -> void:
+	var item_card := PanelContainer.new()
+	item_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	UiTheme.style_panel(item_card, Color(1.0, 1.0, 1.0, 0.035), UiTheme.COL_BORDER, 10, 12, 10)
+	parent.add_child(item_card)
+
+	var row := HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("separation", 12)
+	item_card.add_child(row)
+
+	var norm_ring := _make_circular_avatar_ring_box(Color(1.0, 1.0, 1.0, 0.04), UiTheme.COL_BORDER_STRONG)
+	var hover_ring := _make_circular_avatar_ring_box(
+		Color(UiTheme.COL_ACCENT.r, UiTheme.COL_ACCENT.g, UiTheme.COL_ACCENT.b, 0.16),
+		UiTheme.COL_ACCENT_HOVER
+	)
+
+	var avatar_frame := PanelContainer.new()
+	avatar_frame.custom_minimum_size = Vector2(60, 60)
+	avatar_frame.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	avatar_frame.add_theme_stylebox_override("panel", norm_ring)
+	row.add_child(avatar_frame)
+
+	var avatar_tex := TextureRect.new()
+	avatar_tex.custom_minimum_size = Vector2(56, 56)
+	avatar_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	avatar_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	avatar_tex.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	avatar_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tex := _load_about_avatar_texture(avatar_res_path)
+	if tex != null:
+		avatar_tex.texture = tex
+	avatar_frame.add_child(avatar_tex)
+
+	var avatar_btn := Button.new()
+	avatar_btn.name = "BilibiliAvatarBtn"
+	avatar_btn.focus_mode = Control.FOCUS_NONE
+	avatar_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	avatar_btn.tooltip_text = "打开 %s 的哔哩哔哩主页 (%s)" % [creator_name, space_url]
+	var empty_box := StyleBoxEmpty.new()
+	for sb_key in ["normal", "hover", "pressed", "disabled", "focus"]:
+		avatar_btn.add_theme_stylebox_override(sb_key, empty_box)
+	avatar_btn.mouse_entered.connect(func() -> void:
+		avatar_frame.add_theme_stylebox_override("panel", hover_ring)
+	)
+	avatar_btn.mouse_exited.connect(func() -> void:
+		avatar_frame.add_theme_stylebox_override("panel", norm_ring)
+	)
+	avatar_btn.pressed.connect(func() -> void:
+		OS.shell_open(space_url)
+	)
+	avatar_frame.add_child(avatar_btn)
+
+	var info_v := VBoxContainer.new()
+	info_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info_v.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	info_v.add_theme_constant_override("separation", 2)
+	row.add_child(info_v)
+
+	var name_lbl := Label.new()
+	name_lbl.text = creator_name
+	name_lbl.add_theme_font_size_override("font_size", 14)
+	name_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT)
+	name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	info_v.add_child(name_lbl)
+
+	var url_lbl := Label.new()
+	url_lbl.text = space_url
+	url_lbl.add_theme_font_size_override("font_size", 11)
+	url_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	url_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	info_v.add_child(url_lbl)
+
+	var copy_btn := Button.new()
+	copy_btn.text = "复制"
+	copy_btn.add_theme_font_size_override("font_size", 11)
+	copy_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	copy_btn.pressed.connect(func() -> void:
+		DisplayServer.clipboard_set(space_url)
+		status_feedback.emit("已复制 %s 主页地址" % creator_name, false)
+	)
+	row.add_child(copy_btn)
 
 
 func _add_about_info_row(

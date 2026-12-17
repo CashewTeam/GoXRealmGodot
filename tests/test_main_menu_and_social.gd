@@ -225,6 +225,28 @@ func _test_menu_layout_and_social_ui() -> bool:
 		host.queue_free()
 		if created_st: st.queue_free()
 		return false
+
+	# Verify SettingsTab About section renders both Bilibili creators with loaded circular avatar textures & clickable avatar buttons
+	menu.select_tab("settings")
+	menu._settings_tab.select_section("about")
+	await process_frame
+	var about_sec: Control = menu._settings_tab._sections.get("about", null)
+	var about_txt := _collect_label_text(about_sec) if about_sec != null else ""
+	var about_avatar_btns := _count_named_buttons_with_cursor(about_sec, "BilibiliAvatarBtn", Control.CURSOR_POINTING_HAND)
+	var about_loaded_tex := _count_loaded_textures(about_sec)
+	if not _assert_true(
+		("映像同好会" in about_txt)
+		and ("https://space.bilibili.com/9565289" in about_txt)
+		and ("青坂雪" in about_txt)
+		and ("https://space.bilibili.com/443962" in about_txt)
+		and about_txt.count("点击头像") == 1
+		and about_avatar_btns == 2
+		and about_loaded_tex >= 3,
+		"SettingsTab About section missing Bilibili creators, repeated hint, or missing circular avatar textures/buttons: txt=%s btns=%d tex=%d" % [about_txt, about_avatar_btns, about_loaded_tex]
+	):
+		host.queue_free()
+		if created_st: st.queue_free()
+		return false
 	st.apply_embedded_status({
 		"running": true,
 		"port": 25545,
@@ -367,6 +389,28 @@ func _collect_button_text(node: Node) -> Array[String]:
 	for ch in node.get_children():
 		acc.append_array(_collect_button_text(ch))
 	return acc
+
+
+func _count_named_buttons_with_cursor(node: Node, target_name: String, cursor: Control.CursorShape) -> int:
+	if node == null:
+		return 0
+	var cnt := 0
+	if node is Button and str(node.name).begins_with(target_name) and (node as Control).mouse_default_cursor_shape == cursor:
+		cnt += 1
+	for ch in node.get_children():
+		cnt += _count_named_buttons_with_cursor(ch, target_name, cursor)
+	return cnt
+
+
+func _count_loaded_textures(node: Node) -> int:
+	if node == null:
+		return 0
+	var cnt := 0
+	if node is TextureRect and (node as TextureRect).texture != null:
+		cnt += 1
+	for ch in node.get_children():
+		cnt += _count_loaded_textures(ch)
+	return cnt
 
 
 func _room_card_has_button(rooms_box: Node, title_substr: String, btn_text: String) -> int:
