@@ -20,7 +20,10 @@ const HAND_MIDDLE_CONFLICT_M: float = 0.022
 const HAND_INDEX_CONFLICT_CLEAR_M: float = 0.026
 const HAND_PINCH_PREVIEW_START_M: float = 0.065
 const PINCH_PROGRESS_STEP := 0.07
-const PINCH_PREVIEW_SEC := 0.14
+const PINCH_PREVIEW_SEC := 0.085
+const PINCH_PREVIEW_MAX_SPEED := 0.022 # metres/second at one metre
+const PINCH_PREVIEW_PALM_M := 0.006
+const PINCH_PREVIEW_SIDE_RAD := 0.007
 const PINCH_SETTLE_SEC := 0.075
 const PINCH_DRAG_DISTANCE_M := 0.016
 const PINCH_DRAG_ANGLE_RAD := 0.035
@@ -165,21 +168,35 @@ func _smooth_ray(side: String, mode: String, raw_origin: Vector3, raw_forward: V
 
 	var prev_origin: Vector3 = st["origin"]
 	var prev_fwd: Vector3 = (st["forward"] as Vector3).normalized()
-	var ang_rad := prev_fwd.angle_to(norm_fwd)
-	var lin_m := prev_origin.distance_to(raw_origin)
+	var hand := mode == "hand"
+	var filtered_origin: Vector3 = st.get("filtered_origin", prev_origin)
+	var filtered_fwd: Vector3 = st.get("filtered_forward", prev_fwd)
+	var ang_rad := filtered_fwd.angle_to(norm_fwd)
+	var lin_m := filtered_origin.distance_to(raw_origin)
 	var t_fast := clampf(maxf(ang_rad / 0.08, lin_m / 0.03), 0.0, 1.0)
-	var rate := lerpf(12.0, 38.0, t_fast)
-	var alpha := clampf(1.0 - exp(-rate * clampf(dt, 0.0, 0.05)), 0.0, 1.0)
-
-	var sm_origin := prev_origin.lerp(raw_origin, alpha)
-	var sm_fwd := prev_fwd.slerp(norm_fwd, alpha).normalized() if prev_fwd.dot(norm_fwd) > -0.99 else prev_fwd.lerp(norm_fwd, alpha).normalized()
-	_smooth_state[side] = {
-		"valid": true,
-		"mode": mode,
-		"origin": sm_origin,
-		"forward": sm_fwd,
-	}
-	return { "origin": sm_origin, "forward": sm_fwd }
+	var rate := lerpf(28.0, 56.0, t_fast) if hand else lerpf(12.0, 38.0, t_fast)
+	var alpha := 1.0 - exp(-rate * minf(dt, 0.05))
+	filtered_origin = filtered_origin.lerp(raw_origin, alpha)
+	if filtered_fwd.dot(norm_fwd) > -0.99:
+		filtered_fwd = filtered_fwd.slerp(norm_fwd, alpha).normalized()
+	else:
+		filtered_fwd = filtered_fwd.lerp(norm_fwd, alpha).normalized()
+	var sm_origin := filtered_origin
+	var sm_fwd := filtered_fwd
+	var previous_speed := float(st.get("speed", 0.0))
+	if hand:
+		# Hand samples often repeat across display frames. Filter the tracking
+		# step and its response separately to smooth the speed as well as pose.
+		st["filtered_origin"] = filtered_origin
+		st["filtered_forward"] = filtered_fwd
+		sm_origin = prev_origin.lerp(filtered_origin, alpha)
+		sm_fwd = prev_fwd.lerp(filtered_fwd, alpha).normalized()
+		# Require sustained motion, but allow a pinch as soon as the ray stops.
+		var speed := maxf(prev_origin.distance_to(sm_origin), prev_fwd.angle_to(sm_fwd)) / dt
+		st["speed"] = minf(speed, lerpf(previous_speed, speed, 1.0 - exp(-24.0 * dt)))
+	st["origin"] = sm_origin
+	st["forward"] = sm_fwd
+	return {"origin": sm_origin, "forward": sm_fwd, "previous_speed": previous_speed}
 
 
 func _raycast_panels(origin: Vector3, forward: Vector3, active_panels: Array) -> Dictionary:
@@ -215,13 +232,21 @@ func _stabilize_hand_hit(state: Dictionary, live_hit: Dictionary, dt: float) -> 
 		_pinch_settle_left = PINCH_SETTLE_SEC
 		_pinch_preview_left = 0.0
 	elif not state["pressed"] and not state["just_released"]:
-		# Renew only on real progress. A slow pinch stays stable, while a
-		# half-closed resting hand can aim freely despite tracking noise.
+		# A few millimetres of fingertip noise must not stop a moving ray.
+		# Use speed from before the closing motion so pinch deflection itself
+		# cannot disqualify a click on a stationary target.
 		_pinch_preview_left = maxf(0.0, _pinch_preview_left - dt)
-		if strength < _pinch_progress - PINCH_PROGRESS_STEP or strength < 0.04:
-			_pinch_progress = strength
+		var sweeping: bool = state["previous_speed"] > PINCH_PREVIEW_MAX_SPEED
+		if _pinch_preview_left > 0.0:
+			var sideways := absf(forward.cross(_pinch_forward).y)
+			sweeping = origin.distance_to(_pinch_origin) > PINCH_PREVIEW_PALM_M or sideways > PINCH_PREVIEW_SIDE_RAD
+		if sweeping or strength < _pinch_progress - PINCH_PROGRESS_STEP or strength < 0.04:
+			_pinch_progress = 0.0 if strength < 0.04 else strength
 			_pinch_preview_left = 0.0
 		elif strength >= _pinch_progress + PINCH_PROGRESS_STEP:
+			if _pinch_preview_left <= 0.0:
+				_pinch_origin = origin
+				_pinch_forward = forward
 			_pinch_progress = strength
 			_pinch_preview_left = PINCH_PREVIEW_SEC
 
@@ -337,7 +362,10 @@ func update_from_tracking(frame: Dictionary, panels: Array, dt: float) -> Dictio
 		if just_released and _pinch_locked and hit_panel != null and input_mode == "hand":
 			# Resume smoothing from the visible cursor, not the deflected ray.
 			var target: Vector3 = best["hit"]["position"]
-			_smooth_state[_active_side]["forward"] = origin.direction_to(target)
+			var direction := origin.direction_to(target)
+			_smooth_state[_active_side]["forward"] = direction
+			_smooth_state[_active_side]["filtered_forward"] = direction
+			_smooth_state[_active_side]["speed"] = 0.0
 		_pinch_locked = false
 		_pinch_preview_left = 0.0
 		_pinch_progress = pinch_strength
@@ -554,6 +582,7 @@ func _sample_side(frame: Dictionary, side: String, dt: float) -> Dictionary:
 			"forward": sm["forward"],
 			"drag_origin": drag_origin,
 			"raw_forward": raw_forward,
+			"previous_speed": sm.get("previous_speed", 0.0),
 			"pressed": pinched,
 			"just_pressed": pinched and not prev_pressed,
 			"just_released": not pinched and prev_pressed,

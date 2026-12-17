@@ -57,6 +57,9 @@ func _run_all() -> void:
 		return
 	if not await _test_click_deadzone_and_slider_drag():
 		return
+	for step_m: float in [0.006, 0.0005]:
+		if not await _test_hand_sweep(step_m):
+			return
 	if not await _test_hand_pinch_target():
 		return
 	if not await _test_controller_and_hand_scrolling():
@@ -593,6 +596,39 @@ func _test_click_deadzone_and_slider_drag() -> bool:
 	await process_frame
 	await process_frame
 	return true
+
+
+func _test_hand_sweep(step_m: float) -> bool:
+	var pointer := UiPointerScript.new()
+	var panel := SpatialPanelScript.new()
+	root.add_child(pointer)
+	root.add_child(panel)
+	panel.configure(Vector2i(1000, 600), Vector2(1.0, 0.6))
+	panel.position = Vector3.FORWARD
+	var joints := {XRHandTracker.HAND_JOINT_THUMB_TIP: Vector3.ZERO}
+	var hand := {"tracked": true, "aim_origin": Vector3.ZERO, "joints_world": joints}
+	var frame := {"right_hand": hand}
+	var previous_x := 0.0
+	var min_step := INF
+	var max_step := 0.0
+	# Sweep at 1 m. A relaxed hand can change finger spacing
+	# by several millimetres without intending to click.
+	for i in range(90):
+		var spacing := 0.0515 + 0.004 * sin(i * 0.5)
+		joints[XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP] = Vector3.UP * spacing
+		hand["aim_forward"] = Vector3((i - 45) * step_m, 0.0, -1.0).normalized()
+		pointer.update_from_tracking(frame, [panel], 1.0 / 72.0)
+		var x := pointer._reticle_inst.position.x
+		if i >= 16:
+			min_step = minf(min_step, x - previous_x)
+			max_step = maxf(max_step, x - previous_x)
+		previous_x = x
+	pointer.queue_free()
+	panel.queue_free()
+	await process_frame
+	if not _assert_true(min_step > step_m * 0.5, "finger spacing noise must not freeze a moving ray"):
+		return false
+	return _assert_true(max_step < step_m * 1.5, "hand ray must not jump to catch up after a freeze")
 
 
 func _test_hand_pinch_target() -> bool:
