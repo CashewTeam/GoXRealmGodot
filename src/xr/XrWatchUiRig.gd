@@ -20,6 +20,8 @@ signal exit_xr_requested()
 const HAND_JOINT_WRIST: int = 1
 const MAIN_MENU_DISTANCE_M: float = 1.35
 const MAIN_MENU_HEIGHT_OFFSET_M: float = -0.05
+const HAND_RAISE_SEC := 0.16
+const HAND_HIDE_GRACE_SEC := 0.14
 
 enum AnchorSource {
 	NONE,
@@ -30,6 +32,7 @@ enum AnchorSource {
 
 var force_head_fallback: bool = false
 var auto_head_fallback_when_expanded: bool = true
+var quest_hand_raise: bool = OS.has_feature("quest")
 
 var _solver_config := XrWatchPoseSolverScript.new()
 
@@ -58,6 +61,8 @@ var _main_menu_needs_placement: bool = false
 var _locomotion_mode: int = 0 # 0 = Continuous, 1 = Teleport
 
 var _wrist_visible: bool = false
+var _raise_time := 0.0
+var _hide_grace := 0.0
 var _has_initialized_root: bool = false
 var _current_root_pos: Vector3 = Vector3.ZERO
 var _last_anchor_source: int = AnchorSource.NONE
@@ -318,6 +323,9 @@ func unmount_main_menu() -> Control:
 
 
 func set_in_room(in_room: bool) -> void:
+	if _in_room != in_room:
+		_raise_time = 0.0
+		_hide_grace = 0.0
 	_in_room = in_room
 	_update_pill_label()
 
@@ -344,6 +352,11 @@ func set_menu_expanded(expanded: bool) -> void:
 	_menu_expanded = expanded
 	if expanded:
 		_wrist_visible = true
+	elif quest_hand_raise and _in_room and _last_anchor_source == AnchorSource.HAND_WRIST:
+		# Recheck the hand pose before showing the pill again after closing the deck.
+		_wrist_visible = false
+		_raise_time = 0.0
+		_hide_grace = 0.0
 	_sync_panel_visibility()
 	watch_expanded_changed.emit(_menu_expanded)
 
@@ -474,6 +487,23 @@ func update_from_tracking(frame: Dictionary, dt: float) -> void:
 
 	var left_hand: Dictionary = frame.get("left_hand", {})
 	var wrist_pose := _extract_valid_wrist_pose(left_hand)
+	var quest_watch := quest_hand_raise and _in_room and not force_head_fallback
+	if quest_watch and wrist_pose.is_empty():
+		# The EXT profile can have a hand pose before the skeleton is available.
+		if left_hand.get("tracked", false) and left_hand.get("ext_aim_valid", false):
+			wrist_pose = {"position": left_hand["aim_origin"], "rotation": Quaternion.IDENTITY}
+		elif left_ctrl_tracked and left_ctrl.get("hand_interaction", false):
+			wrist_pose = {"position": left_ctrl["grip_pos"], "rotation": Quaternion.IDENTITY}
+
+	var using_controller := left_ctrl_tracked and wrist_pose.is_empty()
+	if not quest_watch or _main_menu_visible or _menu_expanded or using_controller:
+		_raise_time = 0.0
+		_hide_grace = 0.0
+	elif wrist_pose.is_empty():
+		_raise_time = 0.0
+		_hide_grace = maxf(0.0, _hide_grace - dt)
+		if _hide_grace > 0.0:
+			return
 
 	var next_pos := _current_root_pos
 	var next_rot := Quaternion.IDENTITY
@@ -499,6 +529,12 @@ func update_from_tracking(frame: Dictionary, dt: float) -> void:
 		next_pos = res["root_position"]
 		next_rot = res["root_rotation"]
 		next_vis = bool(res["visible"])
+		if quest_watch and not _menu_expanded:
+			next_vis = not _main_menu_visible and _update_hand_raise(wrist_pose, hmd_pos, hmd_rot, dt)
+			if next_vis and not _wrist_visible:
+				# Start at the raised wrist, without smoothing up from the user's side.
+				next_pos = wrist_pos
+				next_rot = XrWatchPoseSolverScript.look_at_neg_z(next_pos, hmd_pos)
 		next_source = AnchorSource.HAND_WRIST
 	elif not force_head_fallback and left_ctrl_tracked:
 		var grip_pos: Vector3 = left_ctrl.get("grip_pos", Vector3.ZERO)
@@ -554,9 +590,49 @@ func update_from_tracking(frame: Dictionary, dt: float) -> void:
 	_sync_panel_visibility()
 
 
+func _update_hand_raise(wrist_pose: Dictionary, hmd_pos: Vector3, hmd_rot: Quaternion, dt: float) -> bool:
+	var wrist_pos: Vector3 = wrist_pose["position"]
+	var offset := wrist_pos - hmd_pos
+	var view_pos := hmd_rot.inverse() * offset
+	var alignment := view_pos.normalized().dot(Vector3.FORWARD)
+	var raised := (
+		offset.y >= -0.31 and offset.y <= 0.15
+		and view_pos.z < -0.20 and view_pos.x < 0.14
+		and view_pos.length() <= 0.60
+		and alignment >= cos(deg_to_rad(42.0))
+	)
+	# A watch check points the left hand across the body. Use the knuckle
+	# instead of the fingertip so curling the fingers doesn't move this axis.
+	var joints: Dictionary = wrist_pose.get("joints", {})
+	var knuckle: Variant = joints.get(
+		XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_PROXIMAL,
+		joints.get(XRHandTracker.HAND_JOINT_PALM)
+	)
+	if knuckle is Transform3D:
+		var hand_direction := wrist_pos.direction_to((knuckle as Transform3D).origin)
+		var across := hand_direction.dot(hmd_rot * Vector3.RIGHT)
+		raised = raised and across >= (0.40 if _hide_grace > 0.0 else 0.55)
+	else:
+		# EXT aim alone has no reliable wrist axis. Require a close, centered pose.
+		raised = raised and offset.y >= -0.23 and view_pos.length() <= 0.48
+		raised = raised and alignment >= cos(deg_to_rad(30.0))
+
+	if raised:
+		_raise_time += dt
+		if _hide_grace > 0.0 or _raise_time >= HAND_RAISE_SEC:
+			_hide_grace = HAND_HIDE_GRACE_SEC
+	else:
+		_raise_time = 0.0
+		_hide_grace = maxf(0.0, _hide_grace - dt)
+	return _hide_grace > 0.0
+
+
 func _sync_panel_visibility() -> void:
 	if _pill_panel != null:
-		_pill_panel.visible = _wrist_visible and (not _menu_expanded)
+		var show_pill := _wrist_visible and not _menu_expanded
+		if OS.is_debug_build() and quest_hand_raise and _in_room and show_pill != _pill_panel.visible:
+			print("[Quest] Wrist menu visible" if show_pill else "[Quest] Wrist menu hidden")
+		_pill_panel.visible = show_pill
 	if _deck_panel != null:
 		_deck_panel.visible = _wrist_visible and _menu_expanded
 	if _main_menu_panel != null:
@@ -581,4 +657,5 @@ func _extract_valid_wrist_pose(left_hand: Dictionary) -> Dictionary:
 	return {
 		"position": tf.origin,
 		"rotation": rot.normalized(),
+		"joints": joints,
 	}

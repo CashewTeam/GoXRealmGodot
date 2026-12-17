@@ -49,6 +49,8 @@ func _run_all() -> void:
 		return
 	if not _test_left_controller_grip_to_wrist():
 		return
+	if not await _test_quest_in_room_wrist_raise():
+		return
 	if not await _test_spatial_panel_mapping_and_mount():
 		return
 	if not await _test_analytic_ray_intersection():
@@ -276,6 +278,110 @@ func _test_left_controller_grip_to_wrist() -> bool:
 		return false
 	if not _assert_true(bool(watch_step["visible"]), "watch-check controller shows watch"):
 		return false
+	return true
+
+
+func _test_quest_in_room_wrist_raise() -> bool:
+	var rig := WatchRigScript.new()
+	root.add_child(rig)
+	rig.quest_hand_raise = true
+	rig.set_in_room(true)
+	var hmd := Vector3(2.0, 1.6, -3.0)
+	var facing := Quaternion(Vector3.UP, PI * 0.5)
+	var raised := hmd + facing * Vector3(-0.19, -0.25, -0.39)
+	var wrist := Transform3D(Basis(facing), raised)
+	var joints := {XRHandTracker.HAND_JOINT_WRIST: wrist}
+	var hand := {"tracked": true, "joints_world": joints}
+	var frame := {"hmd_tracked": true, "hmd_pos": hmd, "hmd_rot": facing, "left_hand": hand}
+	var dt := 1.0 / 72.0
+	var pill := rig.get_pill_panel()
+	var middle := XRHandTracker.HAND_JOINT_MIDDLE_FINGER_PHALANX_PROXIMAL
+	var straight := Transform3D(Basis(facing), raised + facing * Vector3.FORWARD * 0.08)
+	var across := Transform3D(Basis(facing), raised + facing * Vector3.RIGHT * 0.08)
+	joints[middle] = straight
+	for i in range(36):
+		rig.update_from_tracking(frame, dt)
+	if not _assert_true(not pill.visible, "holding the hand straight out must not summon the watch"):
+		return false
+	joints[middle] = across
+	for i in range(18):
+		rig.update_from_tracking(frame, dt)
+	if not _assert_true(pill.is_visible_in_tree(), "Quest: a raised left wrist need not match the preset rotation"):
+		return false
+	if not _assert_true(pill.global_position.distance_to(raised) < 0.13, "watch button anchored near raised wrist"):
+		return false
+	joints[middle] = straight
+	for i in range(36):
+		rig.update_from_tracking(frame, dt)
+	if not _assert_true(not pill.visible, "turning the hand away hides the button without dropping the arm"):
+		return false
+	var resting := hmd + facing * Vector3(-0.12, -0.36, -0.34)
+	joints[XRHandTracker.HAND_JOINT_WRIST] = Transform3D(Basis(facing), resting)
+	joints[middle] = Transform3D(Basis(facing), resting + facing * Vector3.RIGHT * 0.08)
+	for i in range(36):
+		rig.update_from_tracking(frame, dt)
+	if not _assert_true(not pill.visible, "resting across the chest must not summon the watch"):
+		return false
+	joints[XRHandTracker.HAND_JOINT_WRIST] = wrist
+	joints[middle] = across
+	for i in range(18):
+		rig.update_from_tracking(frame, dt)
+	hand["tracked"] = false
+	rig.update_from_tracking(frame, dt)
+	if not _assert_true(pill.visible, "one missing hand sample must not hide the watch"):
+		return false
+	for i in range(20):
+		rig.update_from_tracking(frame, dt)
+	if not _assert_true(not pill.visible, "watch hides after tracking loss"):
+		return false
+
+	# Quest may expose just the EXT hand interaction pose through the controller tracker.
+	var pose := {"tracked": true, "hand_interaction": true, "grip_pos": hmd + facing * Vector3(-0.12, -0.15, -0.57), "grip_rot": facing}
+	frame["left_controller"] = pose
+	for i in range(36):
+		rig.update_from_tracking(frame, dt)
+	if not _assert_true(not pill.visible, "extended EXT hand alone must not summon the watch"):
+		return false
+	pose["grip_pos"] = hmd + facing * Vector3(-0.12, -0.15, -0.38)
+	for i in range(18):
+		rig.update_from_tracking(frame, dt)
+	if not _assert_true(pill.visible, "Quest: EXT hand pose alone can raise the watch"):
+		return false
+	var pointer := UiPointerScript.new()
+	root.add_child(pointer)
+	var ray_origin := hmd + facing * Vector3(0.12, -0.18, -0.10)
+	var right_hand := {
+		"tracked": true,
+		"aim_origin": ray_origin,
+		"aim_forward": ray_origin.direction_to(pill.global_position),
+		"ext_pinch_value": 0.0,
+	}
+	frame["right_hand"] = right_hand
+	await process_frame
+	for pinch in [0.0, 0.95, 0.0]:
+		right_hand["ext_pinch_value"] = pinch
+		rig.update_from_tracking(frame, dt)
+		pointer.update_from_tracking(frame, rig.get_interactive_panels(), dt)
+		await process_frame
+	if not _assert_true(rig.get_deck_panel().is_visible_in_tree(), "right-hand pinch expands the Quest room menu"):
+		return false
+	pointer.queue_free()
+	rig.set_menu_expanded(false)
+	if not _assert_true(not pill.visible, "closing the deck must not flash the button before checking the wrist"):
+		return false
+	pose["grip_pos"] = hmd + facing * Vector3(-0.22, -0.66, -0.15)
+	for i in range(20):
+		rig.update_from_tracking(frame, dt)
+	if not _assert_true(not pill.visible, "watch hides with hand at side"):
+		return false
+	pose["hand_interaction"] = false
+	pose["grip_pos"] = raised
+	for i in range(35):
+		rig.update_from_tracking(frame, dt)
+	if not _assert_true(not pill.visible, "physical controller keeps its own wrist gesture"):
+		return false
+	rig.queue_free()
+	await process_frame
 	return true
 
 

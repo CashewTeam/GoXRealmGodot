@@ -610,6 +610,7 @@ func _sample_controller_side(
 
 	return {
 		"tracked": tracked,
+		"hand_interaction": tracker_obj != null and tracker_obj.profile == HAND_INTERACTION_PROFILE,
 		"aim_pos": aim_pos,
 		"aim_rot": aim_rot,
 		"grip_pos": grip_pos,
