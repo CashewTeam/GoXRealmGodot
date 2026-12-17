@@ -3,6 +3,8 @@ extends Node
 const BridgeTransport = preload("res://src/net/BridgeTransport.gd")
 const GoSidecarTransport = preload("res://src/net/GoSidecarTransport.gd")
 const OscVmcCodec = preload("res://src/avatar/OscVmcCodec.gd")
+const BuiltInVrmRegistry = preload("res://src/avatar/BuiltInVrmRegistry.gd")
+const VrmThumbnailExtractor = preload("res://src/avatar/VrmThumbnailExtractor.gd")
 
 signal transport_ready(base_url: String, token: String, pid: int)
 signal transport_error(message: String)
@@ -970,6 +972,66 @@ func fetch_local_plain_avatar(plain_hash: String) -> Dictionary:
 	if bool(resp.get("ok", false)) and state != null:
 		state.avatar_bytes_cache[cache_key] = resp["body"]
 	return resp
+
+
+func fetch_local_avatar_thumbnail(plain_hash: String, local_file_path: String = "") -> Dictionary:
+	var norm_hash := plain_hash.strip_edges().to_lower()
+	var cache_key := norm_hash if not norm_hash.is_empty() else (("path:" + local_file_path.strip_edges().to_lower()) if not local_file_path.strip_edges().is_empty() else "")
+	if cache_key.is_empty():
+		return {"ok": false, "status": 400, "texture": null, "error": "empty avatar hash"}
+
+	var state := _app_state()
+	if state != null:
+		var cached_tex: Texture2D = state.get_cached_avatar_thumbnail(cache_key)
+		if cached_tex != null:
+			return {"ok": true, "status": 200, "texture": cached_tex, "cached": true, "error": ""}
+		if state.is_avatar_thumbnail_known_missing(cache_key):
+			return {"ok": false, "status": 404, "texture": null, "cached": true, "error": "thumbnail not found"}
+
+	# 1. Query Go sidecar /bridge/avatar/local/{hash}/thumbnail when sidecar is running
+	var sidecar_checked := false
+	var sidecar_status := 0
+	if not norm_hash.is_empty() and is_sidecar_running():
+		var path := "/bridge/avatar/local/%s/thumbnail" % norm_hash.uri_encode()
+		var resp := await ensure_transport().request_raw(HTTPClient.METHOD_GET, path, PackedByteArray(), "")
+		sidecar_checked = true
+		sidecar_status = int(resp.get("status", 0))
+		if bool(resp.get("ok", false)):
+			var body: PackedByteArray = resp.get("body", PackedByteArray())
+			var tex := VrmThumbnailExtractor.bytes_to_rounded_cover_texture(body)
+			if tex != null:
+				if state != null:
+					state.store_avatar_thumbnail(cache_key, tex)
+				return {"ok": true, "status": 200, "texture": tex, "body": body, "cached": false, "error": ""}
+
+	# 2. Local GLB header+bufferView fallback for built-in res:// VRMs or unindexed local files
+	var fallback_path := ""
+	if not norm_hash.is_empty() and BuiltInVrmRegistry.is_builtin_hash(norm_hash):
+		var spec := BuiltInVrmRegistry.get_spec_by_hash(norm_hash)
+		var res_p := str(spec.get("res_path", ""))
+		if not res_p.is_empty() and FileAccess.file_exists(res_p):
+			fallback_path = res_p
+	if fallback_path.is_empty() and not local_file_path.strip_edges().is_empty() and FileAccess.file_exists(local_file_path.strip_edges()):
+		fallback_path = local_file_path.strip_edges()
+
+	if not fallback_path.is_empty():
+		var local_bytes := VrmThumbnailExtractor.extract_thumbnail_bytes_from_file(fallback_path)
+		if not local_bytes.is_empty():
+			var local_tex := VrmThumbnailExtractor.bytes_to_rounded_cover_texture(local_bytes)
+			if local_tex != null:
+				if state != null:
+					state.store_avatar_thumbnail(cache_key, local_tex)
+				return {"ok": true, "status": 200, "texture": local_tex, "body": local_bytes, "cached": false, "error": ""}
+		if state != null:
+			state.store_avatar_thumbnail(cache_key, null)
+		return {"ok": false, "status": 404, "texture": null, "cached": false, "error": "thumbnail not found"}
+
+	if sidecar_checked and sidecar_status == 404:
+		if state != null:
+			state.store_avatar_thumbnail(cache_key, null)
+		return {"ok": false, "status": 404, "texture": null, "cached": false, "error": "thumbnail not found"}
+
+	return {"ok": false, "status": sidecar_status, "texture": null, "cached": false, "error": "thumbnail unavailable"}
 
 
 func fetch_avatar(avatar_hash: String, encrypted: bool = false, iv: String = "") -> Dictionary:

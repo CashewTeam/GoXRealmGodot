@@ -6,6 +6,7 @@ const UiTheme = preload("res://src/ui/UiTheme.gd")
 const MainScript = preload("res://src/ui/Main.gd")
 const MainMenuScript = preload("res://src/ui/menu/MainMenu.gd")
 const WorldControllerScript = preload("res://src/world/WorldController.gd")
+const BuiltInVrmRegistry = preload("res://src/avatar/BuiltInVrmRegistry.gd")
 
 var _failed: int = 0
 var _bridge_client: Node = null
@@ -51,9 +52,29 @@ func _test_menu_layout_and_social_ui() -> bool:
 		root.add_child(st)
 		created_st = true
 
+	var builtin_a_hash := str(BuiltInVrmRegistry.BUILTIN_VRMS[0].get("sha256", ""))
 	st.apply_profile_store({
 		"activeUuid": "u-me",
-		"profiles": [{"uuid": "u-me", "name": "TesterMe"}],
+		"selectedModelId": "m-builtin-a",
+		"profiles": [{"uuid": "u-me", "name": "TesterMe", "avatarModelId": "m-builtin-a", "avatarPlainHash": builtin_a_hash}],
+		"models": [
+			{
+				"id": "m-builtin-a",
+				"alias": "AvatarSample_A",
+				"fileName": "AvatarSample_A.vrm",
+				"plainHash": builtin_a_hash,
+				"fileSize": 15096320,
+				"available": true,
+			},
+			{
+				"id": "m-no-cover",
+				"alias": "NoCoverDummy",
+				"fileName": "nocover.vrm",
+				"plainHash": "f".repeat(64),
+				"fileSize": 1048576,
+				"available": true,
+			},
+		],
 		"servers": [
 			{"id": "srv-1", "name": "Alpha", "host": "127.0.0.1", "port": 25545, "autoConnect": true},
 			{"id": "srv-2", "name": "Beta", "host": "127.0.0.1", "port": 25546, "autoConnect": true},
@@ -222,6 +243,36 @@ func _test_menu_layout_and_social_ui() -> bool:
 		if created_st: st.queue_free()
 		return false
 	if not _assert_true(menu._settings_tab._emb_autostart_chk != null and not menu._settings_tab._emb_autostart_chk.button_pressed, "SettingsTab should expose autoStart checkbox"):
+		host.queue_free()
+		if created_st: st.queue_free()
+		return false
+
+	# Verify AvatarsTab displays 80x80 active character cover + 56x56 model card cover for built-in AvatarSample_A, and clean fallback placeholder when missing
+	menu.select_tab("avatars")
+	await process_frame
+	await process_frame
+	var av_tab := menu._avatars_tab
+	var card0 := av_tab._models_box.get_node_or_null("VrmModelCard_0")
+	var card1 := av_tab._models_box.get_node_or_null("VrmModelCard_1")
+	var card0_thumb: TextureRect = card0.find_child("VrmModelThumb", true, false) if card0 != null else null
+	var card0_ph: Control = card0.find_child("VrmModelPlaceholder", true, false) if card0 != null else null
+	var card1_thumb: TextureRect = card1.find_child("VrmModelThumb", true, false) if card1 != null else null
+	var card1_ph: Control = card1.find_child("VrmModelPlaceholder", true, false) if card1 != null else null
+	if not _assert_true(
+		av_tab._active_cover_tex != null
+		and av_tab._active_cover_tex.visible
+		and av_tab._active_cover_tex.texture != null
+		and av_tab._active_cover_tex.custom_minimum_size == Vector2(80, 80)
+		and av_tab._active_cover_tex.stretch_mode == TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		and (not av_tab._active_cover_placeholder.visible)
+		and card0_thumb != null and card0_thumb.visible and card0_thumb.texture != null
+		and card0_thumb.custom_minimum_size == Vector2(56, 56)
+		and card0_thumb.stretch_mode == TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		and card0_ph != null and (not card0_ph.visible)
+		and card1_thumb != null and (not card1_thumb.visible)
+		and card1_ph != null and card1_ph.visible,
+		"AvatarsTab cover thumbnails or fallback placeholder state invalid"
+	):
 		host.queue_free()
 		if created_st: st.queue_free()
 		return false
@@ -411,6 +462,66 @@ func _count_loaded_textures(node: Node) -> int:
 	for ch in node.get_children():
 		cnt += _count_loaded_textures(ch)
 	return cnt
+
+
+static func _build_test_vrm_glb(with_thumbnail: bool) -> PackedByteArray:
+	var bin_chunk := PackedByteArray()
+	var gltf: Dictionary = {
+		"asset": {"version": "2.0"},
+	}
+	if with_thumbnail:
+		var img := Image.create(24, 24, false, Image.FORMAT_RGBA8)
+		img.fill(Color(0.2, 0.65, 1.0, 1.0))
+		bin_chunk = img.save_png_to_buffer()
+		var orig_len := bin_chunk.size()
+		while (bin_chunk.size() % 4) != 0:
+			bin_chunk.append(0)
+		gltf["buffers"] = [{"byteLength": bin_chunk.size()}]
+		gltf["bufferViews"] = [{"buffer": 0, "byteOffset": 0, "byteLength": orig_len}]
+		gltf["images"] = [{"bufferView": 0, "mimeType": "image/png"}]
+		gltf["extensionsUsed"] = ["VRMC_vrm"]
+		gltf["extensions"] = {
+			"VRMC_vrm": {
+				"specVersion": "1.0",
+				"meta": {"name": "ThumbTestAvatar", "thumbnailImage": 0},
+			}
+		}
+	else:
+		gltf["extensionsUsed"] = ["VRM"]
+		gltf["extensions"] = {
+			"VRM": {
+				"meta": {"title": "NoThumbAvatar", "texture": -1},
+			}
+		}
+
+	var json_bytes := JSON.stringify(gltf).to_utf8_buffer()
+	while (json_bytes.size() % 4) != 0:
+		json_bytes.append(0x20)
+
+	var total_len := 12 + 8 + json_bytes.size() + ((8 + bin_chunk.size()) if not bin_chunk.is_empty() else 0)
+	var out := PackedByteArray()
+	out.resize(12 + 8)
+	out.encode_u32(0, 0x46546C67) # "glTF"
+	out.encode_u32(4, 2)
+	out.encode_u32(8, total_len)
+	out.encode_u32(12, json_bytes.size())
+	out.encode_u32(16, 0x4E4F534A) # "JSON"
+	out.append_array(json_bytes)
+	if not bin_chunk.is_empty():
+		var bh := PackedByteArray()
+		bh.resize(8)
+		bh.encode_u32(0, bin_chunk.size())
+		bh.encode_u32(4, 0x004E4942) # "BIN\0"
+		out.append_array(bh)
+		out.append_array(bin_chunk)
+	return out
+
+
+static func _sha256_hex(data: PackedByteArray) -> String:
+	var hc := HashingContext.new()
+	hc.start(HashingContext.HASH_SHA256)
+	hc.update(data)
+	return hc.finish().hex_encode().to_lower()
 
 
 func _room_card_has_button(rooms_box: Node, title_substr: String, btn_text: String) -> int:
@@ -912,6 +1023,69 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 	var dm_hist: Dictionary = await _bridge_client.get_dm_history(peer_u)
 	var msgs: Array = (dm_hist["data"] as Dictionary).get("messages", []) if bool(dm_hist.get("ok", false)) else []
 	if not _assert_true(msgs.size() >= 1 and str((msgs[0] as Dictionary).get("text", "")) == "Hello offline peer", "DM history not persisted on sidecar"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	# Verify VRM thumbnail sidecar endpoint GET /bridge/avatar/local/{hash}/thumbnail + AppState ImageTexture & negative-404 cache + AvatarsTab render
+	st.avatar_thumbnail_cache.clear()
+	st.avatar_thumbnail_missing.clear()
+	var vrm_with_thumb := _build_test_vrm_glb(true)
+	var vrm_no_thumb := _build_test_vrm_glb(false)
+	var hash_with_thumb := _sha256_hex(vrm_with_thumb)
+	var hash_no_thumb := _sha256_hex(vrm_no_thumb)
+	var imp1: Dictionary = await _bridge_client.import_model_bytes(vrm_with_thumb, "ThumbTest.vrm")
+	var imp2: Dictionary = await _bridge_client.import_model_bytes(vrm_no_thumb, "NoThumbTest.vrm")
+	if not _assert_true(bool(imp1.get("ok", false)) and bool(imp2.get("ok", false)), "import_model_bytes for thumbnail test failed"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	var th_hit: Dictionary = await _bridge_client.fetch_local_avatar_thumbnail(hash_with_thumb)
+	var th_hit_cached: Dictionary = await _bridge_client.fetch_local_avatar_thumbnail(hash_with_thumb)
+	if not _assert_true(
+		bool(th_hit.get("ok", false))
+		and int(th_hit.get("status", 0)) == 200
+		and (not bool(th_hit.get("cached", true)))
+		and (th_hit.get("texture") is Texture2D)
+		and st.get_cached_avatar_thumbnail(hash_with_thumb) != null
+		and bool(th_hit_cached.get("ok", false))
+		and bool(th_hit_cached.get("cached", false)),
+		"Sidecar VRM thumbnail fetch + AppState ImageTexture cache failed: " + str(th_hit)
+	):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	var th_miss: Dictionary = await _bridge_client.fetch_local_avatar_thumbnail(hash_no_thumb)
+	var th_miss_cached: Dictionary = await _bridge_client.fetch_local_avatar_thumbnail(hash_no_thumb)
+	if not _assert_true(
+		(not bool(th_miss.get("ok", true)))
+		and int(th_miss.get("status", 0)) == 404
+		and st.is_avatar_thumbnail_known_missing(hash_no_thumb)
+		and (not bool(th_miss_cached.get("ok", true)))
+		and bool(th_miss_cached.get("cached", false)),
+		"Sidecar VRM missing-thumbnail 404 + AppState negative cache failed: " + str(th_miss)
+	):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	var thumb_mid := ""
+	for m_var in (st.profile_store.get("models", []) as Array):
+		if typeof(m_var) == TYPE_DICTIONARY and str((m_var as Dictionary).get("plainHash", "")).to_lower() == hash_with_thumb:
+			thumb_mid = str((m_var as Dictionary).get("id", ""))
+			break
+	if not thumb_mid.is_empty():
+		await _bridge_client.select_model(thumb_mid, false)
+	main_node._main_menu.select_tab("avatars")
+	await process_frame
+	await process_frame
+	if not _assert_true(
+		main_node._main_menu._avatars_tab._active_cover_tex.visible
+		and main_node._main_menu._avatars_tab._active_cover_tex.texture != null,
+		"AvatarsTab failed to render active VRM cover after selecting ThumbTest.vrm"
+	):
 		await _bridge_client.stop_embedded_server()
 		main_node.queue_free()
 		return false

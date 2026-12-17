@@ -85,6 +85,8 @@ var embedded_status: Dictionary = {}
 var rtt_ms: int = -1
 var camera_mode: String = "third"
 var avatar_bytes_cache: Dictionary = {} # String cache_key -> PackedByteArray
+var avatar_thumbnail_cache: Dictionary = {} # String norm_plain_hash -> Texture2D
+var avatar_thumbnail_missing: Dictionary = {} # String norm_plain_hash -> bool
 
 var server_connections: Array = []
 var server_rooms_by_id: Dictionary = {} # String server_id -> Array[Dictionary]
@@ -360,6 +362,31 @@ func get_selected_model() -> Dictionary:
 			if typeof(m) == TYPE_DICTIONARY and str(m.get("id", "")) == selected_id:
 				return m
 	return {}
+
+
+func get_cached_avatar_thumbnail(plain_hash: String) -> Texture2D:
+	var key := plain_hash.strip_edges().to_lower()
+	if key.is_empty() or not avatar_thumbnail_cache.has(key):
+		return null
+	var v: Variant = avatar_thumbnail_cache.get(key, null)
+	return (v as Texture2D) if v is Texture2D else null
+
+
+func is_avatar_thumbnail_known_missing(plain_hash: String) -> bool:
+	var key := plain_hash.strip_edges().to_lower()
+	return (not key.is_empty()) and bool(avatar_thumbnail_missing.get(key, false))
+
+
+func store_avatar_thumbnail(plain_hash: String, tex: Texture2D) -> void:
+	var key := plain_hash.strip_edges().to_lower()
+	if key.is_empty():
+		return
+	if tex != null:
+		avatar_thumbnail_cache[key] = tex
+		avatar_thumbnail_missing.erase(key)
+	else:
+		avatar_thumbnail_cache.erase(key)
+		avatar_thumbnail_missing[key] = true
 
 
 func on_ws_player_join(player: Dictionary) -> void:
