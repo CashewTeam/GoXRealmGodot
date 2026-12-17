@@ -37,6 +37,17 @@ if (-not $aapt) { throw 'Install Android SDK Build-Tools to check the Quest APK 
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 New-Item -ItemType Directory -Force -Path $out, "$root\dist" | Out-Null
+# The Meta AAR registers its GDExtension before OpenXR initializes. Keep it
+# in the Android build so the desktop editor and PCVR exports don't load it.
+$vendorsZip = "$out\godotopenxrvendorsaddon-5.2.1.zip"
+$vendorsHash = 'feeac18cae3274b007607ddd032bdf4aaf3f1f60cba13619b7d7e02019dee2f8'
+if (-not (Test-Path $vendorsZip) -or (Get-FileHash $vendorsZip).Hash -ne $vendorsHash) {
+    $url = 'https://github.com/GodotVR/godot_openxr_vendors/releases/download/5.2.1-stable/godotopenxrvendorsaddon.zip'
+    & curl.exe --fail --silent --show-error --location --retry 2 $url --output $vendorsZip
+    if ($LASTEXITCODE -ne 0 -or (Get-FileHash $vendorsZip).Hash -ne $vendorsHash) {
+        throw 'Could not download or verify Godot OpenXR Vendors 5.2.1.'
+    }
+}
 if (-not (Test-Path "$build\build.gradle")) {
     $template = "$env:APPDATA\Godot\export_templates\$version\android_source.zip"
     if (-not (Test-Path $template)) { throw "Install Godot export templates for $version." }
@@ -64,10 +75,19 @@ try {
     # over it and puts launcher and VR categories on the rendering activity.
     $variant = "$build\src\standardDebug"
     New-Item -ItemType Directory -Force -Path $plugin, $variant | Out-Null
+    $vendors = [IO.Compression.ZipFile]::OpenRead($vendorsZip)
+    try {
+        $meta = $vendors.GetEntry('asset/addons/godotopenxrvendors/.bin/android/debug/godotopenxr-meta-debug.aar')
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($meta, "$build\libs\debug\godotopenxr-meta-debug.aar", $true)
+    } finally {
+        $vendors.Dispose()
+    }
     Copy-Item "$out\questbridge.aar" -Destination "$build\libs\debug"
     Copy-Item "$root\quest\android\QuestBridge.kt" -Destination $plugin
     Copy-Item "$root\quest\android\AndroidManifest.xml" -Destination "$build\src\standard"
     Copy-Item "$root\quest\android\QuestLauncher.xml" -Destination "$variant\AndroidManifest.xml"
+    New-Item -ItemType Directory -Force -Path "$variant\assets" | Out-Null
+    Copy-Item "$root\quest\android\GodotOpenXRVendors-LICENSE.txt" -Destination "$variant\assets"
 
     $candidate = "$out\GoXRealm-$([guid]::NewGuid().ToString('N')).apk"
     & $editor.Source --headless --path $root --export-debug 'Meta Quest' $candidate
@@ -77,9 +97,13 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not ($badging -match "^launchable-activity: name='com\.godot\.game\.GodotApp'")) {
         throw 'Quest APK must launch the GodotApp activity directly. Check the merged Android manifest.'
     }
+    if (-not ($badging -match 'com\.oculus\.feature\.PASSTHROUGH')) {
+        throw 'Quest passthrough feature missing from Android manifest.'
+    }
     $zip = [IO.Compression.ZipFile]::OpenRead($candidate)
     try {
         foreach ($file in @('lib/arm64-v8a/libgojni.so', 'lib/arm64-v8a/libgodot_android.so',
+                           'lib/arm64-v8a/libgodotopenxrvendors.so', 'assets/addons/godotopenxrvendors/plugin.gdextension',
                            'lib/arm64-v8a/libopenxr_loader.so', 'assets/src/net/AndroidAarTransport.gdc',
                            'assets/openxr_action_map.tres.remap', 'assets/assets/vrm/AvatarSample_A.vrm',
                            'assets/assets/vrm/AvatarSample_C.vrm')) {

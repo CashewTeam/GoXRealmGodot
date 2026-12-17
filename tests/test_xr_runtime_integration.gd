@@ -200,6 +200,16 @@ func _test_scene_integration() -> void:
 	_assert(wc.idle_camera != null and wc.idle_camera.current, "default desktop boot keeps idle_camera.current=true")
 	_assert(wc.local_player != null and wc.local_player.avatar_root != null, "WorldController initializes local_player.avatar_root")
 	_assert(not wc.local_player.avatar_root.visible, "lobby idle keeps local avatar_root hidden")
+	wc._on_xr_passthrough_changed(true)
+	_assert(root.transparent_bg and not wc.default_world_group.visible, "passthrough hides the virtual floor")
+	wc.set_world_type(0)
+	_assert(not wc.default_world_group.visible and not wc._default_colliders[0].disabled, "default world keeps physics in passthrough")
+	for world_type in [1, 2]:
+		wc.set_world_type(world_type)
+		wc._on_xr_passthrough_changed(false)
+		_assert(not root.transparent_bg and not wc.default_world_group.visible, "XR and USD never reveal the default floor")
+	wc.set_world_type(0)
+	_assert(wc.default_world_group.visible, "opaque default world restores the floor")
 
 	# XR lobby mode (not in room) must still keep local avatar_root hidden
 	wc.local_player.set_xr_active(true)

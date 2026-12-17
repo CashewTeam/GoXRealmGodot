@@ -43,6 +43,16 @@ func _run_all() -> void:
 
 
 func _test_normalization_and_scale_math() -> bool:
+	# The Quest 2 panel and OpenXR recommendation have different aspect ratios.
+	var recommended := Vector2(1440, 1584)
+	var panel := Vector2i(1832, 1920)
+	var native := VideoSettingsScript.quest_native_multiplier(recommended, panel)
+	if not _assert_near(native * recommended.y, panel.y, 0.001, "Quest 100% fits the panel height"):
+		return false
+	if not _assert_true(native * recommended.x <= panel.x, "Quest 100% stays within panel width"):
+		return false
+	if not _assert_near(VideoSettingsScript.quest_native_multiplier(recommended, Vector2i.ZERO), 1.0, 0.001, "missing panel uses runtime recommendation"):
+		return false
 	var n := VideoSettingsScript.normalize_settings({
 		"render_scale": 1.37,
 		"aa_mode": "taa",

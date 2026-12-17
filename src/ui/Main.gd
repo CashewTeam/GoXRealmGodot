@@ -32,11 +32,8 @@ func _ready() -> void:
 	_launch_args = _parse_launch_args()
 	if bool(_launch_args.get("bot_mode", false)) and DisplayServer.get_name() != "headless":
 		DisplayServer.window_set_title("GoXRealm Bot (AI Agent)")
-	if _is_quest:
-		_video_settings["aa_mode"] = "msaa_2x"
-		VideoSettings.apply_rendering_to_viewport(get_viewport(), _video_settings)
-	else:
-		_video_settings = VideoSettings.load_settings()
+	_video_settings = VideoSettings.load_settings()
+	if not _is_quest:
 		_configure_desktop_window(true)
 		_apply_video_settings(_video_settings, false)
 	if not _is_quest and DisplayServer.get_name() != "headless":
@@ -102,11 +99,13 @@ func _on_window_changed() -> void:
 
 
 func _apply_video_settings(settings: Dictionary, persist: bool = true) -> void:
-	if _is_quest:
-		return
 	_video_settings = VideoSettings.normalize_settings(settings)
 	if persist:
 		VideoSettings.save_settings(_video_settings)
+	if _is_quest:
+		_reapply_rendering_settings()
+		print("[Quest] Render scale ", roundi(get_viewport().scaling_3d_scale * 100), "%, AA ", _video_settings["aa_mode"])
+		return
 	_saved_windowed_rect = VideoSettings.apply_window_mode(get_window(), _video_settings, _saved_windowed_rect)
 	if str(_video_settings["window_mode"]) == "windowed":
 		_configure_desktop_window(false)
@@ -791,6 +790,16 @@ func enter_xr_mode() -> void:
 	if _is_quest:
 		print("[Quest] OpenXR ready: ", res.get("runtime_name"), " / ", RenderingServer.get_current_rendering_method())
 		var xr := world_ctrl.xr_manager.xr_interface as OpenXRInterface
+		# Keep the eye swapchain fixed. Resizing it live leaks GLES render targets.
+		var recommended := xr.get_render_target_size() / xr.render_target_size_multiplier
+		var panel := Vector2i.ZERO
+		if Engine.has_singleton("QuestBridge"):
+			var size: PackedInt32Array = Engine.get_singleton("QuestBridge").getEyePanelSize()
+			if size.size() == 2:
+				panel = Vector2i(size[0], size[1])
+		xr.render_target_size_multiplier = VideoSettings.quest_native_multiplier(recommended, panel)
+		print("[Quest] Eye target ", Vector2i(xr.get_render_target_size()), ", panel ", panel, ", recommended ", recommended)
+		_apply_video_settings(_video_settings, false)
 		xr.session_visible.connect(_on_quest_focus_lost)
 		xr.session_stopping.connect(_on_quest_focus_lost)
 		xr.session_focussed.connect(_on_quest_focus_gained)
@@ -831,6 +840,7 @@ func _on_quest_focus_lost() -> void:
 
 
 func _on_quest_focus_gained() -> void:
+	world_ctrl.sync_quest_passthrough()
 	_sync_input_suppression()
 	world_ctrl.xr_rig.reset_room_walk_baseline()
 	if world_ctrl.xr_watch_ui.is_main_menu_visible():

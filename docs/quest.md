@@ -23,6 +23,14 @@ $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 
 手柄扳机用于点击。左手 Y 键在大厅重新定位主菜单，进房后可开关主菜单。左手菜单键展开腕表。在「设置」开启麦克风时才会请求 Android 录音权限。选择按键说话模式并开麦后按住左手 X 键发言。应用失去 XR 焦点时会停止采集。
 
+## 透视与画质
+
+大厅和默认世界自动使用系统透视。虚拟地板、网格和座位标记会隐藏，菜单、人物和碰撞仍保留。进入 XR 网格或 USD 世界时恢复虚拟背景，返回大厅后重新开启透视。运行时不支持透视时保留虚拟背景。
+
+在「设置 → 视频设置」中可选择 70%、80%、90% 或原生 100% 的渲染分辨率，以及关闭抗锯齿、MSAA 2× 或 MSAA 4×。修改立即生效并保存在头显上。默认使用 100% 和 MSAA 2×。如果复杂场景掉帧，可以先降到 90%。
+
+100% 按 OpenXR 推荐的画面比例等比放大到单眼面板能容纳的最大尺寸。例如，Quest 2 的单眼面板为 1832 × 1920，推荐尺寸为 1440 × 1584 时，实际渲染为 1745 × 1920。读取不到面板尺寸时使用运行时推荐值。此设置只调整虚拟画面的分辨率，透视由系统合成。
+
 ## 从源码构建
 
 在 Windows PowerShell 中从本仓库根目录运行。需要 Godot 4.7.2 标准版及同版导出模板、JDK 17、Android SDK 和 NDK、Go 和 `gomobile`、`gobind`。Godot 编辑器的 Android SDK 与 Java SDK 路径应指向本机安装目录。可参考 [Godot Android 导出说明](https://docs.godotengine.org/en/4.7/tutorials/export/exporting_for_android.html) 和 [Android OpenXR 部署说明](https://docs.godotengine.org/en/4.7/tutorials/xr/deploying_to_android.html)。
@@ -34,7 +42,7 @@ go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261117202452-47699113848a
 go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261117202452-47699113848a
 ```
 
-确保工具位于 `PATH` 中，设置 `ANDROID_HOME`，按需指定 `ANDROID_NDK_HOME`。首次构建需要下载 Go 模块和 Gradle 依赖。
+确保工具位于 `PATH` 中，设置 `ANDROID_HOME`，按需指定 `ANDROID_NDK_HOME`。首次构建需要下载 Go 模块和 Gradle 依赖。脚本还会用 `curl.exe` 下载 [Godot OpenXR Vendors 5.2.1](https://github.com/GodotVR/godot_openxr_vendors/releases/tag/5.2.1-stable)，校验 SHA-256 后缓存到 `.godot/quest/`，仅将 Meta 的 Android 插件打入 APK。
 
 ```powershell
 $godot = 'D:\Program Files\Godot_v4.7.2-stable_win64\Godot_v4.7.2-stable_win64_console.exe'
@@ -56,7 +64,7 @@ $godot = 'D:\Program Files\Godot_v4.7.2-stable_win64\Godot_v4.7.2-stable_win64_c
 - 只有 `Meta Quest` 导出预设带有 `quest` 特性。它使用 OpenXR、OpenGL ES Compatibility、2× MSAA 和 ARM64。PC 的渲染设置与 OpenXR 重启流程保持独立。
 - `BridgeClient` 在 Quest 上选择 `AndroidAarTransport`。Kotlin 插件调用进程内的 Go `Start` 和 `Stop`，复用现有带随机令牌的本机 HTTP 与 WebSocket 接口。桥接器仅监听 `127.0.0.1` 随机端口。供其他玩家加入的端口由内置服务端单独管理。
 - Go 入口和跨端联机测试位于 `VRMLanServer/src/client/questbridge/`。共用桥接器在 Quest 模式下使用应用私有缓存路径，并在先建立社交连接再加入房间时保持 XR 玩家身份。可在 Go 仓库中单独运行 `.\scripts\build-android.ps1 -Quest -TestBridge`。
-- 角色配置、内置 VRM 和缓存保存在 Android 应用私有目录。覆盖安装时保留原有数据。Quest 不显示桌面画质与 Bot 配置页，本次范围不含 Meta 空间扫描、透视或商店发布。
+- 角色配置、内置 VRM 和缓存保存在 Android 应用私有目录。覆盖安装时保留原有数据。Quest 不显示桌面窗口和 Bot 配置项。本次范围不含 Meta 空间扫描或商店发布。
 
 ## 排查与验证
 

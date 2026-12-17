@@ -258,7 +258,7 @@ func is_passthrough_supported() -> bool:
 	if iface == null or not iface.is_initialized():
 		return false
 	var modes: Array = iface.get_supported_environment_blend_modes()
-	return (XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND in modes) or iface.is_passthrough_supported()
+	return (XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND in modes) or (not OS.has_feature("quest") and iface.is_passthrough_supported())
 
 
 func set_passthrough(enabled: bool) -> bool:
@@ -270,20 +270,21 @@ func set_passthrough(enabled: bool) -> bool:
 		return not enabled
 
 	if enabled:
-		var modes: Array = iface.get_supported_environment_blend_modes()
-		var supports_alpha := XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND in modes
-		var supports_pt := iface.is_passthrough_supported()
-		if not supports_alpha and not supports_pt:
+		if not is_passthrough_supported():
+			if OS.has_feature("quest"):
+				push_warning("Quest passthrough unavailable, keeping the virtual background.")
 			return false
-		if supports_alpha:
+		if XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND in iface.get_supported_environment_blend_modes():
 			iface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND
-		if supports_pt and not iface.is_passthrough_enabled():
-			iface.start_passthrough()
+			if iface.environment_blend_mode != XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND:
+				return false
+		elif not iface.start_passthrough():
+			return false
 		passthrough_enabled = true
 		passthrough_changed.emit(true)
 		return true
 
-	if iface.is_passthrough_enabled():
+	if not OS.has_feature("quest") and iface.is_passthrough_enabled():
 		iface.stop_passthrough()
 	iface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_OPAQUE
 	passthrough_enabled = false

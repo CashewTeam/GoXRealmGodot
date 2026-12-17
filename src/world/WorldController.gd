@@ -56,7 +56,7 @@ var xr_watch_ui: XrWatchUiRigScript = null
 var xr_ui_pointer: XrUiPointerScript = null
 var xr_client_active: bool = false
 var _passthrough_active: bool = false
-var _current_room_is_xr_world: bool = false
+var _world_type := AppStateScript.WORLD_TYPE_DEFAULT
 
 var _idle_orbit_t: float = 0.0
 var _remotes: Dictionary = {} # int player_id -> RemotePlayerEntry
@@ -273,6 +273,7 @@ func _build_seating_guides(
 		seating_guides_group.queue_free()
 	seating_guides_group = Node3D.new()
 	seating_guides_group.name = "SeatingGuides"
+	seating_guides_group.visible = not (OS.has_feature("quest") and _passthrough_active)
 	add_child(seating_guides_group)
 
 	var norm_layout := SeatingMath.normalize_room_layout(layout_type)
@@ -497,6 +498,8 @@ func enter_xr_mode(viewport: Viewport = null, enable_passthrough: bool = false) 
 	if xr_manager == null:
 		return {"ok": false, "error": "OpenXrManager not ready"}
 	var vp := viewport if viewport != null else get_viewport()
+	if OS.has_feature("quest"):
+		enable_passthrough = _world_type == AppStateScript.WORLD_TYPE_DEFAULT
 	var res := xr_manager.start_xr(vp, enable_passthrough)
 	if not bool(res.get("ok", false)):
 		return res
@@ -545,10 +548,20 @@ func _on_xr_passthrough_changed(enabled: bool) -> void:
 	_apply_passthrough_world_visibility(enabled)
 
 
+func sync_quest_passthrough() -> void:
+	if not OS.has_feature("quest") or not xr_client_active:
+		return
+	var wants_passthrough := _world_type == AppStateScript.WORLD_TYPE_DEFAULT
+	if wants_passthrough != xr_manager.passthrough_enabled:
+		xr_manager.set_passthrough(wants_passthrough)
+
+
 func _apply_passthrough_world_visibility(enabled: bool) -> void:
 	_passthrough_active = enabled
 	if default_world_group != null:
-		default_world_group.visible = (not _current_room_is_xr_world) and (not _passthrough_active)
+		default_world_group.visible = _world_type == AppStateScript.WORLD_TYPE_DEFAULT and not enabled
+	if seating_guides_group != null and OS.has_feature("quest"):
+		seating_guides_group.visible = not enabled
 	if world_env != null and world_env.environment != null:
 		world_env.environment.background_color = Color(0.0, 0.0, 0.0, 0.0) if _passthrough_active else Color(0.06, 0.09, 0.16, 1.0)
 	if is_inside_tree():
@@ -964,9 +977,10 @@ func set_world_type(world_type: Variant) -> void:
 	var wt := AppStateScript.normalize_world_type(world_type)
 	var is_xr := (wt == 1)
 	var is_usd := (wt == 2)
-	_current_room_is_xr_world = is_xr
+	_world_type = wt
+	sync_quest_passthrough()
 	if default_world_group != null:
-		default_world_group.visible = (not is_xr) and (not is_usd) and (not _passthrough_active)
+		default_world_group.visible = wt == AppStateScript.WORLD_TYPE_DEFAULT and not _passthrough_active
 	var usd_ready: bool = is_usd and usd_world_scene != null and usd_world_scene.has_world_geometry()
 	for c in _default_colliders:
 		if is_instance_valid(c):

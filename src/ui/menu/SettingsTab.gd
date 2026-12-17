@@ -41,6 +41,7 @@ var _camera_opt: OptionButton = null
 var _video_settings: Dictionary = VideoSettings.default_settings()
 var _suppress_video: bool = false
 var _win_mode_btns: Dictionary = {}
+var _quest_video_buttons: Dictionary = {}
 var _fs_res_opt: OptionButton = null
 var _render_scale_slider: HSlider = null
 var _render_scale_lbl: Label = null
@@ -265,7 +266,7 @@ func _build_ui() -> void:
 	]
 	for item in nav_defs:
 		var sid := str(item[0])
-		if OS.has_feature("quest") and sid in ["video", "bot"]:
+		if OS.has_feature("quest") and sid == "bot":
 			continue
 		var btn := Button.new()
 		btn.text = str(item[1])
@@ -295,8 +296,7 @@ func _build_ui() -> void:
 	scroll.add_child(content)
 
 	_build_profile_section(content)
-	if not OS.has_feature("quest"):
-		_build_video_section(content)
+	_build_video_section(content)
 	_build_audio_section(content)
 	_build_openxr_section(content)
 	_build_embedded_section(content)
@@ -382,6 +382,49 @@ func _build_profile_section(parent: VBoxContainer) -> void:
 
 func _build_video_section(parent: VBoxContainer) -> void:
 	var v := _new_section(parent, "video", "视频与渲染设置")
+	if OS.has_feature("quest"):
+		var scales := {}
+		for scale: float in VideoSettings.QUEST_SCALES:
+			scales[scale] = "原生 100%" if scale == 1.0 else "%d%%" % roundi(scale * 100)
+		_add_quest_video_options(v, "渲染分辨率", "render_scale", scales)
+		_add_quest_video_options(v, "抗锯齿", "aa_mode", VideoSettings.QUEST_AA)
+	else:
+		_build_desktop_video_controls(v)
+
+	var rst_btn := Button.new()
+	rst_btn.text = "恢复默认视频设置"
+	rst_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	rst_btn.pressed.connect(func() -> void:
+		_video_settings = VideoSettings.default_settings()
+		_sync_video_controls()
+		video_settings_changed.emit(_video_settings.duplicate(true))
+	)
+	v.add_child(rst_btn)
+	_sync_video_controls()
+
+
+func _add_quest_video_options(parent: VBoxContainer, title: String, key: String, options: Dictionary) -> void:
+	parent.add_child(_mk_lbl(title))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	parent.add_child(row)
+	_quest_video_buttons[key] = {}
+	for value in options:
+		var btn := Button.new()
+		btn.text = options[value]
+		btn.toggle_mode = true
+		btn.custom_minimum_size.y = 48
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.pressed.connect(func() -> void:
+			_video_settings[key] = value
+			_sync_video_controls()
+			video_settings_changed.emit(_video_settings.duplicate(true))
+		)
+		row.add_child(btn)
+		_quest_video_buttons[key][value] = btn
+
+
+func _build_desktop_video_controls(v: VBoxContainer) -> void:
 	v.add_child(_mk_lbl("窗口模式:"))
 	var seg := HBoxContainer.new()
 	seg.add_theme_constant_override("separation", 6)
@@ -475,17 +518,6 @@ func _build_video_section(parent: VBoxContainer) -> void:
 		video_settings_changed.emit(_video_settings.duplicate(true))
 	)
 	an_row.add_child(_aniso_opt)
-
-	var rst_btn := Button.new()
-	rst_btn.text = "恢复默认视频设置"
-	rst_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	rst_btn.pressed.connect(func() -> void:
-		_video_settings = VideoSettings.default_settings()
-		_sync_video_controls()
-		video_settings_changed.emit(_video_settings.duplicate(true))
-	)
-	v.add_child(rst_btn)
-	_sync_video_controls()
 
 
 func _build_audio_section(parent: VBoxContainer) -> void:
@@ -1267,6 +1299,12 @@ func _on_srv_dlg_confirmed() -> void:
 
 
 func _sync_video_controls() -> void:
+	for key in _quest_video_buttons:
+		for value in _quest_video_buttons[key]:
+			var button: Button = _quest_video_buttons[key][value]
+			var selected: bool = _video_settings[key] == value
+			button.set_pressed_no_signal(selected)
+			UiTheme.style_seg_button(button, selected)
 	if _fs_res_opt == null:
 		return
 	_suppress_video = true

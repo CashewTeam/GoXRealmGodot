@@ -2,6 +2,8 @@ class_name VideoSettings
 extends RefCounted
 
 const CONFIG_PATH := "user://video_settings.cfg"
+const QUEST_SCALES := [0.7, 0.8, 0.9, 1.0]
+const QUEST_AA := {"off": "关闭", "msaa_2x": "MSAA 2×", "msaa_4x": "MSAA 4×"}
 
 const DEFAULT_SETTINGS := {
 	"render_scale": 1.0,
@@ -45,7 +47,18 @@ const STANDARD_RESOLUTIONS := [
 
 
 static func default_settings() -> Dictionary:
-	return DEFAULT_SETTINGS.duplicate(true)
+	var settings := DEFAULT_SETTINGS.duplicate(true)
+	if OS.has_feature("quest"):
+		settings["aa_mode"] = "msaa_2x"
+	return settings
+
+
+static func quest_native_multiplier(recommended: Vector2, panel: Vector2i) -> float:
+	# OpenXR uses one multiplier for both axes. Fit the recommended aspect
+	# ratio inside one eye's panel without stretching or supersampling.
+	if recommended.x <= 0 or recommended.y <= 0 or panel.x <= 0 or panel.y <= 0:
+		return 1.0
+	return minf(panel.x / recommended.x, panel.y / recommended.y)
 
 
 static func _is_valid_aa_mode(mode_id: String) -> bool:
@@ -81,8 +94,12 @@ static func parse_resolution_key(key: String) -> Vector2i:
 static func normalize_settings(raw: Dictionary) -> Dictionary:
 	var out := default_settings()
 	if raw.has("render_scale"):
-		var rs := clampf(float(raw["render_scale"]), 0.5, 2.0)
-		out["render_scale"] = snappedf(rs, 0.05)
+		var scale := float(raw["render_scale"])
+		if OS.has_feature("quest"):
+			scale = clampf(scale, QUEST_SCALES.front(), QUEST_SCALES.back())
+			out["render_scale"] = roundf(scale * 10.0) / 10.0
+		else:
+			out["render_scale"] = snappedf(clampf(scale, 0.5, 2.0), 0.05)
 
 	var aa := str(raw.get("aa_mode", out["aa_mode"])).strip_edges().to_lower()
 	if _is_valid_aa_mode(aa):
@@ -90,6 +107,11 @@ static func normalize_settings(raw: Dictionary) -> Dictionary:
 
 	if raw.has("anisotropy"):
 		out["anisotropy"] = clampi(int(raw["anisotropy"]), 0, 4)
+
+	if OS.has_feature("quest"):
+		if not QUEST_AA.has(aa):
+			out["aa_mode"] = "msaa_2x"
+		return out
 
 	var wmode := str(raw.get("window_mode", out["window_mode"])).strip_edges().to_lower()
 	if _is_valid_window_mode(wmode):
@@ -244,13 +266,9 @@ static func load_settings(path: String = CONFIG_PATH) -> Dictionary:
 	var cfg := ConfigFile.new()
 	if cfg.load(path) != OK:
 		return default_settings()
-	var raw := {
-		"render_scale": cfg.get_value("video", "render_scale", DEFAULT_SETTINGS["render_scale"]),
-		"aa_mode": cfg.get_value("video", "aa_mode", DEFAULT_SETTINGS["aa_mode"]),
-		"anisotropy": cfg.get_value("video", "anisotropy", DEFAULT_SETTINGS["anisotropy"]),
-		"window_mode": cfg.get_value("video", "window_mode", DEFAULT_SETTINGS["window_mode"]),
-		"fullscreen_resolution": cfg.get_value("video", "fullscreen_resolution", DEFAULT_SETTINGS["fullscreen_resolution"]),
-	}
+	var raw := default_settings()
+	for key in raw:
+		raw[key] = cfg.get_value("video", key, raw[key])
 	return normalize_settings(raw)
 
 

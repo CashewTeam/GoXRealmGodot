@@ -13,6 +13,14 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
     override fun getPluginName() = "QuestBridge"
 
     @UsedByGodot
+    @Suppress("DEPRECATION")
+    fun getEyePanelSize(): IntArray {
+        // The Android surface can be a mirror. Use the physical stereo mode.
+        val mode = activity?.windowManager?.defaultDisplay?.mode ?: return intArrayOf()
+        return intArrayOf(mode.physicalWidth / 2, mode.physicalHeight)
+    }
+
+    @UsedByGodot
     @Synchronized
     fun startBridge(dataDir: String): String {
         return try {
