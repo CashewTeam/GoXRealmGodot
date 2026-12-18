@@ -864,6 +864,23 @@ func _add_vrm_nodes_to_skin(obj: Dictionary) -> bool:
 	return true
 
 
+func _restore_shared_morph_targets(gltf_json: Dictionary) -> void:
+	# Some VRM 0.x exporters split a mesh by material, but write morphs only
+	# on the first primitive. Godot drops surfaces with fewer morphs.
+	for mesh in gltf_json.get("meshes", []):
+		var primitives: Array = mesh.get("primitives", [])
+		if primitives.size() < 2:
+			continue
+		var first: Dictionary = primitives[0]
+		var targets: Array = first.get("targets", [])
+		if targets.is_empty() or not first.has("attributes"):
+			continue
+		for primitive in primitives:
+			# Deltas are indexed by vertex. Only reuse them for identical streams.
+			if primitive.get("targets", []).is_empty() and primitive.get("attributes") == first["attributes"]:
+				primitive["targets"] = targets
+
+
 func _import_preflight(gstate: GLTFState, extensions: PackedStringArray = PackedStringArray(), psa2: Variant = null) -> Error:
 	if extensions.has("VRMC_vrm"):
 		# VRM 1.0 file. Do not parse as a VRM 0.0.
@@ -876,6 +893,9 @@ func _import_preflight(gstate: GLTFState, extensions: PackedStringArray = Packed
 	if not _add_vrm_nodes_to_skin(gltf_json_parsed):
 		push_error("Failed to find required VRM keys in json")
 		return ERR_INVALID_DATA
+	if not gltf_json_parsed.has("scene") and gltf_json_parsed.get("scenes", []).size() == 1:
+		gltf_json_parsed["scene"] = 0
+	_restore_shared_morph_targets(gltf_json_parsed)
 	for node in gltf_nodes:
 		if node.get("name", "") == "Root":
 			node["name"] = "Root_"

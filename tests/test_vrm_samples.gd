@@ -247,6 +247,21 @@ func _test_vrm_sample(path: String, is_local_player: bool) -> bool:
 		cleanup.call()
 		_fail("aa expression weight did not apply on %s (got %f)" % [path, aa_val])
 		return false
+	var blink_bind: Dictionary = av.expressions["blink"][0]
+	if float(blink_bind["mesh"].get(blink_bind["prop_path"])) < 0.1:
+		cleanup.call()
+		_fail("blink expression weight did not apply on %s" % path)
+		return false
+
+	# A weight can change even if the importer discarded the other material surfaces.
+	if path.get_file() == "AliciaSolid.vrm":
+		var surfaces := {}
+		for instance in av.mesh_instances:
+			surfaces[str(instance.name)] = instance.mesh.get_surface_count()
+		if surfaces.get("face") != 3 or surfaces.get("other") != 5:
+			cleanup.call()
+			_fail("missing shared morph surfaces in AliciaSolid: %s" % str(surfaces))
+			return false
 
 	# Verify Skeleton3D global pose matches global rest on load and updates live (no stale cache).
 	var hips_idx: int = av.bone_indices["hips"]
