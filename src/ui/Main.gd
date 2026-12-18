@@ -69,9 +69,29 @@ func _ready() -> void:
 					return
 		else:
 			call_deferred("enter_xr_mode")
+	elif OS.has_feature("macos") and not bool(_launch_args.get("bot_mode", false)):
+		_prewarm_macos_taa()
 
 	if not disable_auto_boot:
 		call_deferred("_boot_sidecar")
+
+
+func _prewarm_macos_taa() -> void:
+	if DisplayServer.get_name() == "headless" or get_viewport().use_taa:
+		return
+	if RenderingServer.get_current_rendering_driver_name() != "metal" \
+			or RenderingServer.get_current_rendering_method() != "forward_plus":
+		return
+	# One 3D frame registers motion vectors with Forward+ before room meshes
+	# arrive, so their TAA pipelines compile alongside the regular variants.
+	var warmup := SubViewport.new()
+	warmup.size = Vector2i(16, 16)
+	warmup.own_world_3d = true
+	warmup.use_taa = true
+	warmup.render_target_update_mode = SubViewport.UPDATE_ONCE
+	warmup.add_child(Camera3D.new())
+	add_child(warmup)
+	RenderingServer.frame_post_draw.connect(warmup.queue_free, CONNECT_ONE_SHOT)
 
 
 func _configure_desktop_window(is_initial: bool) -> void:

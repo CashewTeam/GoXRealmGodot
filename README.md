@@ -8,7 +8,7 @@
 
 | 平台 | 版本 | 下载安装包 |
 | --- | --- | --- |
-| macOS 13 及以上 · Apple Silicon / Intel | v1.0.1 | [下载 macOS ZIP](https://github.com/CashewTeam/GoXRealmGodot/releases/download/v1.0.0/GoXRealm-macOS.zip) |
+| macOS 13 及以上 · Apple Silicon / Intel | v1.0.2 | [下载 macOS ZIP](https://github.com/CashewTeam/GoXRealmGodot/releases/download/v1.0.0/GoXRealm-macOS.zip) |
 | Meta Quest 一体机 | v1.0.0 | [下载 Quest 正式签名 APK](https://github.com/CashewTeam/GoXRealmGodot/releases/download/v1.0.0/GoXRealm-Quest-release.apk) |
 | Windows x64 · 桌面 / PCVR | v1.0.0 | [下载 Windows ZIP](https://github.com/CashewTeam/GoXRealmGodot/releases/download/v1.0.0/GoXRealm-Godot-windows-amd64.zip) |
 
