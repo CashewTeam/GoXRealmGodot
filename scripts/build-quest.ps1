@@ -3,14 +3,16 @@ param(
     [string]$ServerRoot = "$PSScriptRoot\..\..\VRMLanServer",
     [string]$JavaHome,
     [switch]$TestBridge,
-    [switch]$SkipBridge
+    [switch]$SkipBridge,
+    [switch]$Release
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $build = "$root\android\build"
 $out = "$root\.godot\quest"
-$apk = "$root\dist\GoXRealm-Quest.apk"
+$buildType = if ($Release) { 'release' } else { 'debug' }
+$apk = if ($Release) { "$root\dist\GoXRealm-Quest-release.apk" } else { "$root\dist\GoXRealm-Quest.apk" }
 $version = '4.7.2.stable'
 if ($TestBridge -and $SkipBridge) { throw 'Choose either -TestBridge or -SkipBridge.' }
 if (-not $Godot) { $Godot = 'godot.exe' }
@@ -62,6 +64,7 @@ if (-not (Test-Path "$build\build.gradle")) {
 
 $oldJava = $env:JAVA_HOME
 $oldPath = $env:PATH
+$oldGradleOpts = $env:GRADLE_OPTS
 try {
     $env:JAVA_HOME = $JavaHome
     $env:PATH = "$JavaHome\bin;$oldPath"
@@ -71,18 +74,19 @@ try {
     if (-not (Test-Path "$out\questbridge.aar")) { throw 'Run without -SkipBridge to build questbridge.aar first.' }
 
     $plugin = "$build\src\standard\java\com\cashewteam\goxrealm"
-    # Godot generates src/debug during export. The variant manifest has priority
-    # over it and puts launcher and VR categories on the rendering activity.
-    $variant = "$build\src\standardDebug"
-    New-Item -ItemType Directory -Force -Path $plugin, $variant | Out-Null
+    # The variant manifest has priority over Godot's generated manifest
+    # and puts launcher and VR categories on the rendering activity.
+    $variant = if ($Release) { "$build\src\standardRelease" } else { "$build\src\standardDebug" }
+    $libs = "$build\libs\$buildType"
+    New-Item -ItemType Directory -Force -Path $plugin, $variant, $libs | Out-Null
     $vendors = [IO.Compression.ZipFile]::OpenRead($vendorsZip)
     try {
-        $meta = $vendors.GetEntry('asset/addons/godotopenxrvendors/.bin/android/debug/godotopenxr-meta-debug.aar')
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($meta, "$build\libs\debug\godotopenxr-meta-debug.aar", $true)
+        $meta = $vendors.GetEntry("asset/addons/godotopenxrvendors/.bin/android/$buildType/godotopenxr-meta-$buildType.aar")
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($meta, "$libs\godotopenxr-meta-$buildType.aar", $true)
     } finally {
         $vendors.Dispose()
     }
-    Copy-Item "$out\questbridge.aar" -Destination "$build\libs\debug"
+    Copy-Item "$out\questbridge.aar" -Destination $libs
     Copy-Item "$root\quest\android\QuestBridge.kt" -Destination $plugin
     Copy-Item "$root\quest\android\AndroidManifest.xml" -Destination "$build\src\standard"
     Copy-Item "$root\quest\android\QuestLauncher.xml" -Destination "$variant\AndroidManifest.xml"
@@ -90,10 +94,36 @@ try {
     Copy-Item "$root\quest\android\GodotOpenXRVendors-LICENSE.txt" -Destination "$variant\assets"
 
     $candidate = "$out\GoXRealm-$([guid]::NewGuid().ToString('N')).apk"
-    & $editor.Source --headless --path $root --export-debug 'Meta Quest' $candidate
-    if ($LASTEXITCODE -ne 0) { throw 'Godot Android export failed.' }
+    if ($Release) {
+        # A persistent daemon can keep the Godot console pipe open on Windows.
+        $env:GRADLE_OPTS = "$oldGradleOpts -Dorg.gradle.daemon=false"
+        $exportRelease = {
+            if (-not $env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH -or
+                -not $env:GODOT_ANDROID_KEYSTORE_RELEASE_USER -or
+                -not $env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD) {
+                throw 'Set the Godot Android release signing variables or configure Invoke-AndroidReleaseBuild.'
+            }
+            # Filter Gradle diagnostics before they reach the build log.
+            & $editor.Source --headless --path $root --export-release 'Meta Quest' $candidate 2>&1 |
+                ForEach-Object { ([string]$_).Replace($env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD, '[redacted]') }
+            if ($LASTEXITCODE -ne 0) { throw 'Godot Android release export failed.' }
+        }
+        if (-not $env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD -and (Get-Command Invoke-AndroidReleaseBuild -ErrorAction SilentlyContinue)) {
+            Invoke-AndroidReleaseBuild $exportRelease
+        } else {
+            & $exportRelease
+        }
+        & "$($aapt.DirectoryName)\apksigner.bat" verify --print-certs $candidate
+        if ($LASTEXITCODE -ne 0) { throw 'Release APK signature verification failed.' }
+    } else {
+        & $editor.Source --headless --path $root --export-debug 'Meta Quest' $candidate
+        if ($LASTEXITCODE -ne 0) { throw 'Godot Android debug export failed.' }
+    }
     # Explicit adb launches can succeed even when the launcher entry is missing.
     $badging = & $aapt.FullName dump badging $candidate
+    if ($Release -and $badging -match '^application-debuggable') {
+        throw 'Release APK must not be debuggable.'
+    }
     if ($LASTEXITCODE -ne 0 -or -not ($badging -match "^launchable-activity: name='com\.godot\.game\.GodotApp'")) {
         throw 'Quest APK must launch the GodotApp activity directly. Check the merged Android manifest.'
     }
@@ -115,6 +145,7 @@ try {
     Move-Item -LiteralPath $candidate -Destination $apk -Force
     Write-Host "Built $apk"
 } finally {
+    $env:GRADLE_OPTS = $oldGradleOpts
     $env:JAVA_HOME = $oldJava
     $env:PATH = $oldPath
 }

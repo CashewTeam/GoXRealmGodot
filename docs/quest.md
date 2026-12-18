@@ -66,6 +66,19 @@ $godot = 'D:\Program Files\Godot_v4.7.2-stable_win64\Godot_v4.7.2-stable_win64_c
 | `-JavaHome` | 指定 JDK。默认优先采用 Godot 编辑器的 Android Java SDK 配置 |
 | `-TestBridge` | 在开发机上启动临时服务端和桌面客户端，验证 XR 玩家身份、加密进房、聊天与位姿传输 |
 | `-SkipBridge` | 只改了 Godot 或 Kotlin 代码时复用本机的 `.godot/quest/questbridge.aar`。Go 代码或服务端版本改变后应重建 |
+| `-Release` | 使用正式签名和 Release 版 OpenXR 插件，输出 `dist/GoXRealm-Quest-release.apk`。省略时仍然构建调试包 |
+
+### 正式签名
+
+构建前请在本机或 CI 的密钥管理工具中配置 [Godot Android 导出变量](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_android.html)。`GODOT_ANDROID_KEYSTORE_RELEASE_PATH` 指向密钥库文件，`GODOT_ANDROID_KEYSTORE_RELEASE_USER` 是密钥别名，`GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD` 是密钥库和私钥共用的密码。密钥库和密码均应保存在仓库外。
+
+如果本机已安装 PowerShell 命令 `Invoke-AndroidReleaseBuild`，脚本在没有设置密码环境变量时会通过该命令临时加载签名配置。构建完成后会检查签名、启动入口和必要的原生库。
+
+```powershell
+.\scripts\build-quest.ps1 -Godot $godot -Release
+```
+
+正式包和调试包的包名相同。签名证书不同时，Android 会拒绝覆盖安装。卸载会清除应用数据，切换签名前请先备份。后续更新应继续使用同一份正式签名。
 
 ## 实现边界
 
