@@ -1152,6 +1152,29 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 		await _bridge_client.stop_embedded_server()
 		main_node.queue_free()
 		return false
+	var peer_prefix := peer_u.substr(0, 8)
+	var chat_sub := str(main_node._main_menu._social_tab._chat_sub_lbl.text)
+	if not _assert_true(not ("UUID" in chat_sub) and not (peer_prefix in chat_sub), "Social DM header must not display peer UUID: " + chat_sub):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	main_node._main_menu._social_tab.show_friends_page()
+	await process_frame
+	var friend_labels_ok := true
+	var stack_nodes: Array[Node] = [main_node._main_menu._social_tab._friends_box]
+	while not stack_nodes.is_empty():
+		var cur: Node = stack_nodes.pop_back() as Node
+		if cur is Label:
+			var t := (cur as Label).text
+			if ("UUID" in t) or (peer_prefix in t):
+				friend_labels_ok = false
+				break
+		for ch in cur.get_children():
+			stack_nodes.append(ch)
+	if not _assert_true(friend_labels_ok, "Social friends list must not display peer UUID"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
 
 	var dm_send: Dictionary = await _bridge_client.send_dm(peer_u, "Hello offline peer", "__embedded__", "PeerTest")
 	if not _assert_true(bool(dm_send.get("ok", false)), "send_dm failed: " + str(dm_send)):

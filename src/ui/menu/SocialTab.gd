@@ -453,7 +453,9 @@ func _render_left_column() -> void:
 			continue
 		var c: Dictionary = c_var
 		var puuid := AppStateScript.normalize_uuid_key(str(c.get("peerUuid", "")))
-		var pname := str(c.get("peerName", "Player"))
+		var pname := str(c.get("peerName", "")).strip_edges()
+		if pname.is_empty():
+			pname = "Player"
 		var unread := int(c.get("unreadCount", 0))
 		var last_txt := str(c.get("lastText", ""))
 		var last_sid := str(c.get("lastServerId", ""))
@@ -527,7 +529,7 @@ func _render_chat_header() -> void:
 
 	UiTheme.style_panel(_chat_dot, dot_col, Color.TRANSPARENT, 5, 0, 0)
 	_chat_title_lbl.text = display_name
-	_chat_sub_lbl.text = "%s · UUID: %s..." % [st_txt, _active_peer_uuid.substr(0, 8)]
+	_chat_sub_lbl.text = st_txt
 
 	var is_fav: bool = state != null and state.is_friend(_active_peer_uuid)
 	_fav_btn.visible = true
@@ -654,7 +656,9 @@ func _render_friends_page() -> void:
 		var fr: Dictionary = fr_var
 		var fuuid := AppStateScript.normalize_uuid_key(str(fr.get("uuid", "")))
 		var pres: Dictionary = state.get_presence(fuuid)
-		var nick := str(fr.get("nickname", pres.get("name", "Friend")))
+		var nick := str(fr.get("nickname", pres.get("name", ""))).strip_edges()
+		if nick.is_empty():
+			nick = "Friend"
 		var online := bool(pres.get("online", fr.get("online", false)))
 		var in_room := bool(pres.get("inRoom", fr.get("inRoom", false)))
 		var srv_id := str(pres.get("serverId", fr.get("serverId", "")))
@@ -669,7 +673,7 @@ func _render_friends_page() -> void:
 		if online:
 			online_cnt += 1
 
-		var search_hay := (nick + " " + world_name + " " + room_name + " " + srv_name + " " + fuuid).to_lower()
+		var search_hay := (nick + " " + world_name + " " + room_name + " " + srv_name).to_lower()
 		if not query.is_empty() and not (query in search_hay):
 			continue
 		shown += 1
@@ -723,7 +727,7 @@ func _render_friends_page() -> void:
 		top_line.add_child(st_lbl)
 
 		var rm_lbl := Label.new()
-		rm_lbl.text = "所处房间: %s  ·  UUID: %s..." % [room_text, fuuid.substr(0, 8)]
+		rm_lbl.text = "所处房间: %s" % room_text
 		rm_lbl.add_theme_font_size_override("font_size", 11)
 		rm_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 		rm_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
