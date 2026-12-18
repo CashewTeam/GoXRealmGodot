@@ -2,10 +2,10 @@ class_name XrControllerVisual3D
 extends Node3D
 
 ## VR controller 3D visual attached to grip_pose.
-## Uses imported scenes and textures on Quest. Desktop also supports raw FBX/PNG.
+## Godot imports the skinned GLB scenes for both desktop and Quest.
 
-const MODEL_LEFT_PATH := "res://assets/xr/controllers/MetaQuestTouchPlus_Left.fbx"
-const MODEL_RIGHT_PATH := "res://assets/xr/controllers/MetaQuestTouchPlus_Right.fbx"
+const MODEL_LEFT_PATH := "res://assets/xr/controllers/MetaQuestTouchPlus_Left.glb"
+const MODEL_RIGHT_PATH := "res://assets/xr/controllers/MetaQuestTouchPlus_Right.glb"
 const ALBEDO_LEFT_PATH := "res://assets/xr/controllers/MetaQuestTouchPlus_Left_BaseColor_AO.png"
 const ALBEDO_RIGHT_PATH := "res://assets/xr/controllers/MetaQuestTouchPlus_right_BaseColor_AO.png"
 const NORMAL_PATH := "res://assets/xr/controllers/MetaQuestTouchPlus_Normals.png"
@@ -150,39 +150,18 @@ func _build_visuals() -> void:
 	_build_procedural_fallback()
 
 
-func _load_controller_scene(model_path: String) -> Node:
-	if OS.has_feature("quest") and ResourceLoader.exists(model_path):
-		var scene := ResourceLoader.load(model_path) as PackedScene
-		return scene.instantiate() if scene != null else null
-	if not FileAccess.file_exists(model_path):
-		return null
-	var raw_txt := FileAccess.get_file_as_string(model_path)
-	var bytes := PackedByteArray()
-	if not raw_txt.is_empty():
-		var rx := RegEx.new()
-		rx.compile('(?m)(FileName|RelativeFilename):\\s*"[^"]+"')
-		bytes = rx.sub(raw_txt, '$1: ""', true).to_utf8_buffer()
-	else:
-		bytes = FileAccess.get_file_as_bytes(model_path)
-	if bytes.is_empty():
-		return null
-
-	var doc := FBXDocument.new()
-	var state := FBXState.new()
-	var err := doc.append_from_buffer(bytes, "res://assets/xr/controllers/", state)
-	if err != OK:
-		return null
-	return doc.generate_scene(state)
-
-
 func _try_build_official_model() -> bool:
-	var scene_root := _load_controller_scene(MODEL_LEFT_PATH if is_left else MODEL_RIGHT_PATH)
-	if scene_root == null:
+	var path := MODEL_LEFT_PATH if is_left else MODEL_RIGHT_PATH
+	if not ResourceLoader.exists(path):
 		return false
+	var scene := ResourceLoader.load(path) as PackedScene
+	if scene == null:
+		return false
+	var scene_root := scene.instantiate()
 
 	_model_pivot = Node3D.new()
 	_model_pivot.name = "OfficialControllerPivot"
-	# Meta Touch Plus FBX faces +Z forward, +Y up; flip Y 180 deg to -Z forward then pitch -18 deg.
+	# Meta Touch Plus faces +Z forward, +Y up; flip Y 180 deg to -Z forward then pitch -18 deg.
 	_model_pivot.quaternion = (
 		Quaternion(Vector3.RIGHT, deg_to_rad(CONTROLLER_VISUAL_PITCH_OFFSET_DEG))
 		* Quaternion(Vector3.UP, PI)
@@ -224,7 +203,6 @@ func _try_build_official_model() -> bool:
 	if battery_tex != null:
 		battery_mat.albedo_texture = battery_tex
 
-	var max_axis := 0.0
 	var stack: Array[Node] = [scene_root]
 	while not stack.is_empty():
 		var cur: Node = stack.pop_back()
@@ -239,12 +217,6 @@ func _try_build_official_model() -> bool:
 				mi.material_override = battery_mat
 			else:
 				mi.material_override = main_mat
-
-	# Only apply cm->m 0.01 scale if FBXDocument did NOT already scale RootNode down.
-	var total_sz := get_visual_bounds_size()
-	max_axis = maxf(total_sz.x, maxf(total_sz.y, total_sz.z))
-	if max_axis > 1.0 and scene_root is Node3D:
-		(scene_root as Node3D).scale *= 0.01
 
 	_cache_official_bones()
 	return true

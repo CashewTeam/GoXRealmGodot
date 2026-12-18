@@ -152,7 +152,9 @@ func _test_rig_math() -> void:
 		_assert(frame.has(k), "frame missing key: " + k)
 
 	_assert(rig.left_controller_visual != null and rig.right_controller_visual != null, "OpenXrRig attaches Quest 3 controller visuals")
-	_assert(rig.left_controller_visual.is_using_official_model() and rig.right_controller_visual.is_using_official_model(), "controller visuals load official Meta Quest Touch Plus FBX models")
+	_assert(rig.left_controller_visual.is_using_official_model() and rig.right_controller_visual.is_using_official_model(), "controller visuals load official Meta Quest Touch Plus GLB models")
+	for hand in [rig.left_controller_visual, rig.right_controller_visual]:
+		_assert(hand._bone_rest.size() == 6, "controller GLB retains all six animated control bones")
 	var l_sz := rig.left_controller_visual.get_visual_bounds_size()
 	var r_sz := rig.right_controller_visual.get_visual_bounds_size()
 	var l_max := maxf(l_sz.x, maxf(l_sz.y, l_sz.z))
