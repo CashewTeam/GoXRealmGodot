@@ -20,6 +20,9 @@ var _current_tab: String = "world"
 # Top quick bar & chat bar
 var _room_title_lbl: Label = null
 var _room_meta_lbl: Label = null
+var _private_code_bar: PanelContainer = null
+var _private_code_lbl: Label = null
+var _copy_code_btn: Button = null
 var _quick_mic_btn: Button = null
 var _quick_cam_btn: Button = null
 var _chat_bar: PanelContainer = null
@@ -307,6 +310,27 @@ func _build_ui() -> void:
 	UiTheme.style_watch_chip(leave_btn, UiTheme.COL_WATCH_RED, false)
 	leave_btn.pressed.connect(_on_leave_room_pressed)
 	th.add_child(leave_btn)
+
+	# A2. Private Room Invite Code Bar (visible only inside private rooms)
+	_private_code_bar = PanelContainer.new()
+	_private_code_bar.visible = false
+	UiTheme.style_panel(_private_code_bar, Color(0.98, 0.75, 0.14, 0.16), Color(0.98, 0.75, 0.14, 0.45), 10, 10, 5)
+	pv.add_child(_private_code_bar)
+	var pch := HBoxContainer.new()
+	pch.add_theme_constant_override("separation", 8)
+	_private_code_bar.add_child(pch)
+	_private_code_lbl = Label.new()
+	_private_code_lbl.text = "🔒 私密联机码：------"
+	_private_code_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_private_code_lbl.add_theme_font_size_override("font_size", 11)
+	_private_code_lbl.add_theme_color_override("font_color", Color("#fde68a"))
+	pch.add_child(_private_code_lbl)
+	_copy_code_btn = Button.new()
+	_copy_code_btn.text = "复制联机码"
+	_copy_code_btn.add_theme_font_size_override("font_size", 10)
+	UiTheme.style_watch_chip(_copy_code_btn, UiTheme.COL_WATCH_AMBER, true)
+	_copy_code_btn.pressed.connect(_on_copy_private_code_pressed)
+	pch.add_child(_copy_code_btn)
 
 	# B. Top Room Chat Input Bar (XR mode only; hidden in Desktop mode)
 	_chat_bar = PanelContainer.new()
@@ -911,16 +935,41 @@ func _bind_signals() -> void:
 	state.camera_mode_changed.connect(func(_m: String) -> void: refresh())
 
 
+func _on_copy_private_code_pressed() -> void:
+	var state := get_node_or_null("/root/AppState")
+	if state == null:
+		return
+	var code := str(state.room_invite_code).strip_edges().to_upper()
+	if code.is_empty():
+		return
+	DisplayServer.clipboard_set(code)
+	if _copy_code_btn != null:
+		_copy_code_btn.text = "已复制!"
+	state.status_message.emit("已复制私密房间联机码：%s" % code)
+
+
 func _render_topbar() -> void:
 	if not is_inside_tree() or _room_title_lbl == null:
 		return
 	var state := get_node_or_null("/root/AppState")
 	if state == null:
 		return
+	var is_priv := state.has_method("is_private_room") and bool(state.is_private_room())
 	var rname := str(state.room_name) if not str(state.room_name).is_empty() else "Public Lobby"
-	_room_title_lbl.text = "%s · %d人" % [rname, maxi(1, state.players.size())]
+	_room_title_lbl.text = "%s%s · %d人" % ["🔒 " if is_priv else "", rname, maxi(1, state.players.size())]
+	_room_title_lbl.add_theme_color_override("font_color", Color("#fde68a") if is_priv else Color("#9bf3ff"))
 	var rtt_str := ("%dms" % int(state.rtt_ms)) if int(state.rtt_ms) >= 0 else "--ms"
-	_room_meta_lbl.text = "房#%d · 座位#%d · %s" % [int(state.room_id), int(state.local_seat_index), rtt_str]
+	var wname := str(state.room_world_name).strip_edges()
+	var world_prefix := (wname + " · ") if not wname.is_empty() else ""
+	_room_meta_lbl.text = "%s房#%d · 座位#%d · %s" % [world_prefix, int(state.room_id), int(state.local_seat_index), rtt_str]
+	if _private_code_bar != null:
+		var code := str(state.room_invite_code).strip_edges().to_upper()
+		var show_code := is_priv and not code.is_empty()
+		_private_code_bar.visible = show_code
+		if show_code and _private_code_lbl != null:
+			_private_code_lbl.text = "🔒 私密联机码：%s" % code
+			if _copy_code_btn != null and _copy_code_btn.text != "复制联机码":
+				_copy_code_btn.text = "复制联机码"
 
 	var ve: Node = world_ctrl.voice_engine if (world_ctrl != null and world_ctrl.voice_engine != null) else null
 	var active := ve != null and bool(ve.mic_active)

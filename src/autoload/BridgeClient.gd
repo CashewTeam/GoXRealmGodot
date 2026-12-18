@@ -42,6 +42,8 @@ signal bot_asr_partial(p: Dictionary)
 signal bot_asr_rms(ev: Dictionary)
 signal server_connections_updated(connections: Array)
 signal server_rooms_updated(server_id: String, rooms: Array)
+signal server_worlds_updated(server_id: String, worlds: Array)
+signal world_upload_progress(ev: Dictionary)
 signal friends_updated(friends: Array)
 signal presence_updated(presence: Dictionary)
 signal dm_message(payload: Dictionary)
@@ -290,6 +292,17 @@ func _on_ws_text_received(text: String) -> void:
 			if state != null:
 				state.apply_server_rooms(sid, arr)
 			server_rooms_updated.emit(sid, arr)
+		"server_worlds_updated":
+			var wsid := str(data.get("serverId", ""))
+			var wlist: Variant = data.get("worlds", [])
+			var warr: Array = (wlist as Array) if typeof(wlist) == TYPE_ARRAY else []
+			if state != null:
+				state.apply_server_worlds(wsid, warr)
+			server_worlds_updated.emit(wsid, warr)
+		"world_upload_progress":
+			if state != null:
+				state.apply_world_upload_progress(data)
+			world_upload_progress.emit(data)
 		"friends_updated":
 			if state != null:
 				state.apply_friends_payload(data)
@@ -522,6 +535,70 @@ func disconnect_server_conn(server_id: String) -> Dictionary:
 	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, path)
 	if bool(resp.get("ok", false)) and _app_state() != null:
 		_app_state().apply_server_connections(resp.get("data"))
+	return resp
+
+
+func get_server_worlds(server_id: String) -> Dictionary:
+	var path := "/bridge/servers/%s/worlds" % server_id.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_GET, path)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		var d: Variant = resp.get("data")
+		if typeof(d) == TYPE_DICTIONARY:
+			_app_state().apply_server_worlds(str((d as Dictionary).get("serverId", server_id)), (d as Dictionary).get("worlds", []))
+	return resp
+
+
+func create_server_world(server_id: String, payload: Dictionary) -> Dictionary:
+	var path := "/bridge/servers/%s/worlds" % server_id.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, path, payload)
+	if _app_state() != null:
+		_app_state().apply_world_upload_progress({})
+		if bool(resp.get("ok", false)):
+			var d: Variant = resp.get("data")
+			if typeof(d) == TYPE_DICTIONARY and (d as Dictionary).has("worlds"):
+				_app_state().apply_server_worlds(str((d as Dictionary).get("serverId", server_id)), (d as Dictionary).get("worlds", []))
+	return resp
+
+
+func update_server_world(server_id: String, world_id: String, payload: Dictionary) -> Dictionary:
+	var path := "/bridge/servers/%s/worlds/%s" % [server_id.uri_encode(), world_id.uri_encode()]
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_PUT, path, payload)
+	if _app_state() != null:
+		_app_state().apply_world_upload_progress({})
+		if bool(resp.get("ok", false)):
+			var d: Variant = resp.get("data")
+			if typeof(d) == TYPE_DICTIONARY and (d as Dictionary).has("worlds"):
+				_app_state().apply_server_worlds(str((d as Dictionary).get("serverId", server_id)), (d as Dictionary).get("worlds", []))
+	return resp
+
+
+func delete_server_world(server_id: String, world_id: String) -> Dictionary:
+	var path := "/bridge/servers/%s/worlds/%s" % [server_id.uri_encode(), world_id.uri_encode()]
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_DELETE, path)
+	if bool(resp.get("ok", false)) and _app_state() != null:
+		var d: Variant = resp.get("data")
+		if typeof(d) == TYPE_DICTIONARY and (d as Dictionary).has("worlds"):
+			_app_state().apply_server_worlds(str((d as Dictionary).get("serverId", server_id)), (d as Dictionary).get("worlds", []))
+	return resp
+
+
+func join_room_by_invite_code(invite_code: String, server_id: String = "") -> Dictionary:
+	var payload: Dictionary = {"inviteCode": invite_code.strip_edges().to_upper()}
+	if not server_id.is_empty():
+		payload["serverId"] = server_id
+	var resp := await _request_room_entry("/bridge/rooms/join-by-code", payload)
+	if bool(resp.get("ok", false)):
+		var welcome: Variant = resp.get("data")
+		if typeof(welcome) == TYPE_DICTIONARY:
+			var w: Dictionary = welcome
+			player_id = int(w.get("playerId", 0))
+			if _app_state() != null:
+				var prof: Dictionary = _app_state().get_active_profile()
+				_app_state().local_name = str(prof.get("name", _app_state().local_name))
+				_app_state().local_uuid = str(w.get("uuid", prof.get("uuid", _app_state().local_uuid)))
+				_app_state().local_client_type = int(w.get("clientType", 2))
+				_app_state().active_server_id = str(w.get("serverId", server_id))
+				_app_state().apply_welcome(w, str(w.get("serverAddr", "")))
 	return resp
 
 

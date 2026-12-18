@@ -506,13 +506,20 @@ func _render_chat_header() -> void:
 
 	var online := bool(pres.get("online", false))
 	var in_room := bool(pres.get("inRoom", false))
+	var is_priv := bool(pres.get("isPrivateRoom", false))
+	var can_direct := bool(pres.get("canDirectJoin", not is_priv)) if pres.has("canDirectJoin") else (not is_priv)
 	var dot_col := UiTheme.COL_STATUS_OFFLINE
 	var st_txt := "离线"
 	if in_room:
 		dot_col = UiTheme.COL_STATUS_IN_ROOM
 		var srv_name := str(pres.get("serverName", ""))
-		var rname := str(pres.get("roomName", "#%d" % int(pres.get("roomId", 0))))
-		st_txt = "在线 · 房间: %s%s" % [rname, (" (" + srv_name + ")") if not srv_name.is_empty() else ""]
+		if is_priv and not can_direct:
+			st_txt = "在线 · 🔒 私密房间中%s" % ((" (" + srv_name + ")") if not srv_name.is_empty() else "")
+		else:
+			var wname := str(pres.get("worldName", "")).strip_edges()
+			var rname := str(pres.get("roomName", "#%d" % int(pres.get("roomId", 0))))
+			var loc_txt := ("%s · %s" % [wname, rname]) if not wname.is_empty() else rname
+			st_txt = "在线 · 房间: %s%s%s" % ["🔒 " if is_priv else "", loc_txt, (" (" + srv_name + ")") if not srv_name.is_empty() else ""]
 	elif online:
 		dot_col = UiTheme.COL_STATUS_ONLINE
 		var srv_name := str(pres.get("serverName", ""))
@@ -527,8 +534,9 @@ func _render_chat_header() -> void:
 	_fav_btn.text = "★ 已收藏好友" if is_fav else "☆ 收藏好友"
 	UiTheme.style_star_button(_fav_btn, is_fav)
 
-	var can_join := in_room and (not str(pres.get("serverId", "")).is_empty() or not str(pres.get("serverAddr", "")).is_empty())
+	var can_join := in_room and can_direct and (not str(pres.get("serverId", "")).is_empty() or not str(pres.get("serverAddr", "")).is_empty())
 	_chat_join_peer_btn.visible = can_join
+	_chat_join_peer_btn.text = "🔒 加入私密房" if is_priv else "加入 TA 的房间"
 
 
 func _render_messages() -> void:
@@ -654,11 +662,14 @@ func _render_friends_page() -> void:
 		var srv_addr := str(pres.get("serverAddr", fr.get("serverAddr", fr.get("lastServerAddr", ""))))
 		var rid := int(pres.get("roomId", fr.get("roomId", 0)))
 		var room_name := str(pres.get("roomName", fr.get("roomName", "")))
+		var world_name := str(pres.get("worldName", fr.get("worldName", ""))).strip_edges()
+		var is_priv := bool(pres.get("isPrivateRoom", fr.get("isPrivateRoom", false)))
+		var can_direct := bool(pres.get("canDirectJoin", not is_priv)) if pres.has("canDirectJoin") else (bool(fr.get("canDirectJoin", not is_priv)) if fr.has("canDirectJoin") else (not is_priv))
 
 		if online:
 			online_cnt += 1
 
-		var search_hay := (nick + " " + room_name + " " + srv_name + " " + fuuid).to_lower()
+		var search_hay := (nick + " " + world_name + " " + room_name + " " + srv_name + " " + fuuid).to_lower()
 		if not query.is_empty() and not (query in search_hay):
 			continue
 		shown += 1
@@ -676,9 +687,14 @@ func _render_friends_page() -> void:
 		var room_text := "未加入房间"
 		if in_room:
 			dot_col = UiTheme.COL_STATUS_IN_ROOM
-			status_text = "在线 · 房间中"
-			var rn := room_name if not room_name.is_empty() else ("Room #%d" % rid)
-			room_text = "%s / %s (#%d)" % [srv_name if not srv_name.is_empty() else "服务器", rn, rid]
+			status_text = "在线 · 🔒 私密房" if is_priv else "在线 · 房间中"
+			var sn := srv_name if not srv_name.is_empty() else "服务器"
+			if is_priv and not can_direct:
+				room_text = "%s / 🔒 私密房间中（需联机码）" % sn
+			else:
+				var rn := room_name if not room_name.is_empty() else ("Room #%d" % rid)
+				var wp := (world_name + " · ") if not world_name.is_empty() else ""
+				room_text = "%s / %s%s%s (#%d)" % [sn, "🔒 " if is_priv else "", wp, rn, rid]
 		elif online:
 			dot_col = UiTheme.COL_STATUS_ONLINE
 			status_text = "在线 · 大厅"
@@ -723,9 +739,9 @@ func _render_friends_page() -> void:
 		dm_btn.pressed.connect(func() -> void: await open_dm(cap_u, cap_n, cap_sid))
 		row.add_child(dm_btn)
 
-		if in_room and (not srv_id.is_empty() or not srv_addr.is_empty()):
+		if in_room and can_direct and (not srv_id.is_empty() or not srv_addr.is_empty()):
 			var join_btn := Button.new()
-			join_btn.text = "加入房间"
+			join_btn.text = "🔒 加入好友房" if is_priv else "加入房间"
 			join_btn.add_theme_font_size_override("font_size", 11)
 			var cap_r := rid
 			var cap_addr := srv_addr

@@ -116,8 +116,29 @@ func _test_menu_layout_and_social_ui() -> bool:
 			{
 				"uuid": "f-bob",
 				"nickname": "Bob",
-				"online": false,
-				"inRoom": false,
+				"online": true,
+				"inRoom": true,
+				"serverId": "srv-2",
+				"serverName": "Beta",
+				"serverAddr": "127.0.0.1:25546",
+				"roomId": 9,
+				"roomName": "",
+				"isPrivateRoom": true,
+				"canDirectJoin": false,
+			},
+			{
+				"uuid": "f-carol",
+				"nickname": "Carol",
+				"online": true,
+				"inRoom": true,
+				"serverId": "srv-2",
+				"serverName": "Beta",
+				"serverAddr": "127.0.0.1:25546",
+				"roomId": 10,
+				"roomName": "SecretLounge",
+				"worldName": "XR 世界",
+				"isPrivateRoom": true,
+				"canDirectJoin": true,
 			},
 		],
 	})
@@ -191,43 +212,52 @@ func _test_menu_layout_and_social_ui() -> bool:
 			if created_st: st.queue_free()
 			return false
 
-		# Verify Friends sub-page displays nickname, online status, and room name
+		# Verify Friends sub-page displays nickname, online status, room name, and private room direct-join visibility rules
 		menu._social_tab.show_friends_page()
 		await process_frame
 		var friends_txt := _collect_label_text(menu._social_tab._friends_box)
-		if not _assert_true(("Alice" in friends_txt) and ("在线" in friends_txt) and ("Lounge" in friends_txt), "Friends sub-page missing nickname/status/room: " + friends_txt):
+		if not _assert_true(("Alice" in friends_txt) and ("在线" in friends_txt) and ("Lounge" in friends_txt) and ("私密房间中" in friends_txt) and ("SecretLounge" in friends_txt), "Friends sub-page missing nickname/status/room/private rules: " + friends_txt):
+			host.queue_free()
+			if created_st: st.queue_free()
+			return false
+		if not _assert_true(
+			_room_card_has_button(menu._social_tab._friends_box, "Bob", "加入房间") == 0
+			and _room_card_has_button(menu._social_tab._friends_box, "Bob", "🔒 加入好友房") == 0
+			and _room_card_has_button(menu._social_tab._friends_box, "Carol", "🔒 加入好友房") == 1,
+			"Friends sub-page must hide direct join when canDirectJoin=false and show 🔒 加入好友房 when mutual friend private room is joinable"
+		):
 			host.queue_free()
 			if created_st: st.queue_free()
 			return false
 
-	# Verify WorldsTab unified "所有" list aggregates connected servers & filters by server
-	if not _assert_true(menu._worlds_tab._selected_server_id == "__all__", "WorldsTab should default to __all__ filter, got: " + menu._worlds_tab._selected_server_id):
+	# Verify WorldsTab unified "所有" world list aggregates connected servers & filters by server
+	if not _assert_true(menu._worlds_tab._selected_server_id == "__all__" and menu._worlds_tab._view_mode == "worlds", "WorldsTab should default to __all__ worlds view, got: %s / %s" % [menu._worlds_tab._selected_server_id, menu._worlds_tab._view_mode]):
 		host.queue_free()
 		if created_st: st.queue_free()
 		return false
-	var all_rooms_txt := _collect_label_text(menu._worlds_tab._rooms_box)
-	if not _assert_true(("Lobby" in all_rooms_txt) and ("Lounge" in all_rooms_txt) and ("Alpha" in all_rooms_txt) and ("Beta" in all_rooms_txt) and (not ("OfflineHidden" in all_rooms_txt)), "WorldsTab '所有' list should include all connected server rooms and exclude disconnected ones: " + all_rooms_txt):
+	var all_worlds_txt := _collect_label_text(menu._worlds_tab._rooms_box)
+	if not _assert_true(("XR 世界" in all_worlds_txt) and ("UsdGallery" in all_worlds_txt) and ("Alpha" in all_worlds_txt) and ("Beta" in all_worlds_txt) and (not ("OfflineHidden" in all_worlds_txt)), "WorldsTab '所有' world list should include connected server worlds and exclude disconnected ones: " + all_worlds_txt):
 		host.queue_free()
 		if created_st: st.queue_free()
 		return false
 	await menu._worlds_tab._select_server("srv-1")
 	await process_frame
 	var srv1_txt := _collect_label_text(menu._worlds_tab._rooms_box)
-	if not _assert_true(("Lobby" in srv1_txt) and (not ("Lounge" in srv1_txt)), "Filtering by srv-1 should only show Alpha rooms: " + srv1_txt):
+	if not _assert_true(("XR 世界" in srv1_txt) and ("UsdGallery" in srv1_txt) and (not ("Beta" in srv1_txt)), "Filtering by srv-1 should only show Alpha worlds: " + srv1_txt):
 		host.queue_free()
 		if created_st: st.queue_free()
 		return false
 	await menu._worlds_tab._select_server("srv-2")
 	await process_frame
 	var srv2_txt := _collect_label_text(menu._worlds_tab._rooms_box)
-	if not _assert_true(("Lounge" in srv2_txt) and (not ("Lobby" in srv2_txt)), "Filtering by srv-2 should only show Beta rooms: " + srv2_txt):
+	if not _assert_true(("XR 世界" in srv2_txt) and (not ("UsdGallery" in srv2_txt)), "Filtering by srv-2 should only show Beta worlds: " + srv2_txt):
 		host.queue_free()
 		if created_st: st.queue_free()
 		return false
 	menu._worlds_tab._all_filter_btn.pressed.emit()
 	await process_frame
 	var restored_all_txt := _collect_label_text(menu._worlds_tab._rooms_box)
-	if not _assert_true(menu._worlds_tab._selected_server_id == "__all__" and ("Lobby" in restored_all_txt) and ("Lounge" in restored_all_txt), "Clicking '所有' filter button should restore unified connected room list: " + restored_all_txt):
+	if not _assert_true(menu._worlds_tab._selected_server_id == "__all__" and ("XR 世界" in restored_all_txt) and ("UsdGallery" in restored_all_txt), "Clicking '所有' filter button should restore unified connected world list: " + restored_all_txt):
 		host.queue_free()
 		if created_st: st.queue_free()
 		return false
@@ -313,15 +343,21 @@ func _test_menu_layout_and_social_ui() -> bool:
 		if created_st: st.queue_free()
 		return false
 
-	# Verify room card "编辑" visibility: shown iff (isAdmin or isEmbedded) and worldType != 2
+	# Verify room card "编辑" visibility inside World Detail views: shown iff (isAdmin or isEmbedded) and worldType != 2
+	menu._worlds_tab.open_world_rooms("srv-1", AppStateScript.BUILT_IN_XR_WORLD_ID)
+	await process_frame
 	if not _assert_true(_room_card_has_edit_button(menu._worlds_tab._rooms_box, "#0 · Lobby") == 1, "Admin non-USD Lobby should render 编辑 button"):
 		host.queue_free()
 		if created_st: st.queue_free()
 		return false
+	menu._worlds_tab.open_world_rooms("srv-1", "legacy_room_3")
+	await process_frame
 	if not _assert_true(_room_card_has_edit_button(menu._worlds_tab._rooms_box, "UsdGallery") == 0, "USD room UsdGallery MUST NOT render 编辑 button even when admin"):
 		host.queue_free()
 		if created_st: st.queue_free()
 		return false
+	menu._worlds_tab.open_world_rooms("srv-2", AppStateScript.BUILT_IN_XR_WORLD_ID)
+	await process_frame
 	if not _assert_true(_room_card_has_edit_button(menu._worlds_tab._rooms_box, "Lounge") == 0, "Non-admin remote server room Lounge MUST NOT render 编辑 button"):
 		host.queue_free()
 		if created_st: st.queue_free()
@@ -369,6 +405,8 @@ func _test_menu_layout_and_social_ui() -> bool:
 		return false
 
 	# Verify live server_rooms_updated removes deleted / 60s-reaped rooms immediately (no ghost rooms)
+	menu._worlds_tab.open_world_rooms("srv-2", AppStateScript.BUILT_IN_XR_WORLD_ID)
+	await process_frame
 	st.apply_server_rooms("srv-2", [])
 	await process_frame
 	var after_reap_txt := _collect_label_text(menu._worlds_tab._rooms_box)
@@ -399,11 +437,19 @@ func _test_menu_layout_and_social_ui() -> bool:
 		],
 	})
 	await process_frame
+	menu._worlds_tab.open_world_rooms("__embedded__", "legacy_room_1")
+	await process_frame
+	var demo_edit_cnt := _room_card_has_button(menu._worlds_tab._rooms_box, "春季教室 (演示)", "编辑")
+	var demo_del_cnt := _room_card_has_button(menu._worlds_tab._rooms_box, "春季教室 (演示)", "删除")
+	menu._worlds_tab.open_world_rooms("__embedded__", "legacy_room_2")
+	await process_frame
+	var cust_edit_cnt := _room_card_has_button(menu._worlds_tab._rooms_box, "UserCustomUsd", "编辑")
+	var cust_del_cnt := _room_card_has_button(menu._worlds_tab._rooms_box, "UserCustomUsd", "删除")
 	if not _assert_true(
-		_room_card_has_button(menu._worlds_tab._rooms_box, "春季教室 (演示)", "编辑") == 0
-		and _room_card_has_button(menu._worlds_tab._rooms_box, "春季教室 (演示)", "删除") == 0
-		and _room_card_has_button(menu._worlds_tab._rooms_box, "UserCustomUsd", "编辑") == 0
-		and _room_card_has_button(menu._worlds_tab._rooms_box, "UserCustomUsd", "删除") == 1,
+		demo_edit_cnt == 0
+		and demo_del_cnt == 0
+		and cust_edit_cnt == 0
+		and cust_del_cnt == 1,
 		"Built-in demo world card must never expose 编辑 or 删除, while user custom local USD card exposes 删除"
 	):
 		host.queue_free()
@@ -715,6 +761,7 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 		return false
 
 	await _bridge_client.get_connections()
+	await _bridge_client.get_server_worlds("__embedded__")
 	await _bridge_client.get_server_rooms("__embedded__")
 	await process_frame
 	var wtab := main_node._main_menu._worlds_tab
@@ -730,13 +777,36 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 		main_node.queue_free()
 		return false
 
+	# Verify Worlds list view displays built-in XR 世界 and registered demo world 春季教室 (演示)
+	wtab.show_worlds_list()
+	await process_frame
+	var emb_worlds_txt := _collect_label_text(wtab._rooms_box)
+	if not _assert_true(("XR 世界" in emb_worlds_txt) and ("春季教室 (演示)" in emb_worlds_txt), "Worlds list should show XR 世界 and 春季教室 (演示): " + emb_worlds_txt):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	# Check rooms inside XR 世界, LocalUsdShowcase's world, and demo world
+	wtab.open_world_rooms("__embedded__", AppStateScript.BUILT_IN_XR_WORLD_ID)
+	await process_frame
+	var xr_lob_edit := _room_card_has_edit_button(wtab._rooms_box, "#0 ·")
+	var xr_cafe_edit := _room_card_has_edit_button(wtab._rooms_box, "CozyCafe")
+	var usd_wid := AppStateScript.resolve_room_world_id(created_usd_room)
+	wtab.open_world_rooms("__embedded__", usd_wid)
+	await process_frame
+	var usd_edit := _room_card_has_edit_button(wtab._rooms_box, "LocalUsdShowcase")
+	var usd_del := _room_card_has_button(wtab._rooms_box, "LocalUsdShowcase", "删除")
+	wtab.open_world_rooms("__embedded__", AppStateScript.BUILT_IN_DEMO_WORLD_ID)
+	await process_frame
+	var demo_e := _room_card_has_button(wtab._rooms_box, "春季教室 (演示)", "编辑")
+	var demo_d := _room_card_has_button(wtab._rooms_box, "春季教室 (演示)", "删除")
 	if not _assert_true(
-		_room_card_has_edit_button(wtab._rooms_box, "#0 ·") == 1
-		and _room_card_has_edit_button(wtab._rooms_box, "CozyCafe") == 1
-		and _room_card_has_edit_button(wtab._rooms_box, "LocalUsdShowcase") == 0
-		and _room_card_has_button(wtab._rooms_box, "LocalUsdShowcase", "删除") == 1
-		and _room_card_has_button(wtab._rooms_box, "春季教室 (演示)", "编辑") == 0
-		and _room_card_has_button(wtab._rooms_box, "春季教室 (演示)", "删除") == 0,
+		xr_lob_edit == 1
+		and xr_cafe_edit == 1
+		and usd_edit == 0
+		and usd_del == 1
+		and demo_e == 0
+		and demo_d == 0,
 		"WorldsTab must show 编辑 on Lobby #0 & CozyCafe, show 删除 only on user custom local USD, and show neither 编辑 nor 删除 on built-in demo world 春季教室 (演示)"
 	):
 		await _bridge_client.stop_embedded_server()
@@ -848,7 +918,75 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 		main_node.queue_free()
 		return false
 
+	# Test World Management CRUD (create_server_world, update_server_world, delete_server_world, protected xr_default rejection)
+	var tmp_w_glb := ProjectSettings.globalize_path("user://test_world_mgmt.glb")
+	var wf := FileAccess.open(tmp_w_glb, FileAccess.WRITE)
+	if wf != null:
+		wf.store_string("glTF-world-mgmt-test")
+		wf.close()
+	var cw_resp: Dictionary = await _bridge_client.create_server_world("__embedded__", {
+		"name": "ManagedStudio",
+		"description": "Custom 3D World",
+		"autoCreatePersistentRoom": true,
+		"defaultMaxPlayers": 10,
+		"glbPath": tmp_w_glb,
+	})
+	DirAccess.remove_absolute(tmp_w_glb)
+	var managed_wid := str((((cw_resp.get("data", {}) as Dictionary).get("world", {})) as Dictionary).get("worldId", ""))
+	if not _assert_true(bool(cw_resp.get("ok", false)) and not managed_wid.is_empty(), "create_server_world ManagedStudio failed: " + str(cw_resp)):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	var uw_resp: Dictionary = await _bridge_client.update_server_world("__embedded__", managed_wid, {
+		"name": "ManagedStudioV2",
+		"description": "Updated desc",
+		"defaultMaxPlayers": 12,
+	})
+	if not _assert_true(bool(uw_resp.get("ok", false)), "update_server_world ManagedStudioV2 failed: " + str(uw_resp)):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	var prot_del_resp: Dictionary = await _bridge_client.delete_server_world("__embedded__", AppStateScript.BUILT_IN_XR_WORLD_ID)
+	if not _assert_true(not bool(prot_del_resp.get("ok", false)), "Deleting built-in xr_default world must be rejected"):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
+	# Test Private Room creation + 6-char invite code + join_room_by_invite_code + InWorldQuickPanel invite code bar
+	var priv_cr_resp: Dictionary = await _bridge_client.create_server_room("__embedded__", {
+		"worldId": managed_wid,
+		"name": "SecretClub",
+		"visibility": "private",
+		"maxPlayers": 6,
+	})
+	var priv_room: Dictionary = ((priv_cr_resp.get("data", {}) as Dictionary).get("room", {})) if bool(priv_cr_resp.get("ok", false)) else {}
+	var priv_code := AppStateScript.normalize_invite_code(str(priv_room.get("inviteCode", "")))
+	if not _assert_true(bool(priv_cr_resp.get("ok", false)) and priv_code.length() == 6 and str(priv_room.get("visibility", "")) == "private", "Creating private room should return 6-char inviteCode: " + str(priv_cr_resp)):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	var join_code_resp: Dictionary = await _bridge_client.join_room_by_invite_code(priv_code, "__embedded__")
+	if not _assert_true(bool(join_code_resp.get("ok", false)) and st.is_private_room() and str(st.room_invite_code) == priv_code, "join_room_by_invite_code failed: " + str(join_code_resp)):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	await process_frame
+	main_node._quick_panel.refresh()
+	if not _assert_true(main_node._quick_panel._private_code_bar.visible and (priv_code in main_node._quick_panel._private_code_lbl.text), "InWorldQuickPanel must display private room invite code bar: " + main_node._quick_panel._private_code_lbl.text):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+	await _bridge_client.leave_room()
+	await process_frame
+	var dw_resp: Dictionary = await _bridge_client.delete_server_world("__embedded__", managed_wid)
+	if not _assert_true(bool(dw_resp.get("ok", false)), "delete_server_world ManagedStudioV2 failed: " + str(dw_resp)):
+		await _bridge_client.stop_embedded_server()
+		main_node.queue_free()
+		return false
+
 	# Create and delete a custom non-USD room -> must immediately disappear from AppState.server_rooms_by_id & WorldsTab
+	wtab.open_world_rooms("__embedded__", AppStateScript.BUILT_IN_XR_WORLD_ID)
+	await process_frame
 	var temp_cr_resp: Dictionary = await _bridge_client.create_server_room("__embedded__", {
 		"name": "TempDeleteRoom",
 		"maxPlayers": 4,

@@ -2,6 +2,7 @@ class_name WorldsTab
 extends MarginContainer
 
 const UiTheme = preload("res://src/ui/UiTheme.gd")
+const AppStateScript = preload("res://src/autoload/AppState.gd")
 const BuiltInDemoWorldRegistry = preload("res://src/world/BuiltInDemoWorldRegistry.gd")
 
 signal status_feedback(msg: String, is_err: bool)
@@ -20,10 +21,24 @@ var _all_filter_btn: Button = null
 var _emb_status_lbl: Label = null
 var _emb_toggle_btn: Button = null
 
+var _view_mode: String = "worlds" # "worlds" | "world_rooms" | "world_manage"
+var _selected_world_server_id: String = ""
+var _selected_world_id: String = ""
+var _manage_server_id: String = ""
+
+var _back_btn: Button = null
 var _sel_srv_title: Label = null
 var _sel_srv_sub: Label = null
+var _join_code_btn: Button = null
+var _manage_worlds_btn: Button = null
+var _add_world_btn: Button = null
 var _refresh_rooms_btn: Button = null
 var _create_room_btn: Button = null
+var _manage_srv_bar: HBoxContainer = null
+var _manage_srv_opt: OptionButton = null
+var _upload_prog_panel: PanelContainer = null
+var _upload_prog_lbl: Label = null
+var _upload_prog_bar: ProgressBar = null
 var _rooms_box: VBoxContainer = null
 
 var _selected_server_id: String = FILTER_ALL_SERVERS
@@ -38,8 +53,48 @@ var _srv_port_spin: SpinBox = null
 var _srv_pwd_edit: LineEdit = null
 var _srv_auto_chk: CheckBox = null
 
+# Invite Code Dialog
+var _code_dlg: AcceptDialog = null
+var _code_edit: LineEdit = null
+var _code_srv_opt: OptionButton = null
+
+# World Management Add/Edit/Delete Dialogs
+var _world_dlg: AcceptDialog = null
+var _world_dlg_srv_lbl: Label = null
+var _world_name_edit: LineEdit = null
+var _world_desc_edit: LineEdit = null
+var _world_auto_room_chk: CheckBox = null
+var _world_max_spin: SpinBox = null
+var _world_layout_opt: OptionButton = null
+var _world_radius_spin: SpinBox = null
+var _world_usdz_edit: LineEdit = null
+var _world_glb_edit: LineEdit = null
+var _world_cover_edit: LineEdit = null
+var _world_cover_preview: TextureRect = null
+var _world_rot_x_spin: SpinBox = null
+var _world_rot_y_spin: SpinBox = null
+var _world_rot_z_spin: SpinBox = null
+var _world_compat_lbl: Label = null
+var _world_delete_dlg: ConfirmationDialog = null
+var _world_usdz_fd: FileDialog = null
+var _world_glb_fd: FileDialog = null
+var _world_cover_fd: FileDialog = null
+var _world_editing_server_id: String = ""
+var _world_editing_id: String = ""
+var _world_editing_orig_asset_hash: String = ""
+var _world_editing_orig_glb_hash: String = ""
+var _world_editing_orig_cover_hash: String = ""
+var _world_editing_clear_glb: bool = false
+var _world_editing_clear_cover: bool = false
+var _world_deleting_server_id: String = ""
+var _world_deleting_id: String = ""
+var _world_deleting_name: String = ""
+
 var _room_dlg: AcceptDialog = null
 var _room_server_opt: OptionButton = null
+var _room_world_catalog_box: VBoxContainer = null
+var _room_world_catalog_opt: OptionButton = null
+var _room_visibility_opt: OptionButton = null
 var _room_start_emb_btn: Button = null
 var _room_srv_hint_lbl: Label = null
 var _room_name_edit: LineEdit = null
@@ -68,6 +123,7 @@ var _room_usdz_fd: FileDialog = null
 var _room_glb_fd: FileDialog = null
 var _room_cover_fd: FileDialog = null
 
+var _preselected_world_id_for_room: String = ""
 var _editing_server_id: String = ""
 var _editing_room_id: int = -1
 var _editing_is_builtin_demo: bool = false
@@ -114,11 +170,17 @@ func has_open_modal() -> bool:
 	return (_srv_dlg != null and _srv_dlg.visible) \
 		or (_room_dlg != null and _room_dlg.visible) \
 		or (_room_delete_dlg != null and _room_delete_dlg.visible) \
+		or (_code_dlg != null and _code_dlg.visible) \
+		or (_world_dlg != null and _world_dlg.visible) \
+		or (_world_delete_dlg != null and _world_delete_dlg.visible) \
 		or (_lan_dlg != null and _lan_dlg.visible) \
 		or (_pwd_dlg != null and _pwd_dlg.visible) \
 		or (_room_usdz_fd != null and _room_usdz_fd.visible) \
 		or (_room_glb_fd != null and _room_glb_fd.visible) \
-		or (_room_cover_fd != null and _room_cover_fd.visible)
+		or (_room_cover_fd != null and _room_cover_fd.visible) \
+		or (_world_usdz_fd != null and _world_usdz_fd.visible) \
+		or (_world_glb_fd != null and _world_glb_fd.visible) \
+		or (_world_cover_fd != null and _world_cover_fd.visible)
 
 
 func _apply_responsive() -> void:
@@ -224,10 +286,16 @@ func _build_ui() -> void:
 	rv.add_theme_constant_override("separation", 10)
 	right_panel.add_child(rv)
 
-	# Selected Server Header + Create Room
+	# Selected Server / World Header + Actions
 	var rh := HBoxContainer.new()
 	rh.add_theme_constant_override("separation", 8)
 	rv.add_child(rh)
+
+	_back_btn = Button.new()
+	_back_btn.text = "← 返回世界"
+	_back_btn.visible = false
+	_back_btn.pressed.connect(func() -> void: show_worlds_list())
+	rh.add_child(_back_btn)
 
 	var rt_col := VBoxContainer.new()
 	rt_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -235,20 +303,37 @@ func _build_ui() -> void:
 	rh.add_child(rt_col)
 
 	_sel_srv_title = Label.new()
-	_sel_srv_title.text = "请选择左侧服务器查看房间列表"
+	_sel_srv_title.text = "世界列表"
 	_sel_srv_title.add_theme_font_size_override("font_size", 15)
 	_sel_srv_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	rt_col.add_child(_sel_srv_title)
 
 	_sel_srv_sub = Label.new()
-	_sel_srv_sub.text = "支持同时连接多台服务端并浏览各服务端世界"
+	_sel_srv_sub.text = "点击任意世界查看公开/好友私密房间，或在世界管理中添加 3D 世界"
 	_sel_srv_sub.add_theme_font_size_override("font_size", _small_font_size)
 	_sel_srv_sub.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	_sel_srv_sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	rt_col.add_child(_sel_srv_sub)
 
+	_join_code_btn = Button.new()
+	_join_code_btn.text = "🔑 联机码"
+	_join_code_btn.pressed.connect(func() -> void: open_invite_code_dialog())
+	rh.add_child(_join_code_btn)
+
+	_manage_worlds_btn = Button.new()
+	_manage_worlds_btn.text = "⚙ 世界管理"
+	_manage_worlds_btn.pressed.connect(func() -> void: open_world_management())
+	rh.add_child(_manage_worlds_btn)
+
+	_add_world_btn = Button.new()
+	_add_world_btn.text = "+ 添加 3D 世界"
+	_add_world_btn.visible = false
+	UiTheme.style_primary_button(_add_world_btn)
+	_add_world_btn.pressed.connect(func() -> void: _open_world_dialog({}))
+	rh.add_child(_add_world_btn)
+
 	_refresh_rooms_btn = Button.new()
-	_refresh_rooms_btn.text = "刷新房间"
+	_refresh_rooms_btn.text = "刷新"
 	_refresh_rooms_btn.pressed.connect(_on_refresh_selected_rooms)
 	rh.add_child(_refresh_rooms_btn)
 
@@ -257,6 +342,43 @@ func _build_ui() -> void:
 	UiTheme.style_primary_button(_create_room_btn)
 	_create_room_btn.pressed.connect(_open_create_room_dialog)
 	rh.add_child(_create_room_btn)
+
+	# Manageable Server Picker Bar (visible in world_manage mode)
+	_manage_srv_bar = HBoxContainer.new()
+	_manage_srv_bar.visible = false
+	_manage_srv_bar.add_theme_constant_override("separation", 8)
+	rv.add_child(_manage_srv_bar)
+	var ms_lbl := Label.new()
+	ms_lbl.text = "管理目标服务器:"
+	ms_lbl.add_theme_font_size_override("font_size", 12)
+	_manage_srv_bar.add_child(ms_lbl)
+	_manage_srv_opt = OptionButton.new()
+	_manage_srv_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_manage_srv_opt.item_selected.connect(func(idx: int) -> void:
+		if idx >= 0 and idx < _manage_srv_opt.item_count:
+			_manage_server_id = str(_manage_srv_opt.get_item_metadata(idx))
+			_render_rooms()
+	)
+	_manage_srv_bar.add_child(_manage_srv_opt)
+
+	# Upload progress panel (remote admin world upload)
+	_upload_prog_panel = PanelContainer.new()
+	_upload_prog_panel.visible = false
+	UiTheme.style_panel(_upload_prog_panel, Color(0.10, 0.24, 0.32, 0.85), UiTheme.COL_ACCENT, 8, 10, 7)
+	rv.add_child(_upload_prog_panel)
+	var upv := VBoxContainer.new()
+	upv.add_theme_constant_override("separation", 4)
+	_upload_prog_panel.add_child(upv)
+	_upload_prog_lbl = Label.new()
+	_upload_prog_lbl.text = "正在上传世界资源..."
+	_upload_prog_lbl.add_theme_font_size_override("font_size", 11)
+	_upload_prog_lbl.add_theme_color_override("font_color", Color("#9bf3ff"))
+	upv.add_child(_upload_prog_lbl)
+	_upload_prog_bar = ProgressBar.new()
+	_upload_prog_bar.min_value = 0.0
+	_upload_prog_bar.max_value = 100.0
+	_upload_prog_bar.custom_minimum_size = Vector2(0, 10)
+	upv.add_child(_upload_prog_bar)
 
 	rv.add_child(HSeparator.new())
 
@@ -304,6 +426,8 @@ func _build_dialogs() -> void:
 
 	# Create Room Dialog (Grouped Card Composer + Local USDZ/GLB/Cover Import)
 	_build_create_room_dialog()
+	_build_invite_code_dialog()
+	_build_world_management_dialogs()
 
 	# LAN Discovery Dialog
 	_lan_dlg = AcceptDialog.new()
@@ -385,6 +509,13 @@ func _bind_signals() -> void:
 		if _selected_server_id == FILTER_ALL_SERVERS or sid == _selected_server_id or _selected_server_id.is_empty():
 			_render_rooms()
 	)
+	state.server_worlds_updated.connect(func(_sid: String, _w: Array) -> void:
+		_render_servers()
+		_render_rooms()
+	)
+	state.world_upload_progress_updated.connect(func(ev: Dictionary) -> void:
+		_render_upload_progress(ev)
+	)
 	state.embedded_status_updated.connect(func(_st: Dictionary) -> void:
 		_render_embedded_status()
 		if _room_dlg != null and _room_dlg.visible:
@@ -418,12 +549,14 @@ func _refresh_rooms_for_selection(client: Node) -> Dictionary:
 			var sid := str(c.get("id", ""))
 			if sid.is_empty():
 				continue
+			await client.get_server_worlds(sid)
 			var resp: Dictionary = await client.get_server_rooms(sid)
 			if not is_inside_tree():
 				return resp
 			if not bool(resp.get("ok", false)):
 				last_resp = resp
 		return last_resp
+	await client.get_server_worlds(_selected_server_id)
 	return await client.get_server_rooms(_selected_server_id)
 
 
@@ -548,8 +681,12 @@ func _render_servers() -> void:
 	var conns := _get_effective_connections()
 	var connected_conns := _get_connected_connections()
 	var total_rooms := 0
+	var total_worlds := 0
 	for cc_var in connected_conns:
-		total_rooms += _get_rooms_for_conn(cc_var as Dictionary, state).size()
+		var cc_d: Dictionary = cc_var
+		total_rooms += _get_rooms_for_conn(cc_d, state).size()
+		if state != null:
+			total_worlds += state.get_effective_worlds_for_conn(cc_d).size()
 
 	# Always render "所有" filter at top of server list
 	var is_all_sel := (_selected_server_id == FILTER_ALL_SERVERS)
@@ -578,7 +715,7 @@ func _render_servers() -> void:
 	if connected_conns.is_empty():
 		asub.text = "暂无已连接服务端"
 	else:
-		asub.text = "%d 台已连接 · 共 %d 个房间" % [connected_conns.size(), total_rooms]
+		asub.text = "%d 台已连接 · %d 世界 · %d 房" % [connected_conns.size(), total_worlds, total_rooms]
 	asub.add_theme_font_size_override("font_size", _small_font_size)
 	asub.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	asub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -661,7 +798,8 @@ func _render_servers() -> void:
 		if in_room:
 			status_txt = "正在房间: " + str(c.get("roomName", "#%d" % int(c.get("roomId", 0))))
 		elif st_str == "connected":
-			status_txt = "在线 · %d个房间%s" % [rooms_arr.size(), (" · %dms" % rtt) if rtt >= 0 else ""]
+			var worlds_cnt: int = state.get_effective_worlds_for_conn(c).size() if state != null else 0
+			status_txt = "在线 · %d世界 · %d房%s" % [worlds_cnt, rooms_arr.size(), (" · %dms" % rtt) if rtt >= 0 else ""]
 		elif st_str == "connecting":
 			status_txt = "正在连接..."
 		elif st_str == "reconnecting":
@@ -677,6 +815,92 @@ func _render_servers() -> void:
 		cv.add_child(sub)
 
 
+func show_worlds_list() -> void:
+	_view_mode = "worlds"
+	_selected_world_server_id = ""
+	_selected_world_id = ""
+	_render_rooms()
+
+
+func open_world_rooms(server_id: String, world_id: String) -> void:
+	_selected_world_server_id = server_id
+	_selected_world_id = world_id if not world_id.is_empty() else AppStateScript.BUILT_IN_XR_WORLD_ID
+	_view_mode = "world_rooms"
+	_render_rooms()
+
+
+func open_world_management(server_id: String = "") -> void:
+	if not server_id.is_empty():
+		_manage_server_id = server_id
+	elif _selected_server_id != FILTER_ALL_SERVERS and not _selected_server_id.is_empty():
+		_manage_server_id = _selected_server_id
+	_view_mode = "world_manage"
+	_render_rooms()
+
+
+func _render_upload_progress(ev: Dictionary) -> void:
+	if _upload_prog_panel == null:
+		return
+	var stage := str(ev.get("stage", "")).strip_edges()
+	var fname := str(ev.get("fileName", "")).strip_edges()
+	if stage.is_empty() and fname.is_empty():
+		_upload_prog_panel.visible = false
+		return
+	var sent := int(ev.get("sentBytes", 0))
+	var total := int(ev.get("totalBytes", 0))
+	var pct := float(ev.get("progress", 0.0)) * 100.0
+	if total > 0 and pct <= 0.0:
+		pct = clampf(float(sent) * 100.0 / float(total), 0.0, 100.0)
+	var stage_lbl := "准备上传"
+	match stage:
+		"asset":
+			stage_lbl = "上传主模型"
+		"glb":
+			stage_lbl = "上传配套 GLB"
+		"cover":
+			stage_lbl = "上传封面图"
+	_upload_prog_lbl.text = "%s · %s (%.0f%%)" % [stage_lbl, fname, pct]
+	_upload_prog_bar.value = clampf(pct, 2.0, 100.0)
+	_upload_prog_panel.visible = true
+
+
+func _get_manageable_connections() -> Array:
+	var out: Array = []
+	for c_var in _get_connected_connections():
+		var c: Dictionary = c_var
+		var sid := str(c.get("id", ""))
+		if bool(c.get("isEmbedded", false)) or sid == "__embedded__" or bool(c.get("isAdmin", false)):
+			out.append(c)
+	return out
+
+
+func _get_rooms_for_world(conn: Dictionary, world_id: String, state: Node) -> Array:
+	var all_rooms := _get_rooms_for_conn(conn, state)
+	var norm_wid := world_id.strip_edges()
+	if norm_wid.is_empty():
+		norm_wid = AppStateScript.BUILT_IN_XR_WORLD_ID
+	var out: Array = []
+	for r_var in all_rooms:
+		if typeof(r_var) != TYPE_DICTIONARY:
+			continue
+		var r: Dictionary = r_var
+		var rwid := AppStateScript.resolve_room_world_id(r)
+		if rwid == norm_wid:
+			out.append(r)
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var a_lob := int(a.get("roomId", 0)) == 0
+		var b_lob := int(b.get("roomId", 0)) == 0
+		if a_lob != b_lob:
+			return a_lob
+		var a_priv := AppStateScript.normalize_room_visibility(a.get("visibility", "public")) == AppStateScript.ROOM_VISIBILITY_PRIVATE
+		var b_priv := AppStateScript.normalize_room_visibility(b.get("visibility", "public")) == AppStateScript.ROOM_VISIBILITY_PRIVATE
+		if a_priv != b_priv:
+			return not a_priv
+		return int(a.get("roomId", 0)) < int(b.get("roomId", 0))
+	)
+	return out
+
+
 func _render_rooms() -> void:
 	if not is_inside_tree() or _rooms_box == null:
 		return
@@ -685,64 +909,190 @@ func _render_rooms() -> void:
 		ch.queue_free()
 
 	var state := get_node_or_null("/root/AppState")
+	if _back_btn != null:
+		_back_btn.visible = (_view_mode != "worlds")
+	if _manage_srv_bar != null:
+		_manage_srv_bar.visible = (_view_mode == "world_manage")
+	if _join_code_btn != null:
+		_join_code_btn.visible = (_view_mode != "world_manage")
+	if _manage_worlds_btn != null:
+		_manage_worlds_btn.visible = (_view_mode == "worlds")
+	if _add_world_btn != null:
+		_add_world_btn.visible = (_view_mode == "world_manage")
+	if _create_room_btn != null:
+		_create_room_btn.visible = (_view_mode != "world_manage")
+		_create_room_btn.text = "+ 在此开房" if _view_mode == "world_rooms" else "+ 新建房间"
+
+	if _view_mode == "world_manage":
+		_render_world_management_view(state)
+		return
+	if _view_mode == "world_rooms":
+		_render_world_detail_rooms_view(state)
+		return
+	_render_worlds_list_view(state)
+
+
+func _render_worlds_list_view(state: Node) -> void:
+	var target_conns: Array = []
 	if _selected_server_id == FILTER_ALL_SERVERS or _selected_server_id.is_empty():
-		var connected_conns := _get_connected_connections()
-		var items: Array = []
-		for cc_var in connected_conns:
-			var cc: Dictionary = cc_var
-			for r_var in _get_rooms_for_conn(cc, state):
-				if typeof(r_var) == TYPE_DICTIONARY:
-					items.append({"conn": cc, "room": r_var})
-		_sel_srv_title.text = "所有 — 房间列表"
-		if connected_conns.is_empty():
-			_sel_srv_sub.text = "当前暂无已连接的服务器"
-			_refresh_rooms_btn.disabled = true
-			_create_room_btn.disabled = false
-			var hint := Label.new()
-			hint.text = "当前没有已连接的服务器。请在左侧点击「连接」或「启动本地服务器」。"
-			hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			hint.add_theme_font_size_override("font_size", 12)
-			hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
-			_rooms_box.add_child(hint)
-			return
-		_sel_srv_sub.text = "已连接 %d 台服务器 · 共 %d 个房间" % [connected_conns.size(), items.size()]
-		_refresh_rooms_btn.disabled = false
-		_create_room_btn.disabled = false
-		if items.is_empty():
-			var hint := Label.new()
-			hint.text = "已连接的服务器暂无房间列表数据，点击「刷新房间」或「+ 新建房间」。"
-			hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			hint.add_theme_font_size_override("font_size", 12)
-			hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
-			_rooms_box.add_child(hint)
-			return
-		for item_var in items:
-			var item: Dictionary = item_var
-			_add_room_card(item["conn"] as Dictionary, item["room"] as Dictionary, state, true)
-		return
+		target_conns = _get_connected_connections()
+	else:
+		var sel := _find_conn(_selected_server_id)
+		if not sel.is_empty() and str(sel.get("state", "")) == "connected":
+			target_conns = [sel]
 
-	var conn := _find_conn(_selected_server_id)
-	if conn.is_empty():
-		_sel_srv_title.text = "所有 — 房间列表"
+	var items: Array = []
+	for c_var in target_conns:
+		var cc: Dictionary = c_var
+		var worlds: Array = state.get_effective_worlds_for_conn(cc) if state != null else []
+		for w_var in worlds:
+			if typeof(w_var) == TYPE_DICTIONARY:
+				items.append({"conn": cc, "world": w_var})
+
+	var show_srv_tag := (_selected_server_id == FILTER_ALL_SERVERS or _selected_server_id.is_empty())
+	if show_srv_tag:
+		_sel_srv_title.text = "世界列表 (%d)" % items.size()
+	else:
+		var sel_c := _find_conn(_selected_server_id)
+		var srv_label := str(sel_c.get("name", _selected_server_id)) if not sel_c.is_empty() else _selected_server_id
+		_sel_srv_title.text = "%s — 世界列表 (%d)" % [srv_label, items.size()]
+
+	if target_conns.is_empty():
 		_sel_srv_sub.text = "当前暂无已连接的服务器"
-		_refresh_rooms_btn.disabled = true
+		_refresh_rooms_btn.disabled = (show_srv_tag)
 		_create_room_btn.disabled = false
+		var hint := Label.new()
+		hint.text = "当前没有已连接的服务器。请在左侧点击「连接」或「启动本地服务器」。"
+		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		hint.add_theme_font_size_override("font_size", 12)
+		hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+		_rooms_box.add_child(hint)
 		return
 
-	var sid := str(conn.get("id", ""))
-	var st_str := str(conn.get("state", "disconnected"))
-	_sel_srv_title.text = "%s — 房间列表" % str(conn.get("name", sid))
-	_sel_srv_sub.text = "%s · 状态: %s" % [str(conn.get("addr", "")), st_str]
+	_sel_srv_sub.text = "点击任意世界查看公开/好友私密房间，或点击「⚙ 世界管理」上传/编辑 3D 世界"
 	_refresh_rooms_btn.disabled = false
 	_create_room_btn.disabled = false
 
-	var rooms := _get_rooms_for_conn(conn, state)
+	if items.is_empty():
+		var hint := Label.new()
+		hint.text = "当前服务端暂无可用世界，点击「刷新」或「⚙ 世界管理」添加 3D 世界。"
+		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		hint.add_theme_font_size_override("font_size", 12)
+		hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+		_rooms_box.add_child(hint)
+		return
+
+	for item_var in items:
+		var item: Dictionary = item_var
+		_add_world_card(item["conn"] as Dictionary, item["world"] as Dictionary, state, show_srv_tag)
+
+
+func _add_world_card(conn: Dictionary, w: Dictionary, state: Node, show_server_tag: bool) -> void:
+	var sid := str(conn.get("id", ""))
+	var wid := str(w.get("worldId", AppStateScript.BUILT_IN_XR_WORLD_ID))
+	var wname := str(w.get("name", wid))
+	var is_xr := bool(w.get("builtIn", false)) or wid == AppStateScript.BUILT_IN_XR_WORLD_ID
+	var is_demo := bool(w.get("isBuiltInDemo", false)) or wid == AppStateScript.BUILT_IN_DEMO_WORLD_ID
+	var pub_cnt := int(w.get("publicRoomCount", 0))
+	var priv_cnt := int(w.get("friendPrivateRoomCount", 0))
+	var vis_cnt := int(w.get("visibleRoomCount", pub_cnt + priv_cnt))
+	var online_cnt := int(w.get("onlinePlayerCount", 0))
+	var is_current: bool = state != null and bool(state.session_connected) and state.active_server_id == sid and str(state.room_world_id) == wid
+
+	var card := PanelContainer.new()
+	UiTheme.style_panel(card, UiTheme.COL_MENU_CARD_ACTIVE if is_current else UiTheme.COL_MENU_CARD, UiTheme.COL_ACCENT if is_current else UiTheme.COL_BORDER, 9, 12, 10)
+	_rooms_box.add_child(card)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	card.add_child(row)
+
+	var info := VBoxContainer.new()
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info.add_theme_constant_override("separation", 3)
+	row.add_child(info)
+
+	var tag_parts: Array[String] = []
+	if is_xr:
+		tag_parts.append("[XR/默认]")
+	elif is_demo:
+		tag_parts.append("[内置演示]")
+	else:
+		tag_parts.append("[3D世界]")
+	if priv_cnt > 0:
+		tag_parts.append("[🔒 %d好友私密房]" % priv_cnt)
+	if is_current:
+		tag_parts.append("[当前所在]")
+	var title := Label.new()
+	title.text = "%s  %s" % [wname, " ".join(tag_parts)]
+	title.add_theme_font_size_override("font_size", 14)
+	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	info.add_child(title)
+
+	var meta_parts: Array[String] = []
+	if show_server_tag:
+		var srv_prefix := "[本地] " if bool(conn.get("isEmbedded", false)) else ""
+		meta_parts.append("服务器: %s%s" % [srv_prefix, str(conn.get("name", conn.get("addr", sid)))])
+	meta_parts.append("%d 公开房" % pub_cnt)
+	if priv_cnt > 0:
+		meta_parts.append("%d 可见私密房" % priv_cnt)
+	meta_parts.append("%d 人在线" % online_cnt)
+	var asset_name := str(w.get("worldAssetName", "")).strip_edges()
+	var desc := str(w.get("description", "")).strip_edges()
+	if not is_xr and not asset_name.is_empty():
+		var has_glb := not str(w.get("worldGlbHash", "")).strip_edges().is_empty()
+		var w_kind := str(w.get("worldAssetKind", "")).strip_edges().to_lower()
+		var fmt := "仅桌面GLB" if w_kind == "glb" else ("双端" if has_glb else "仅PICO")
+		meta_parts.append("%s (%s)" % [asset_name, fmt])
+	elif not desc.is_empty():
+		meta_parts.append(desc)
+
+	var meta := Label.new()
+	meta.text = "  ·  ".join(meta_parts)
+	meta.add_theme_font_size_override("font_size", _small_font_size)
+	meta.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	meta.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	info.add_child(meta)
+
+	var quick_open_btn := Button.new()
+	quick_open_btn.text = "+ 开房"
+	quick_open_btn.custom_minimum_size = Vector2(74, 32)
+	var cap_sid := sid
+	var cap_wid := wid
+	quick_open_btn.pressed.connect(func() -> void: _open_create_room_for_world(cap_sid, cap_wid))
+	row.add_child(quick_open_btn)
+
+	var view_btn := Button.new()
+	view_btn.text = "查看房间 (%d)" % vis_cnt
+	view_btn.custom_minimum_size = Vector2(108, 32)
+	UiTheme.style_primary_button(view_btn)
+	view_btn.pressed.connect(func() -> void: open_world_rooms(cap_sid, cap_wid))
+	row.add_child(view_btn)
+
+
+func _render_world_detail_rooms_view(state: Node) -> void:
+	var conn := _find_conn(_selected_world_server_id)
+	if conn.is_empty():
+		show_worlds_list()
+		return
+	var worlds: Array = state.get_effective_worlds_for_conn(conn) if state != null else []
+	var world_dict: Dictionary = {}
+	for w_var in worlds:
+		if typeof(w_var) == TYPE_DICTIONARY and str((w_var as Dictionary).get("worldId", "")) == _selected_world_id:
+			world_dict = w_var as Dictionary
+			break
+	var wname := str(world_dict.get("name", AppStateScript.BUILT_IN_XR_WORLD_NAME if _selected_world_id == AppStateScript.BUILT_IN_XR_WORLD_ID else _selected_world_id))
+	var rooms := _get_rooms_for_world(conn, _selected_world_id, state)
+	var srv_name := str(conn.get("name", _selected_world_server_id))
+	_sel_srv_title.text = "%s — 房间列表 (%d)" % [wname, rooms.size()]
+	var desc := str(world_dict.get("description", "")).strip_edges()
+	_sel_srv_sub.text = "服务器: %s%s" % [srv_name, ("  ·  " + desc) if not desc.is_empty() else "  ·  点击右侧在此世界新建公开或好友私密房间"]
+	_refresh_rooms_btn.disabled = false
+	_create_room_btn.disabled = false
+
 	if rooms.is_empty():
 		var hint := Label.new()
-		if st_str != "connected":
-			hint.text = "服务器尚未建立长连接。点击左侧「连接」或右上角「刷新房间」获取房间列表。"
-		else:
-			hint.text = "当前服务端暂无房间列表数据，点击「刷新房间」或「+ 新建房间」。"
+		hint.text = "该世界当前暂无可见房间，点击右上角「+ 在此开房」创建公开或私密房间。"
 		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		hint.add_theme_font_size_override("font_size", 12)
 		hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
@@ -750,9 +1100,121 @@ func _render_rooms() -> void:
 		return
 
 	for r_var in rooms:
-		if typeof(r_var) != TYPE_DICTIONARY:
+		if typeof(r_var) == TYPE_DICTIONARY:
+			_add_room_card(conn, r_var as Dictionary, state, false)
+
+
+func _render_world_management_view(state: Node) -> void:
+	var manageable := _get_manageable_connections()
+	_sel_srv_title.text = "世界管理"
+	_refresh_rooms_btn.disabled = manageable.is_empty()
+	if _manage_srv_opt != null:
+		_manage_srv_opt.clear()
+		var sel_idx := 0
+		for c_var in manageable:
+			var c: Dictionary = c_var
+			var sid := str(c.get("id", ""))
+			var is_emb := bool(c.get("isEmbedded", false)) or sid == "__embedded__"
+			var prefix := "[本地] " if is_emb else "[管理员] "
+			var idx := _manage_srv_opt.item_count
+			_manage_srv_opt.add_item("%s%s (%s)" % [prefix, str(c.get("name", sid)), str(c.get("addr", ""))])
+			_manage_srv_opt.set_item_metadata(idx, sid)
+			if sid == _manage_server_id:
+				sel_idx = idx
+			elif _manage_server_id.is_empty() and is_emb:
+				sel_idx = idx
+		if _manage_srv_opt.item_count > 0:
+			_manage_srv_opt.select(sel_idx)
+			_manage_server_id = str(_manage_srv_opt.get_item_metadata(sel_idx))
+		else:
+			_manage_server_id = ""
+
+	if _add_world_btn != null:
+		_add_world_btn.disabled = _manage_server_id.is_empty()
+
+	if manageable.is_empty() or _manage_server_id.is_empty():
+		_sel_srv_sub.text = "需要启动本地内置服，或连接一台拥有管理员权限的远端服务器"
+		var hint := Label.new()
+		hint.text = "暂无可管理的服务器。请在左侧启动本地服务器，或连接您拥有管理员权限的远端服务器。"
+		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		hint.add_theme_font_size_override("font_size", 12)
+		hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+		_rooms_box.add_child(hint)
+		return
+
+	var conn := _find_conn(_manage_server_id)
+	var is_local := bool(conn.get("isEmbedded", false)) or _manage_server_id == "__embedded__"
+	_sel_srv_sub.text = "管理本地内置服世界（持久化保存到 embedded_worlds.json）" if is_local else "管理远端服务器世界（管理员流式上传 .usdz/.bundle/.glb 与封面）"
+
+	var worlds: Array = state.get_effective_worlds_for_conn(conn) if state != null else []
+	for w_var in worlds:
+		if typeof(w_var) != TYPE_DICTIONARY:
 			continue
-		_add_room_card(conn, r_var as Dictionary, state, false)
+		var w: Dictionary = w_var
+		var wid := str(w.get("worldId", ""))
+		var wname := str(w.get("name", wid))
+		var is_xr := bool(w.get("builtIn", false)) or wid == AppStateScript.BUILT_IN_XR_WORLD_ID
+		var is_demo := bool(w.get("isBuiltInDemo", false)) or wid == AppStateScript.BUILT_IN_DEMO_WORLD_ID
+		var protected := is_xr or is_demo
+
+		var card := PanelContainer.new()
+		UiTheme.style_panel(card, UiTheme.COL_MENU_CARD, UiTheme.COL_BORDER, 9, 12, 10)
+		_rooms_box.add_child(card)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		card.add_child(row)
+
+		var info := VBoxContainer.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		info.add_theme_constant_override("separation", 3)
+		row.add_child(info)
+
+		var badge := "[内置·XR/默认]" if is_xr else ("[内置演示]" if is_demo else "[3D世界]")
+		var auto_tag := " [自建常驻房]" if (not is_xr and bool(w.get("autoCreatePersistentRoom", false))) else ""
+		var title := Label.new()
+		title.text = "%s  %s%s" % [wname, badge, auto_tag]
+		title.add_theme_font_size_override("font_size", 14)
+		title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		info.add_child(title)
+
+		var meta := Label.new()
+		var asset_txt := str(w.get("worldAssetName", "")).strip_edges()
+		var glb_txt := " · 含配套 GLB" if not str(w.get("worldGlbHash", "")).strip_edges().is_empty() else ""
+		if is_xr:
+			meta.text = "支持默认虚拟大厅与 XR 扫描网格自由切换  ·  %d 房 / %d 人在线" % [int(w.get("visibleRoomCount", 0)), int(w.get("onlinePlayerCount", 0))]
+		else:
+			meta.text = "%s%s  ·  %d 房 / %d 人在线" % [asset_txt if not asset_txt.is_empty() else "3D 世界资源", glb_txt, int(w.get("visibleRoomCount", 0)), int(w.get("onlinePlayerCount", 0))]
+		meta.add_theme_font_size_override("font_size", _small_font_size)
+		meta.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+		meta.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		info.add_child(meta)
+
+		var rooms_btn := Button.new()
+		rooms_btn.text = "查看房间"
+		var cap_sid := _manage_server_id
+		var cap_wid := wid
+		rooms_btn.pressed.connect(func() -> void: open_world_rooms(cap_sid, cap_wid))
+		row.add_child(rooms_btn)
+
+		if not protected:
+			var edit_btn := Button.new()
+			edit_btn.text = "编辑"
+			var cap_w := w.duplicate(true)
+			edit_btn.pressed.connect(func() -> void: _open_world_dialog(cap_w))
+			row.add_child(edit_btn)
+
+			var del_btn := Button.new()
+			del_btn.text = "删除"
+			UiTheme.style_danger_button(del_btn)
+			var cap_name := wname
+			del_btn.pressed.connect(func() -> void: _prompt_delete_world(cap_sid, cap_wid, cap_name))
+			row.add_child(del_btn)
+		else:
+			var prot_lbl := Label.new()
+			prot_lbl.text = "内置保护"
+			prot_lbl.add_theme_font_size_override("font_size", 11)
+			prot_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+			row.add_child(prot_lbl)
 
 
 func _is_builtin_demo_room(conn: Dictionary, r: Dictionary) -> bool:
@@ -788,10 +1250,15 @@ func _add_room_card(conn: Dictionary, r: Dictionary, state: Node, show_server_ta
 		var tag := "仅桌面GLB" if w_kind == "glb" else ("双端" if has_glb else "仅PICO")
 		world_txt = "USD (%s · %s)" % [w_name, tag] if not w_name.is_empty() else "USD (%s)" % tag
 	var persist_tag := " [常驻]" if bool(r.get("persistent", false)) and rid != 0 else ""
+	var is_priv := AppStateScript.normalize_room_visibility(r.get("visibility", "public")) == AppStateScript.ROOM_VISIBILITY_PRIVATE
+	var invite_code := AppStateScript.normalize_invite_code(str(r.get("inviteCode", "")))
+	var priv_tag := " [🔒 私密]" if is_priv else ""
+	var code_tag := (" [码: %s]" % invite_code) if (is_priv and not invite_code.is_empty()) else ""
 	var is_current: bool = state != null and bool(state.session_connected) and state.active_server_id == sid and int(state.room_id) == rid
 
 	var card := PanelContainer.new()
-	UiTheme.style_panel(card, UiTheme.COL_MENU_CARD_ACTIVE if is_current else UiTheme.COL_MENU_CARD, UiTheme.COL_ACCENT if is_current else UiTheme.COL_BORDER, 9, 12, 10)
+	var brd_col := UiTheme.COL_ACCENT if is_current else (Color("#fbbf24") if is_priv else UiTheme.COL_BORDER)
+	UiTheme.style_panel(card, UiTheme.COL_MENU_CARD_ACTIVE if is_current else UiTheme.COL_MENU_CARD, brd_col, 9, 12, 10)
 	_rooms_box.add_child(card)
 
 	var row := HBoxContainer.new()
@@ -804,20 +1271,33 @@ func _add_room_card(conn: Dictionary, r: Dictionary, state: Node, show_server_ta
 	row.add_child(info)
 
 	var title := Label.new()
-	title.text = "#%d · %s%s" % [rid, rname, persist_tag]
+	title.text = "#%d · %s%s%s%s" % [rid, rname, priv_tag, code_tag, persist_tag]
 	title.add_theme_font_size_override("font_size", 14)
 	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	info.add_child(title)
+
+	var hint_suffix := ""
+	var hints_val: Variant = r.get("friendHintNames", [])
+	if typeof(hints_val) == TYPE_ARRAY and not (hints_val as Array).is_empty():
+		var hnames: Array[String] = []
+		for h_var in (hints_val as Array):
+			var hs := str(h_var).strip_edges()
+			if not hs.is_empty() and hnames.size() < 3:
+				hnames.append(hs)
+		if not hnames.is_empty():
+			hint_suffix = "  ·  好友 %s 在房内" % "、".join(hnames)
+	elif is_priv and not str(r.get("creatorName", "")).strip_edges().is_empty():
+		hint_suffix = "  ·  房主 %s" % str(r.get("creatorName", "")).strip_edges()
 
 	var meta := Label.new()
 	if show_server_tag:
 		var srv_prefix := "[本地] " if bool(conn.get("isEmbedded", false)) else ""
 		var srv_name := "%s%s" % [srv_prefix, str(conn.get("name", conn.get("addr", sid)))]
-		meta.text = "服务器: %s  ·  玩家 %d / %d  ·  布局: %s  ·  世界: %s" % [srv_name, pcount, max_p, layout_txt, world_txt]
+		meta.text = "服务器: %s  ·  玩家 %d / %d  ·  布局: %s  ·  世界: %s%s" % [srv_name, pcount, max_p, layout_txt, world_txt, hint_suffix]
 	else:
-		meta.text = "玩家 %d / %d  ·  布局: %s  ·  世界: %s" % [pcount, max_p, layout_txt, world_txt]
+		meta.text = "玩家 %d / %d  ·  布局: %s  ·  世界: %s%s" % [pcount, max_p, layout_txt, world_txt, hint_suffix]
 	meta.add_theme_font_size_override("font_size", _small_font_size)
-	meta.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	meta.add_theme_color_override("font_color", Color("#fde68a") if not hint_suffix.is_empty() else UiTheme.COL_MUTED)
 	meta.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	info.add_child(meta)
 
@@ -861,6 +1341,10 @@ func _add_room_card(conn: Dictionary, r: Dictionary, state: Node, show_server_ta
 
 func _select_server(sid: String) -> void:
 	_selected_server_id = FILTER_ALL_SERVERS if sid.is_empty() else sid
+	if _view_mode == "world_rooms" and _selected_server_id != FILTER_ALL_SERVERS and _selected_world_server_id != _selected_server_id:
+		_view_mode = "worlds"
+		_selected_world_server_id = ""
+		_selected_world_id = ""
 	_render_servers()
 	_render_rooms()
 	var client := get_node_or_null("/root/BridgeClient")
@@ -985,7 +1469,10 @@ func _build_create_room_dialog() -> void:
 
 	_room_server_opt = OptionButton.new()
 	_room_server_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_room_server_opt.item_selected.connect(func(_idx: int) -> void: _sync_create_room_form_state())
+	_room_server_opt.item_selected.connect(func(_idx: int) -> void:
+		_repopulate_room_world_catalog("")
+		_sync_create_room_form_state()
+	)
 	c1.add_child(_room_server_opt)
 
 	_room_srv_hint_lbl = Label.new()
@@ -1046,9 +1533,29 @@ func _build_create_room_dialog() -> void:
 	card2.add_child(c2)
 
 	var c2_title := Label.new()
-	c2_title.text = "2. 世界类型与座位排布"
+	c2_title.text = "2. 可见性、所属世界与座位排布"
 	c2_title.add_theme_font_size_override("font_size", 13)
 	c2.add_child(c2_title)
+
+	var vis_lbl := Label.new()
+	vis_lbl.text = "房间可见性:"
+	vis_lbl.add_theme_font_size_override("font_size", 12)
+	c2.add_child(vis_lbl)
+	_room_visibility_opt = OptionButton.new()
+	_room_visibility_opt.add_item("公开房间 (Public) — 显示在世界房间列表中，所有人可进", 0)
+	_room_visibility_opt.add_item("🔒 私密房间 (Friends+) — 仅双向好友可见，非好友需 6 位联机码", 1)
+	c2.add_child(_room_visibility_opt)
+
+	_room_world_catalog_box = VBoxContainer.new()
+	_room_world_catalog_box.add_theme_constant_override("separation", 4)
+	c2.add_child(_room_world_catalog_box)
+	var wc_lbl := Label.new()
+	wc_lbl.text = "所属世界:"
+	wc_lbl.add_theme_font_size_override("font_size", 12)
+	_room_world_catalog_box.add_child(wc_lbl)
+	_room_world_catalog_opt = OptionButton.new()
+	_room_world_catalog_opt.item_selected.connect(func(_idx: int) -> void: _on_room_world_catalog_selected())
+	_room_world_catalog_box.add_child(_room_world_catalog_opt)
 
 	var wt_lbl := Label.new()
 	wt_lbl.text = "空间世界类型:"
@@ -1362,6 +1869,66 @@ func _is_create_target_local_embedded() -> bool:
 	return bool(conn.get("isEmbedded", false))
 
 
+func _selected_room_catalog_world() -> Dictionary:
+	if _room_world_catalog_opt == null or _room_world_catalog_opt.selected < 0 or _room_world_catalog_opt.selected >= _room_world_catalog_opt.item_count:
+		return {}
+	var meta: Variant = _room_world_catalog_opt.get_item_metadata(_room_world_catalog_opt.selected)
+	return (meta as Dictionary) if typeof(meta) == TYPE_DICTIONARY else {}
+
+
+func _repopulate_room_world_catalog(prefer_world_id: String = "") -> void:
+	if _room_world_catalog_opt == null:
+		return
+	var prev_wid := prefer_world_id
+	if prev_wid.is_empty():
+		var cur_w := _selected_room_catalog_world()
+		prev_wid = str(cur_w.get("worldId", ""))
+	_room_world_catalog_opt.clear()
+	var sid := _selected_create_room_server_id()
+	var conn := _find_conn(sid)
+	var state := get_node_or_null("/root/AppState")
+	var worlds: Array = state.get_effective_worlds_for_conn(conn) if (state != null and not conn.is_empty()) else []
+	if worlds.is_empty():
+		worlds = [{
+			"worldId": AppStateScript.BUILT_IN_XR_WORLD_ID,
+			"name": AppStateScript.BUILT_IN_XR_WORLD_NAME,
+			"worldType": 0,
+			"builtIn": true,
+		}]
+	var sel_idx := 0
+	for w_var in worlds:
+		if typeof(w_var) != TYPE_DICTIONARY:
+			continue
+		var w: Dictionary = w_var
+		var wid := str(w.get("worldId", ""))
+		var wname := str(w.get("name", wid))
+		var is_xr := bool(w.get("builtIn", false)) or wid == AppStateScript.BUILT_IN_XR_WORLD_ID
+		var label := ("✨ %s (默认/XR)" % wname) if is_xr else ("🌐 %s (3D 世界)" % wname)
+		var idx := _room_world_catalog_opt.item_count
+		_room_world_catalog_opt.add_item(label)
+		_room_world_catalog_opt.set_item_metadata(idx, w.duplicate(true))
+		if wid == prev_wid:
+			sel_idx = idx
+	if _room_world_catalog_opt.item_count > 0:
+		_room_world_catalog_opt.select(sel_idx)
+
+
+func _on_room_world_catalog_selected() -> void:
+	var w := _selected_room_catalog_world()
+	if not w.is_empty() and _editing_room_id < 0:
+		var is_usd := int(w.get("worldType", 0)) == 2
+		if is_usd:
+			if _room_name_edit != null and (_room_name_edit.text.strip_edges().is_empty() or _room_name_edit.text.strip_edges() == "新房间"):
+				_room_name_edit.text = str(w.get("name", "新房间"))
+			if _room_max_spin != null and int(w.get("defaultMaxPlayers", 0)) >= 2:
+				_room_max_spin.value = clampi(int(w.get("defaultMaxPlayers", 8)), 2, 32)
+			if _room_layout_opt != null:
+				var lay_idx := _room_layout_opt.get_item_index(clampi(int(w.get("defaultLayoutType", 0)), 0, 1))
+				if lay_idx >= 0:
+					_room_layout_opt.select(lay_idx)
+	_sync_create_room_form_state()
+
+
 func _repopulate_create_room_servers(keep_current: bool = false) -> void:
 	if _room_server_opt == null:
 		return
@@ -1405,6 +1972,7 @@ func _repopulate_create_room_servers(keep_current: bool = false) -> void:
 		_room_server_opt.select(clampi(preselect_idx, 0, _room_server_opt.item_count - 1))
 	if is_editing:
 		_room_server_opt.disabled = true
+	_repopulate_room_world_catalog(_preselected_world_id_for_room)
 
 
 func _sync_create_room_form_state() -> void:
@@ -1421,12 +1989,23 @@ func _sync_create_room_form_state() -> void:
 	var target_sid := _selected_create_room_server_id()
 	var has_target := not target_sid.is_empty()
 	var is_local := has_target and _is_create_target_local_embedded()
+	var sel_world := _selected_room_catalog_world()
+	var sel_world_is_custom_usd := (not is_editing) and (not sel_world.is_empty()) and int(sel_world.get("worldType", 0)) == 2
+
+	if _room_world_catalog_box != null:
+		_room_world_catalog_box.visible = (not is_editing)
+	if _room_visibility_opt != null:
+		var is_lobby_edit := is_editing and _editing_room_id == 0
+		_room_visibility_opt.disabled = is_lobby_edit
+		if is_lobby_edit:
+			_room_visibility_opt.select(0)
 
 	var usd_item_idx := _room_world_opt.get_item_index(2)
 	if usd_item_idx >= 0:
 		_room_world_opt.set_item_disabled(usd_item_idx, is_editing or (not is_local))
+	_room_world_opt.visible = not sel_world_is_custom_usd
 
-	if (is_editing or (not is_local)) and _room_world_opt.get_selected_id() == 2:
+	if (is_editing or (not is_local)) and (not sel_world_is_custom_usd) and _room_world_opt.get_selected_id() == 2:
 		_room_world_opt.select(_room_world_opt.get_item_index(0))
 
 	if _room_srv_hint_lbl != null:
@@ -1437,22 +2016,25 @@ func _sync_create_room_form_state() -> void:
 			_room_srv_hint_lbl.text = "✓ 正在编辑「%s」房间 #%d%s：修改保存后立即实时生效。" % [srv_name, _editing_room_id, lobby_note]
 			_room_srv_hint_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
 		elif not has_target:
-			_room_srv_hint_lbl.text = "当前未连接任何服务器；可点击右上角「启动本地服务器」直接在本机开服并导入 USD 世界。"
+			_room_srv_hint_lbl.text = "当前未连接任何服务器；可点击右上角「启动本地服务器」直接在本机开服。"
 			_room_srv_hint_lbl.add_theme_color_override("font_color", UiTheme.COL_ORANGE)
+		elif sel_world_is_custom_usd:
+			_room_srv_hint_lbl.text = "✓ 将基于 3D 世界「%s」创建新房间实例（支持公开/好友私密房；无人 60 秒自动回收）。" % str(sel_world.get("name", ""))
+			_room_srv_hint_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
 		elif is_local:
-			_room_srv_hint_lbl.text = "✓ 已选本地内置服务器：支持新建 USD 3D 世界（导入 USDZ / GLB，自动设为常驻）或普通/XR 空间。"
+			_room_srv_hint_lbl.text = "✓ 已选本地内置服务器：支持公开与好友私密房；新增 3D 世界请前往「⚙ 世界管理」。"
 			_room_srv_hint_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
 		else:
-			_room_srv_hint_lbl.text = "ℹ 已选远端服务器：支持创建默认场景与 XR 扫描空间（USD 3D 世界仅允许在本地内置服创建）。"
+			_room_srv_hint_lbl.text = "ℹ 已选远端服务器：可在任意已有世界下创建公开或私密联机码房间。"
 			_room_srv_hint_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 
-	var wt := _room_world_opt.get_selected_id()
+	var wt := 2 if sel_world_is_custom_usd else _room_world_opt.get_selected_id()
 	if _room_world_desc_lbl != null:
 		match wt:
 			1:
 				_room_world_desc_lbl.text = "进入房间后可由 PICO 头显管理员扫描真实物理空间并实时同步给所有玩家。"
 			2:
-				_room_world_desc_lbl.text = "导入预烘焙的 3D 场景模型（自动收敛加密分发，支持静态碰撞与自定义天空球环境光）。"
+				_room_world_desc_lbl.text = "使用已导入世界的 3D 模型资产创建房间实例。" if sel_world_is_custom_usd else "导入预烘焙的 3D 场景模型（自动收敛加密分发，支持静态碰撞与自定义天空球环境光）。"
 			_:
 				_room_world_desc_lbl.text = "内置标准开阔空间与地面座位引导环，适合多人语音与动捕聚会。"
 
@@ -1461,12 +2043,12 @@ func _sync_create_room_form_state() -> void:
 		_room_radius_box.modulate.a = 1.0 if is_round else 0.45
 		_room_radius_spin.editable = is_round
 
-	var show_usd_card := (not is_editing) and is_local and wt == 2
+	var show_usd_card := (not is_editing) and (not sel_world_is_custom_usd) and is_local and wt == 2
 	if _room_usd_card != null:
 		_room_usd_card.visible = show_usd_card
 	if _room_local_ext_card != null:
-		_room_local_ext_card.visible = is_local
-	var show_persist := (not is_editing) and is_local and wt == 2
+		_room_local_ext_card.visible = is_local and (not sel_world_is_custom_usd)
+	var show_persist := (not is_editing) and (not sel_world_is_custom_usd) and is_local and wt == 2
 	if _room_local_ext_title_lbl != null:
 		_room_local_ext_title_lbl.text = "房间封面与常驻选项（本地服务器）" if show_persist else "房间封面（本地服务器）"
 	if _room_persistent_chk != null:
@@ -1611,14 +2193,31 @@ func _reset_room_edit_state() -> void:
 	_editing_clear_glb = false
 
 
+func _open_create_room_for_world(server_id: String, world_id: String) -> void:
+	_preselected_world_id_for_room = world_id
+	_open_create_room_dialog()
+	if not server_id.is_empty() and _room_server_opt != null:
+		for i in range(_room_server_opt.item_count):
+			if str(_room_server_opt.get_item_metadata(i)) == server_id:
+				_room_server_opt.select(i)
+				break
+	_repopulate_room_world_catalog(world_id)
+	_on_room_world_catalog_selected()
+
+
 func _open_create_room_dialog() -> void:
 	if _room_server_opt == null:
 		return
 	var was_editing := (_editing_room_id >= 0)
 	_reset_room_edit_state()
+	if _view_mode == "world_rooms" and not _selected_world_id.is_empty() and _preselected_world_id_for_room.is_empty():
+		_preselected_world_id_for_room = _selected_world_id
 	_room_dlg.title = "新建空间房间"
 	_room_dlg.ok_button_text = "创建房间"
 	_room_server_opt.disabled = false
+	if _room_visibility_opt != null:
+		_room_visibility_opt.disabled = false
+		_room_visibility_opt.select(0)
 	if _room_auto_join_chk != null:
 		_room_auto_join_chk.text = "创建成功后立即进入该房间"
 		_room_auto_join_chk.button_pressed = true
@@ -1634,10 +2233,17 @@ func _open_create_room_dialog() -> void:
 		_room_rot_y_spin.value = 0.0
 		_room_rot_z_spin.value = 0.0
 	_repopulate_create_room_servers(false)
+	if _view_mode == "world_rooms" and not _selected_world_server_id.is_empty():
+		for i in range(_room_server_opt.item_count):
+			if str(_room_server_opt.get_item_metadata(i)) == _selected_world_server_id:
+				_room_server_opt.select(i)
+				break
+		_repopulate_room_world_catalog(_preselected_world_id_for_room)
 	if _room_name_edit.text.strip_edges().is_empty():
 		_room_name_edit.text = "新房间"
 	_sync_create_room_form_state()
-	_room_dlg.popup_centered(Vector2i(590, 520))
+	_preselected_world_id_for_room = ""
+	_room_dlg.popup_centered(Vector2i(590, 560))
 
 
 func _open_edit_local_room_dialog(sid: String, rid: int) -> void:
@@ -1724,6 +2330,9 @@ func _open_edit_room_dialog(sid: String, rid: int, fallback_room: Dictionary = {
 	_room_dlg.title = "编辑房间 #%d" % _editing_room_id
 	_room_dlg.ok_button_text = "保存修改"
 	_room_name_edit.text = str(snap.get("name", ""))
+	if _room_visibility_opt != null:
+		var is_priv_edit := AppStateScript.normalize_room_visibility(snap.get("visibility", "public")) == AppStateScript.ROOM_VISIBILITY_PRIVATE
+		_room_visibility_opt.select(1 if (is_priv_edit and _editing_room_id > 0) else 0)
 	_room_max_spin.value = clampi(int(snap.get("maxPlayers", 8)), 2, 32)
 	var wt_idx := _room_world_opt.get_item_index(clampi(snap_wt, 0, 1))
 	if wt_idx >= 0:
@@ -1817,11 +2426,14 @@ func _on_create_room_confirmed() -> void:
 		return
 
 	var is_local := (target_sid == "__embedded__") or bool(_find_conn(target_sid).get("isEmbedded", false))
-	var wt := _room_world_opt.get_selected_id()
+	var sel_world := _selected_room_catalog_world()
+	var sel_world_id := str(sel_world.get("worldId", AppStateScript.BUILT_IN_XR_WORLD_ID))
+	var sel_world_is_custom_usd := (not is_editing) and (not sel_world.is_empty()) and int(sel_world.get("worldType", 0)) == 2
+	var wt := 2 if sel_world_is_custom_usd else _room_world_opt.get_selected_id()
 	if is_editing and wt == 2:
 		status_feedback.emit("USD 3D 世界房间不支持客户端编辑，且不可切换为 USD 世界", true)
 		return
-	if wt == 2 and not is_local:
+	if wt == 2 and (not sel_world_is_custom_usd) and not is_local:
 		status_feedback.emit("USD 世界仅支持在本地内置服务器创建", true)
 		return
 
@@ -1832,24 +2444,26 @@ func _on_create_room_confirmed() -> void:
 	var kept_u_hash := is_editing and u_path == _editing_orig_usdz_path and not _editing_orig_usdz_hash.is_empty()
 	var kept_g_hash := is_editing and (not _editing_clear_glb) and g_path == _editing_orig_glb_path and not _editing_orig_glb_hash.is_empty()
 
-	if wt == 2:
+	if wt == 2 and (not sel_world_is_custom_usd):
 		if u_path.is_empty() and g_path.is_empty() and not kept_u_hash and not kept_g_hash:
 			status_feedback.emit("USD 世界请至少保留或选择一个 .usdz/.bundle 或 .glb 模型文件", true)
-			_room_dlg.call_deferred("popup_centered", Vector2i(590, 520))
+			_room_dlg.call_deferred("popup_centered", Vector2i(590, 560))
 			return
 		if not u_path.is_empty() and not FileAccess.file_exists(u_path) and not kept_u_hash:
 			status_feedback.emit("所选 USDZ/Bundle 文件不存在: " + u_path, true)
-			_room_dlg.call_deferred("popup_centered", Vector2i(590, 520))
+			_room_dlg.call_deferred("popup_centered", Vector2i(590, 560))
 			return
 		if not g_path.is_empty() and not FileAccess.file_exists(g_path) and not kept_g_hash:
 			status_feedback.emit("所选 GLB 文件不存在: " + g_path, true)
-			_room_dlg.call_deferred("popup_centered", Vector2i(590, 520))
+			_room_dlg.call_deferred("popup_centered", Vector2i(590, 560))
 			return
 
 	var rname := _room_name_edit.text.strip_edges()
 	if rname.is_empty():
 		if is_editing and edit_rid == 0:
 			rname = "Lobby"
+		elif sel_world_is_custom_usd:
+			rname = str(sel_world.get("name", "3D 世界"))
 		elif wt == 2 and not g_path.is_empty():
 			rname = g_path.get_file().get_basename()
 		elif wt == 2 and not u_path.is_empty():
@@ -1857,14 +2471,18 @@ func _on_create_room_confirmed() -> void:
 		else:
 			rname = "新房间"
 
+	var visibility_val := AppStateScript.ROOM_VISIBILITY_PRIVATE if (_room_visibility_opt != null and _room_visibility_opt.get_selected_id() == 1 and not (is_editing and edit_rid == 0)) else AppStateScript.ROOM_VISIBILITY_PUBLIC
 	var payload: Dictionary = {
 		"name": rname,
+		"visibility": visibility_val,
 		"maxPlayers": int(_room_max_spin.value),
 		"layoutType": _room_layout_opt.get_selected_id(),
 		"roundRadius": float(_room_radius_spin.value),
 		"worldType": wt,
 	}
-	if is_local and not is_editing:
+	if not is_editing and not sel_world_id.is_empty():
+		payload["worldId"] = sel_world_id
+	if is_local and (not is_editing) and (not sel_world_is_custom_usd):
 		if wt == 2:
 			payload["persistent"] = true
 		if not cov_path.is_empty() and FileAccess.file_exists(cov_path):
@@ -1910,24 +2528,527 @@ func _on_create_room_confirmed() -> void:
 					await _join_room(conn, edit_rid)
 		return
 
-	if wt == 2:
+	if wt == 2 and (not sel_world_is_custom_usd):
 		status_feedback.emit("正在加密索引 3D 世界模型并创建房间「%s」..." % rname, false)
 	var resp: Dictionary = await client.create_server_room(target_sid, payload)
 	if not bool(resp.get("ok", false)):
 		status_feedback.emit("创建房间失败: " + str(resp.get("error", "")), true)
 	else:
-		status_feedback.emit("已创建房间「%s」" % rname, false)
+		var d: Variant = resp.get("data", {})
+		var rm: Variant = (d as Dictionary).get("room", {}) if typeof(d) == TYPE_DICTIONARY else {}
+		var created_code := AppStateScript.normalize_invite_code(str((rm as Dictionary).get("inviteCode", ""))) if typeof(rm) == TYPE_DICTIONARY else ""
+		if not created_code.is_empty():
+			status_feedback.emit("已创建私密房间「%s」· 联机码：%s" % [rname, created_code], false)
+		else:
+			status_feedback.emit("已创建房间「%s」" % rname, false)
+		await client.get_server_worlds(target_sid)
 		_render_servers()
 		_render_rooms()
 		if _room_auto_join_chk != null and _room_auto_join_chk.button_pressed:
-			var d: Variant = resp.get("data", {})
-			var rm: Variant = (d as Dictionary).get("room", {}) if typeof(d) == TYPE_DICTIONARY else {}
 			var created_rid := int((rm as Dictionary).get("roomId", -1)) if typeof(rm) == TYPE_DICTIONARY else -1
 			if created_rid >= 0:
 				var conn := _find_conn(target_sid)
 				if conn.is_empty():
 					conn = {"id": target_sid, "name": "本地服务器"}
 				await _join_room(conn, created_rid)
+
+
+# --- Invite Code Join Dialog ---
+
+func _build_invite_code_dialog() -> void:
+	_code_dlg = AcceptDialog.new()
+	_code_dlg.title = "🔑 联机码加入私密房间"
+	_code_dlg.ok_button_text = "加入私密房"
+	_code_dlg.confirmed.connect(_on_invite_code_confirmed)
+	add_child(_code_dlg)
+
+	var v := VBoxContainer.new()
+	v.custom_minimum_size = Vector2(380, 0)
+	v.add_theme_constant_override("separation", 8)
+	_code_dlg.add_child(v)
+
+	var hint := Label.new()
+	hint.text = "输入私密房间的 6 位联机码（不区分大小写），可在房间内或独立服务端管理台查看。"
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.add_theme_font_size_override("font_size", 11)
+	hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	v.add_child(hint)
+
+	_code_edit = LineEdit.new()
+	_code_edit.placeholder_text = "例如: K7M9P2"
+	_code_edit.max_length = 8
+	_code_edit.text_changed.connect(func(t: String) -> void:
+		var norm := AppStateScript.normalize_invite_code(t)
+		if norm != t:
+			var caret := _code_edit.caret_column
+			_code_edit.text = norm
+			_code_edit.caret_column = mini(caret, norm.length())
+	)
+	_code_edit.text_submitted.connect(func(_t: String) -> void:
+		_code_dlg.hide()
+		await _on_invite_code_confirmed()
+	)
+	v.add_child(_code_edit)
+
+	var sl := Label.new()
+	sl.text = "查找服务器范围:"
+	sl.add_theme_font_size_override("font_size", 12)
+	v.add_child(sl)
+	_code_srv_opt = OptionButton.new()
+	v.add_child(_code_srv_opt)
+
+
+func open_invite_code_dialog(server_id: String = "") -> void:
+	if _code_dlg == null:
+		return
+	_code_edit.text = ""
+	_code_srv_opt.clear()
+	_code_srv_opt.add_item("自动查找所有已连接服务器")
+	_code_srv_opt.set_item_metadata(0, "")
+	var sel_idx := 0
+	var prefer := server_id if not server_id.is_empty() else ("" if _selected_server_id == FILTER_ALL_SERVERS else _selected_server_id)
+	for c_var in _get_connected_connections():
+		var c: Dictionary = c_var
+		var sid := str(c.get("id", ""))
+		var idx := _code_srv_opt.item_count
+		_code_srv_opt.add_item("%s (%s)" % [str(c.get("name", sid)), str(c.get("addr", ""))])
+		_code_srv_opt.set_item_metadata(idx, sid)
+		if sid == prefer:
+			sel_idx = idx
+	_code_srv_opt.select(sel_idx)
+	_code_dlg.popup_centered(Vector2i(420, 210))
+	_code_edit.grab_focus.call_deferred()
+
+
+func _on_invite_code_confirmed() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	if client == null:
+		return
+	var code := AppStateScript.normalize_invite_code(_code_edit.text)
+	if code.length() < 6:
+		status_feedback.emit("请输入完整的 6 位联机码", true)
+		return
+	var target_sid := ""
+	if _code_srv_opt != null and _code_srv_opt.selected >= 0 and _code_srv_opt.selected < _code_srv_opt.item_count:
+		target_sid = str(_code_srv_opt.get_item_metadata(_code_srv_opt.selected))
+	status_feedback.emit("正在通过联机码 %s 加入私密房间..." % code, false)
+	var resp: Dictionary = await client.join_room_by_invite_code(code, target_sid)
+	if not bool(resp.get("ok", false)):
+		status_feedback.emit("加入私密房失败: " + str(resp.get("error", "")), true)
+
+
+# --- World Management Dialogs (Local Embedded & Remote Admin Upload) ---
+
+func _build_world_management_dialogs() -> void:
+	_world_dlg = AcceptDialog.new()
+	_world_dlg.title = "添加 3D 世界"
+	_world_dlg.ok_button_text = "保存世界"
+	_world_dlg.confirmed.connect(_on_world_dialog_confirmed)
+	add_child(_world_dlg)
+
+	var outer := VBoxContainer.new()
+	outer.custom_minimum_size = Vector2(560, 0)
+	outer.add_theme_constant_override("separation", 8)
+	_world_dlg.add_child(outer)
+
+	var scr := ScrollContainer.new()
+	scr.custom_minimum_size = Vector2(560, 460)
+	scr.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scr.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	outer.add_child(scr)
+
+	var wv := VBoxContainer.new()
+	wv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wv.add_theme_constant_override("separation", 8)
+	scr.add_child(wv)
+
+	_world_dlg_srv_lbl = Label.new()
+	_world_dlg_srv_lbl.add_theme_font_size_override("font_size", 11)
+	_world_dlg_srv_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
+	_world_dlg_srv_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	wv.add_child(_world_dlg_srv_lbl)
+
+	_world_name_edit = _add_labeled_edit(wv, "世界名称:", "例如: 春季教室")
+	_world_desc_edit = _add_labeled_edit(wv, "世界简介 (可选):", "世界描述信息")
+
+	_world_auto_room_chk = CheckBox.new()
+	_world_auto_room_chk.text = "服务器启动时自动创建 1 个常驻公开房"
+	_world_auto_room_chk.button_pressed = true
+	wv.add_child(_world_auto_room_chk)
+
+	var def_row := HBoxContainer.new()
+	def_row.add_theme_constant_override("separation", 8)
+	wv.add_child(def_row)
+	var mxl := Label.new()
+	mxl.text = "默认人数:"
+	def_row.add_child(mxl)
+	_world_max_spin = SpinBox.new()
+	_world_max_spin.min_value = 2
+	_world_max_spin.max_value = 32
+	_world_max_spin.value = 8
+	def_row.add_child(_world_max_spin)
+	_world_layout_opt = OptionButton.new()
+	_world_layout_opt.add_item("默认圆桌 (Round)", 0)
+	_world_layout_opt.add_item("默认并排 (Side-by-Side)", 1)
+	_world_layout_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	def_row.add_child(_world_layout_opt)
+	_world_radius_spin = SpinBox.new()
+	_world_radius_spin.min_value = 0.6
+	_world_radius_spin.max_value = 4.0
+	_world_radius_spin.step = 0.05
+	_world_radius_spin.value = 1.125
+	_world_radius_spin.prefix = "R:"
+	_world_radius_spin.suffix = "m"
+	def_row.add_child(_world_radius_spin)
+
+	var asset_hdr := HBoxContainer.new()
+	asset_hdr.add_theme_constant_override("separation", 8)
+	wv.add_child(asset_hdr)
+	var al := Label.new()
+	al.text = "3D 世界模型文件:"
+	al.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	asset_hdr.add_child(al)
+	var fill_demo := Button.new()
+	fill_demo.text = "填入内置演示 (春季教室)"
+	fill_demo.add_theme_font_size_override("font_size", 11)
+	fill_demo.pressed.connect(func() -> void:
+		var prep := BuiltInDemoWorldRegistry.ensure_prepared_for_server()
+		if not bool(prep.get("ok", false)):
+			status_feedback.emit("准备内置演示资源失败", true)
+			return
+		_world_usdz_edit.text = str(prep.get("usdzPath", ""))
+		_world_glb_edit.text = str(prep.get("glbPath", ""))
+		_world_editing_clear_glb = false
+		var cov := str(prep.get("coverPath", ""))
+		if not cov.is_empty():
+			_world_cover_edit.text = cov
+			_world_editing_clear_cover = false
+			_refresh_world_cover_preview(cov)
+		if _world_name_edit.text.strip_edges().is_empty():
+			_world_name_edit.text = "春季教室"
+		_update_world_dialog_compat()
+	)
+	asset_hdr.add_child(fill_demo)
+
+	var u_row := HBoxContainer.new()
+	u_row.add_theme_constant_override("separation", 6)
+	wv.add_child(u_row)
+	_world_usdz_edit = LineEdit.new()
+	_world_usdz_edit.placeholder_text = "PICO 主模型 (.usdz / .bundle)..."
+	_world_usdz_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_world_usdz_edit.text_changed.connect(func(_t: String) -> void: _update_world_dialog_compat())
+	u_row.add_child(_world_usdz_edit)
+	var ub := Button.new()
+	ub.text = "浏览..."
+	ub.pressed.connect(func() -> void: _world_usdz_fd.popup_centered_ratio(0.65))
+	u_row.add_child(ub)
+	var uc := Button.new()
+	uc.text = "清除"
+	uc.pressed.connect(func() -> void:
+		_world_usdz_edit.text = ""
+		_update_world_dialog_compat()
+	)
+	u_row.add_child(uc)
+
+	var g_row := HBoxContainer.new()
+	g_row.add_theme_constant_override("separation", 6)
+	wv.add_child(g_row)
+	_world_glb_edit = LineEdit.new()
+	_world_glb_edit.placeholder_text = "桌面配套模型 (.glb / .gltf，可选)..."
+	_world_glb_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_world_glb_edit.text_changed.connect(func(t: String) -> void:
+		if not _world_editing_id.is_empty():
+			_world_editing_clear_glb = t.strip_edges().is_empty()
+		_update_world_dialog_compat()
+	)
+	g_row.add_child(_world_glb_edit)
+	var gb := Button.new()
+	gb.text = "浏览..."
+	gb.pressed.connect(func() -> void: _world_glb_fd.popup_centered_ratio(0.65))
+	g_row.add_child(gb)
+	var gc := Button.new()
+	gc.text = "清除"
+	gc.pressed.connect(func() -> void:
+		_world_glb_edit.text = ""
+		_world_editing_clear_glb = true
+		_update_world_dialog_compat()
+	)
+	g_row.add_child(gc)
+
+	_world_compat_lbl = Label.new()
+	_world_compat_lbl.add_theme_font_size_override("font_size", 11)
+	_world_compat_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	wv.add_child(_world_compat_lbl)
+
+	var wrot := HBoxContainer.new()
+	wrot.add_theme_constant_override("separation", 6)
+	wv.add_child(wrot)
+	var wrl := Label.new()
+	wrl.text = "初始旋转 (°):"
+	wrl.add_theme_font_size_override("font_size", 11)
+	wrot.add_child(wrl)
+	_world_rot_x_spin = _make_deg_spin("X")
+	_world_rot_y_spin = _make_deg_spin("Y")
+	_world_rot_z_spin = _make_deg_spin("Z")
+	wrot.add_child(_world_rot_x_spin)
+	wrot.add_child(_world_rot_y_spin)
+	wrot.add_child(_world_rot_z_spin)
+
+	var wcov := HBoxContainer.new()
+	wcov.add_theme_constant_override("separation", 8)
+	wv.add_child(wcov)
+	var cpf := PanelContainer.new()
+	cpf.custom_minimum_size = Vector2(72, 44)
+	UiTheme.style_panel(cpf, UiTheme.COL_MENU_SIDEBAR, UiTheme.COL_BORDER, 6, 2, 2)
+	wcov.add_child(cpf)
+	_world_cover_preview = TextureRect.new()
+	_world_cover_preview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_world_cover_preview.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_world_cover_preview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_world_cover_preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	cpf.add_child(_world_cover_preview)
+	_world_cover_edit = LineEdit.new()
+	_world_cover_edit.placeholder_text = "封面图片 (.jpg / .png / .webp，可选)..."
+	_world_cover_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_world_cover_edit.text_changed.connect(func(p: String) -> void:
+		if not _world_editing_id.is_empty():
+			_world_editing_clear_cover = p.strip_edges().is_empty()
+		_refresh_world_cover_preview(p)
+	)
+	wcov.add_child(_world_cover_edit)
+	var cb := Button.new()
+	cb.text = "选择封面..."
+	cb.pressed.connect(func() -> void: _world_cover_fd.popup_centered_ratio(0.65))
+	wcov.add_child(cb)
+	var cc := Button.new()
+	cc.text = "清除"
+	cc.pressed.connect(func() -> void:
+		_world_cover_edit.text = ""
+		_world_editing_clear_cover = true
+		_refresh_world_cover_preview("")
+	)
+	wcov.add_child(cc)
+
+	_world_delete_dlg = ConfirmationDialog.new()
+	_world_delete_dlg.title = "确认删除世界"
+	_world_delete_dlg.ok_button_text = "确认删除"
+	_world_delete_dlg.cancel_button_text = "取消"
+	_world_delete_dlg.confirmed.connect(_on_delete_world_confirmed)
+	add_child(_world_delete_dlg)
+
+	_world_usdz_fd = FileDialog.new()
+	_world_usdz_fd.title = "选择世界 USDZ / Bundle 文件"
+	_world_usdz_fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	_world_usdz_fd.access = FileDialog.ACCESS_FILESYSTEM
+	_world_usdz_fd.filters = PackedStringArray(["*.usdz, *.bundle, *.usd, *.usdc, *.usda ; USD World Assets"])
+	_world_usdz_fd.file_selected.connect(func(p: String) -> void:
+		_world_usdz_edit.text = p
+		var stem := p.get_file().get_basename()
+		if _world_glb_edit.text.strip_edges().is_empty():
+			var cand := p.get_base_dir().path_join(stem + ".glb")
+			if FileAccess.file_exists(cand):
+				_world_glb_edit.text = cand
+				_world_editing_clear_glb = false
+		if _world_name_edit.text.strip_edges().is_empty():
+			_world_name_edit.text = stem
+		_update_world_dialog_compat()
+	)
+	add_child(_world_usdz_fd)
+
+	_world_glb_fd = FileDialog.new()
+	_world_glb_fd.title = "选择世界 GLB / glTF 文件"
+	_world_glb_fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	_world_glb_fd.access = FileDialog.ACCESS_FILESYSTEM
+	_world_glb_fd.filters = PackedStringArray(["*.glb, *.gltf ; glTF 3D World Assets"])
+	_world_glb_fd.file_selected.connect(func(p: String) -> void:
+		_world_glb_edit.text = p
+		_world_editing_clear_glb = false
+		var stem := p.get_file().get_basename()
+		if _world_usdz_edit.text.strip_edges().is_empty():
+			for ext in [".usdz", ".bundle", ".usd"]:
+				var cand := p.get_base_dir().path_join(stem + ext)
+				if FileAccess.file_exists(cand):
+					_world_usdz_edit.text = cand
+					break
+		if _world_name_edit.text.strip_edges().is_empty():
+			_world_name_edit.text = stem
+		_update_world_dialog_compat()
+	)
+	add_child(_world_glb_fd)
+
+	_world_cover_fd = FileDialog.new()
+	_world_cover_fd.title = "选择世界封面图"
+	_world_cover_fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	_world_cover_fd.access = FileDialog.ACCESS_FILESYSTEM
+	_world_cover_fd.filters = PackedStringArray(["*.jpg, *.jpeg, *.png, *.webp ; Cover Images"])
+	_world_cover_fd.file_selected.connect(func(p: String) -> void:
+		_world_cover_edit.text = p
+		_world_editing_clear_cover = false
+		_refresh_world_cover_preview(p)
+	)
+	add_child(_world_cover_fd)
+
+
+func _refresh_world_cover_preview(path_raw: String) -> void:
+	if _world_cover_preview == null:
+		return
+	var p := path_raw.strip_edges()
+	if p.is_empty() or not FileAccess.file_exists(p):
+		_world_cover_preview.texture = null
+		return
+	var img := Image.load_from_file(p)
+	if img == null or img.is_empty():
+		_world_cover_preview.texture = null
+		return
+	img.generate_mipmaps()
+	_world_cover_preview.texture = ImageTexture.create_from_image(img)
+
+
+func _update_world_dialog_compat() -> void:
+	if _world_compat_lbl == null:
+		return
+	var u_p := _world_usdz_edit.text.strip_edges()
+	var g_p := _world_glb_edit.text.strip_edges()
+	var has_u := (not u_p.is_empty() and FileAccess.file_exists(u_p)) or (not _world_editing_id.is_empty() and not _world_editing_orig_asset_hash.is_empty())
+	var has_g := (not g_p.is_empty() and FileAccess.file_exists(g_p)) or (not _world_editing_id.is_empty() and not _world_editing_clear_glb and not _world_editing_orig_glb_hash.is_empty())
+	if has_u and has_g:
+		_world_compat_lbl.text = "✓ 双端完整配置：PICO (.usdz/.bundle) 与 Godot 桌面端 (.glb) 均可进入"
+		_world_compat_lbl.add_theme_color_override("font_color", UiTheme.COL_STATUS_ONLINE)
+	elif has_g:
+		_world_compat_lbl.text = "ℹ 仅桌面端 (.glb)：Godot 端可正常进入"
+		_world_compat_lbl.add_theme_color_override("font_color", UiTheme.COL_ACCENT)
+	elif has_u:
+		_world_compat_lbl.text = "ℹ 仅 PICO 端 (.usdz/.bundle)：PICO 头显可正常进入"
+		_world_compat_lbl.add_theme_color_override("font_color", UiTheme.COL_ORANGE)
+	else:
+		_world_compat_lbl.text = "请至少选择一个 .usdz/.bundle 或 .glb 3D 世界文件"
+		_world_compat_lbl.add_theme_color_override("font_color", UiTheme.COL_ORANGE)
+
+
+func _open_world_dialog(existing: Dictionary) -> void:
+	if _world_dlg == null or _manage_server_id.is_empty():
+		status_feedback.emit("请先选择一个可管理的服务器", true)
+		return
+	_world_editing_server_id = _manage_server_id
+	_world_editing_id = str(existing.get("worldId", "")).strip_edges()
+	_world_editing_orig_asset_hash = str(existing.get("worldAssetHash", "")).strip_edges()
+	_world_editing_orig_glb_hash = str(existing.get("worldGlbHash", "")).strip_edges()
+	_world_editing_orig_cover_hash = str(existing.get("coverHash", "")).strip_edges()
+	_world_editing_clear_glb = false
+	_world_editing_clear_cover = false
+
+	var conn := _find_conn(_world_editing_server_id)
+	var is_local := bool(conn.get("isEmbedded", false)) or _world_editing_server_id == "__embedded__"
+	var srv_name := str(conn.get("name", _world_editing_server_id))
+	_world_dlg.title = ("编辑世界 · %s" % str(existing.get("name", ""))) if not _world_editing_id.is_empty() else "添加新 3D 世界"
+	_world_dlg.ok_button_text = "保存修改" if not _world_editing_id.is_empty() else ("上传并添加" if not is_local else "添加到本地服")
+	_world_dlg_srv_lbl.text = "目标服务器: %s (%s)" % [srv_name, "本地内置持久化" if is_local else "远端管理员流式上传"]
+
+	_world_name_edit.text = str(existing.get("name", ""))
+	_world_desc_edit.text = str(existing.get("description", ""))
+	_world_auto_room_chk.button_pressed = bool(existing.get("autoCreatePersistentRoom", true))
+	_world_max_spin.value = clampi(int(existing.get("defaultMaxPlayers", 8)), 2, 32)
+	var lay_idx := _world_layout_opt.get_item_index(clampi(int(existing.get("defaultLayoutType", 0)), 0, 1))
+	if lay_idx >= 0:
+		_world_layout_opt.select(lay_idx)
+	var rad := float(existing.get("defaultRoundRadius", 1.125))
+	_world_radius_spin.value = clampf(rad if rad > 0.0 else 1.125, 0.6, 4.0)
+	_world_usdz_edit.text = ""
+	_world_glb_edit.text = ""
+	_world_cover_edit.text = ""
+	_refresh_world_cover_preview("")
+	var rot_v := AppStateScript.parse_world_rotation_deg(existing.get("worldRotationDeg", null))
+	_world_rot_x_spin.value = rot_v.x
+	_world_rot_y_spin.value = rot_v.y
+	_world_rot_z_spin.value = rot_v.z
+	_update_world_dialog_compat()
+	_world_dlg.popup_centered(Vector2i(590, 560))
+
+
+func _on_world_dialog_confirmed() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	if client == null or _world_editing_server_id.is_empty():
+		return
+	var u_p := _world_usdz_edit.text.strip_edges()
+	var g_p := _world_glb_edit.text.strip_edges()
+	var c_p := _world_cover_edit.text.strip_edges()
+	var is_edit := not _world_editing_id.is_empty()
+	if (not is_edit) and u_p.is_empty() and g_p.is_empty():
+		status_feedback.emit("请至少选择一个 .usdz/.bundle 或 .glb 文件", true)
+		return
+	var wname := _world_name_edit.text.strip_edges()
+	if wname.is_empty():
+		wname = (g_p.get_file().get_basename() if not g_p.is_empty() else (u_p.get_file().get_basename() if not u_p.is_empty() else "3D 世界"))
+	var payload: Dictionary = {
+		"name": wname,
+		"description": _world_desc_edit.text.strip_edges(),
+		"autoCreatePersistentRoom": _world_auto_room_chk.button_pressed,
+		"defaultMaxPlayers": int(_world_max_spin.value),
+		"defaultLayoutType": _world_layout_opt.get_selected_id(),
+		"defaultRoundRadius": float(_world_radius_spin.value),
+		"worldRotationDeg": [
+			float(_world_rot_x_spin.value),
+			float(_world_rot_y_spin.value),
+			float(_world_rot_z_spin.value),
+		],
+	}
+	if not u_p.is_empty():
+		payload["usdzPath"] = u_p
+	elif is_edit and not _world_editing_orig_asset_hash.is_empty():
+		payload["worldAssetHash"] = _world_editing_orig_asset_hash
+	if _world_editing_clear_glb and g_p.is_empty():
+		payload["clearGlb"] = true
+	elif not g_p.is_empty():
+		payload["glbPath"] = g_p
+	elif is_edit and not _world_editing_orig_glb_hash.is_empty():
+		payload["worldGlbHash"] = _world_editing_orig_glb_hash
+	if _world_editing_clear_cover and c_p.is_empty():
+		payload["clearCover"] = true
+	elif not c_p.is_empty():
+		payload["coverPath"] = c_p
+	elif is_edit and not _world_editing_orig_cover_hash.is_empty():
+		payload["coverHash"] = _world_editing_orig_cover_hash
+
+	status_feedback.emit("正在%s世界「%s」..." % ["保存" if is_edit else "添加", wname], false)
+	var resp: Dictionary
+	if is_edit:
+		resp = await client.update_server_world(_world_editing_server_id, _world_editing_id, payload)
+	else:
+		resp = await client.create_server_world(_world_editing_server_id, payload)
+	if not bool(resp.get("ok", false)):
+		status_feedback.emit("%s世界失败: %s" % ["保存" if is_edit else "添加", str(resp.get("error", ""))], true)
+		return
+	await client.get_server_rooms(_world_editing_server_id)
+	status_feedback.emit("已%s世界「%s」" % ["保存" if is_edit else "添加", wname], false)
+	_render_all()
+
+
+func _prompt_delete_world(server_id: String, world_id: String, world_name: String) -> void:
+	if world_id == AppStateScript.BUILT_IN_XR_WORLD_ID or world_id == AppStateScript.BUILT_IN_DEMO_WORLD_ID:
+		status_feedback.emit("内置世界不可删除", true)
+		return
+	_world_deleting_server_id = server_id
+	_world_deleting_id = world_id
+	_world_deleting_name = world_name
+	if _world_delete_dlg != null:
+		_world_delete_dlg.dialog_text = "确定要永久删除世界「%s」吗？\n删除后该世界的常驻房间也会被一并清理。" % world_name
+		_world_delete_dlg.popup_centered(Vector2i(400, 130))
+
+
+func _on_delete_world_confirmed() -> void:
+	var client := get_node_or_null("/root/BridgeClient")
+	if client == null or _world_deleting_server_id.is_empty() or _world_deleting_id.is_empty():
+		return
+	var resp: Dictionary = await client.delete_server_world(_world_deleting_server_id, _world_deleting_id)
+	if not bool(resp.get("ok", false)):
+		status_feedback.emit("删除世界失败: " + str(resp.get("error", "")), true)
+		return
+	await client.get_server_rooms(_world_deleting_server_id)
+	status_feedback.emit("已删除世界「%s」" % _world_deleting_name, false)
+	_world_deleting_server_id = ""
+	_world_deleting_id = ""
+	_world_deleting_name = ""
+	_render_all()
 
 
 func _open_server_dialog(existing: Dictionary) -> void:

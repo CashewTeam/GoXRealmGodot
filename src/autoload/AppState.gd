@@ -3,6 +3,11 @@ extends Node
 const WORLD_TYPE_DEFAULT: int = 0
 const WORLD_TYPE_XR: int = 1
 const WORLD_TYPE_USD: int = 2
+const BUILT_IN_XR_WORLD_ID: String = "xr_default"
+const BUILT_IN_XR_WORLD_NAME: String = "XR 世界"
+const BUILT_IN_DEMO_WORLD_ID: String = "demo_spring_classroom"
+const ROOM_VISIBILITY_PUBLIC: String = "public"
+const ROOM_VISIBILITY_PRIVATE: String = "private"
 
 signal connected(welcome: Dictionary)
 signal disconnected(reason: String)
@@ -37,6 +42,8 @@ signal bot_asr_partial_received(p: Dictionary)
 signal bot_asr_rms_received(ev: Dictionary)
 signal server_connections_updated(connections: Array)
 signal server_rooms_updated(server_id: String, rooms: Array)
+signal server_worlds_updated(server_id: String, worlds: Array)
+signal world_upload_progress_updated(ev: Dictionary)
 signal friends_updated(friends: Array)
 signal presence_updated(presence: Dictionary)
 signal dm_conversations_updated(conversations: Array, total_unread: int)
@@ -57,6 +64,10 @@ var local_spawn_transform: Dictionary = {}
 
 var room_id: int = 0
 var room_name: String = ""
+var room_world_id: String = BUILT_IN_XR_WORLD_ID
+var room_world_name: String = BUILT_IN_XR_WORLD_NAME
+var room_visibility: String = ROOM_VISIBILITY_PUBLIC
+var room_invite_code: String = ""
 var room_layout_type: int = 0
 var room_round_radius: float = 1.125
 var room_world_type: int = WORLD_TYPE_DEFAULT
@@ -90,6 +101,8 @@ var avatar_thumbnail_missing: Dictionary = {} # String norm_plain_hash -> bool
 
 var server_connections: Array = []
 var server_rooms_by_id: Dictionary = {} # String server_id -> Array[Dictionary]
+var server_worlds_by_id: Dictionary = {} # String server_id -> Array[Dictionary]
+var world_upload_progress: Dictionary = {}
 var friends: Array = []
 var presence_by_uuid: Dictionary = {} # String norm_uuid -> Dictionary presence
 var dm_conversations: Array = []
@@ -211,6 +224,27 @@ func set_usd_world_status(phase: String, progress: float, status_text: String) -
 	usd_world_status_changed.emit()
 
 
+static func normalize_invite_code(raw: String) -> String:
+	var s := raw.strip_edges().to_upper()
+	var out := ""
+	for i in range(s.length()):
+		var c := s.unicode_at(i)
+		if (c >= 65 and c <= 90) or (c >= 48 and c <= 57):
+			out += s.substr(i, 1)
+			if out.length() >= 6:
+				break
+	return out
+
+
+static func normalize_room_visibility(val: Variant) -> String:
+	var s := str(val).strip_edges().to_lower()
+	return ROOM_VISIBILITY_PRIVATE if s == ROOM_VISIBILITY_PRIVATE else ROOM_VISIBILITY_PUBLIC
+
+
+func is_private_room() -> bool:
+	return room_visibility == ROOM_VISIBILITY_PRIVATE
+
+
 func _apply_room_info(room_dict: Dictionary, fallback_src: Dictionary = {}) -> void:
 	room_id = int(room_dict.get("roomId", fallback_src.get("roomId", room_id)))
 	room_name = str(room_dict.get("name", fallback_src.get("roomName", room_name)))
@@ -219,6 +253,16 @@ func _apply_room_info(room_dict: Dictionary, fallback_src: Dictionary = {}) -> v
 	if room_round_radius <= 0.0:
 		room_round_radius = 1.125
 	room_world_type = normalize_world_type(room_dict.get("worldType", fallback_src.get("roomWorldType", WORLD_TYPE_DEFAULT)))
+	var wid := str(room_dict.get("worldId", fallback_src.get("worldId", ""))).strip_edges()
+	if wid.is_empty():
+		wid = ("legacy_room_%d" % room_id) if room_world_type == WORLD_TYPE_USD else BUILT_IN_XR_WORLD_ID
+	room_world_id = wid
+	var wname := str(room_dict.get("worldName", fallback_src.get("worldName", ""))).strip_edges()
+	if wname.is_empty():
+		wname = room_name if room_world_type == WORLD_TYPE_USD else BUILT_IN_XR_WORLD_NAME
+	room_world_name = wname
+	room_visibility = normalize_room_visibility(room_dict.get("visibility", fallback_src.get("visibility", ROOM_VISIBILITY_PUBLIC)))
+	room_invite_code = normalize_invite_code(str(room_dict.get("inviteCode", fallback_src.get("inviteCode", ""))))
 	room_world_asset_hash = str(room_dict.get("worldAssetHash", fallback_src.get("roomWorldAssetHash", "")))
 	room_world_asset_name = str(room_dict.get("worldAssetName", fallback_src.get("roomWorldAssetName", "")))
 	room_world_asset_kind = str(room_dict.get("worldAssetKind", fallback_src.get("roomWorldAssetKind", "")))
@@ -304,6 +348,10 @@ func _reset_room_fields() -> void:
 	local_spawn_transform = {}
 	room_id = 0
 	room_name = ""
+	room_world_id = BUILT_IN_XR_WORLD_ID
+	room_world_name = BUILT_IN_XR_WORLD_NAME
+	room_visibility = ROOM_VISIBILITY_PUBLIC
+	room_invite_code = ""
 	room_layout_type = 0
 	room_round_radius = 1.125
 	room_world_type = WORLD_TYPE_DEFAULT
@@ -641,7 +689,162 @@ func apply_server_connections(payload: Variant) -> void:
 		var r_val: Variant = c.get("rooms", null)
 		if not sid.is_empty() and typeof(r_val) == TYPE_ARRAY:
 			server_rooms_by_id[sid] = (r_val as Array).duplicate(true)
+		var w_val: Variant = c.get("worlds", null)
+		if not sid.is_empty() and typeof(w_val) == TYPE_ARRAY:
+			server_worlds_by_id[sid] = (w_val as Array).duplicate(true)
 	server_connections_updated.emit(server_connections)
+
+
+func apply_server_worlds(server_id: String, raw_worlds: Variant) -> void:
+	if server_id.is_empty():
+		return
+	if typeof(raw_worlds) != TYPE_ARRAY and raw_worlds != null:
+		return
+	var dup: Array = (raw_worlds as Array).duplicate(true) if typeof(raw_worlds) == TYPE_ARRAY else []
+	server_worlds_by_id[server_id] = dup
+	for i in range(server_connections.size()):
+		var c_var: Variant = server_connections[i]
+		if typeof(c_var) == TYPE_DICTIONARY and str((c_var as Dictionary).get("id", "")) == server_id:
+			var c: Dictionary = c_var
+			c["worlds"] = dup.duplicate(true)
+			server_connections[i] = c
+	server_worlds_updated.emit(server_id, dup)
+
+
+func apply_world_upload_progress(ev: Dictionary) -> void:
+	world_upload_progress = ev.duplicate(true)
+	world_upload_progress_updated.emit(world_upload_progress)
+
+
+static func resolve_room_world_id(room_dict: Dictionary) -> String:
+	var wid := str(room_dict.get("worldId", "")).strip_edges()
+	if not wid.is_empty():
+		return wid
+	var wt := normalize_world_type(room_dict.get("worldType", WORLD_TYPE_DEFAULT))
+	if wt == WORLD_TYPE_USD:
+		return "legacy_room_%d" % int(room_dict.get("roomId", 0))
+	return BUILT_IN_XR_WORLD_ID
+
+
+func get_effective_worlds_for_conn(conn: Dictionary) -> Array:
+	var sid := str(conn.get("id", ""))
+	var raw_worlds: Array = []
+	if not sid.is_empty() and server_worlds_by_id.has(sid) and typeof(server_worlds_by_id[sid]) == TYPE_ARRAY:
+		raw_worlds = server_worlds_by_id[sid]
+	elif typeof(conn.get("worlds", null)) == TYPE_ARRAY:
+		raw_worlds = conn["worlds"]
+	var raw_rooms: Array = []
+	if not sid.is_empty() and server_rooms_by_id.has(sid) and typeof(server_rooms_by_id[sid]) == TYPE_ARRAY:
+		raw_rooms = server_rooms_by_id[sid]
+	elif typeof(conn.get("rooms", null)) == TYPE_ARRAY:
+		raw_rooms = conn["rooms"]
+
+	var rooms_by_wid: Dictionary = {}
+	for r_var in raw_rooms:
+		if typeof(r_var) != TYPE_DICTIONARY:
+			continue
+		var r: Dictionary = r_var
+		var rwid := resolve_room_world_id(r)
+		if not rooms_by_wid.has(rwid):
+			rooms_by_wid[rwid] = []
+		(rooms_by_wid[rwid] as Array).append(r)
+
+	var out: Array = []
+	if not raw_worlds.is_empty():
+		for w_var in raw_worlds:
+			if typeof(w_var) != TYPE_DICTIONARY:
+				continue
+			var w: Dictionary = (w_var as Dictionary).duplicate(true)
+			var wid := str(w.get("worldId", "")).strip_edges()
+			if wid.is_empty():
+				continue
+			var matched: Array = rooms_by_wid.get(wid, [])
+			if not matched.is_empty():
+				var pub_cnt := 0
+				var priv_cnt := 0
+				var players_cnt := 0
+				for mr in matched:
+					if normalize_room_visibility((mr as Dictionary).get("visibility", ROOM_VISIBILITY_PUBLIC)) == ROOM_VISIBILITY_PRIVATE:
+						priv_cnt += 1
+					else:
+						pub_cnt += 1
+					players_cnt += int((mr as Dictionary).get("playerCount", 0))
+				w["visibleRoomCount"] = maxi(int(w.get("visibleRoomCount", 0)), matched.size())
+				w["publicRoomCount"] = pub_cnt
+				w["friendPrivateRoomCount"] = priv_cnt
+				w["onlinePlayerCount"] = players_cnt
+			out.append(w)
+	elif str(conn.get("state", "")) == "connected":
+		var xr_rooms: Array = rooms_by_wid.get(BUILT_IN_XR_WORLD_ID, [])
+		var xr_pub := 0
+		var xr_priv := 0
+		var xr_players := 0
+		for xr_r in xr_rooms:
+			if normalize_room_visibility((xr_r as Dictionary).get("visibility", ROOM_VISIBILITY_PUBLIC)) == ROOM_VISIBILITY_PRIVATE:
+				xr_priv += 1
+			else:
+				xr_pub += 1
+			xr_players += int((xr_r as Dictionary).get("playerCount", 0))
+		out.append({
+			"worldId": BUILT_IN_XR_WORLD_ID,
+			"name": BUILT_IN_XR_WORLD_NAME,
+			"description": "默认虚拟大厅与 XR 扫描空间自由切换",
+			"worldType": WORLD_TYPE_DEFAULT,
+			"builtIn": true,
+			"autoCreatePersistentRoom": true,
+			"visibleRoomCount": xr_rooms.size(),
+			"publicRoomCount": xr_pub,
+			"friendPrivateRoomCount": xr_priv,
+			"onlinePlayerCount": xr_players,
+		})
+		for rwid_key in rooms_by_wid.keys():
+			var rwid_str := str(rwid_key)
+			if rwid_str == BUILT_IN_XR_WORLD_ID:
+				continue
+			var list: Array = rooms_by_wid[rwid_key]
+			if list.is_empty():
+				continue
+			var sample: Dictionary = list[0]
+			var pub_c := 0
+			var priv_c := 0
+			var pl_c := 0
+			for mr in list:
+				if normalize_room_visibility((mr as Dictionary).get("visibility", ROOM_VISIBILITY_PUBLIC)) == ROOM_VISIBILITY_PRIVATE:
+					priv_c += 1
+				else:
+					pub_c += 1
+				pl_c += int((mr as Dictionary).get("playerCount", 0))
+			out.append({
+				"worldId": rwid_str,
+				"name": str(sample.get("worldName", sample.get("name", rwid_str))),
+				"worldType": WORLD_TYPE_USD,
+				"builtIn": false,
+				"isBuiltInDemo": bool(sample.get("isBuiltInDemo", false)),
+				"defaultMaxPlayers": int(sample.get("maxPlayers", 8)),
+				"defaultLayoutType": int(sample.get("layoutType", 0)),
+				"worldAssetHash": str(sample.get("worldAssetHash", "")),
+				"worldAssetName": str(sample.get("worldAssetName", "")),
+				"worldAssetKind": str(sample.get("worldAssetKind", "")),
+				"worldGlbHash": str(sample.get("worldGlbHash", "")),
+				"coverHash": str(sample.get("coverHash", "")),
+				"visibleRoomCount": list.size(),
+				"publicRoomCount": pub_c,
+				"friendPrivateRoomCount": priv_c,
+				"onlinePlayerCount": pl_c,
+			})
+
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var a_xr := bool(a.get("builtIn", false)) or str(a.get("worldId", "")) == BUILT_IN_XR_WORLD_ID
+		var b_xr := bool(b.get("builtIn", false)) or str(b.get("worldId", "")) == BUILT_IN_XR_WORLD_ID
+		if a_xr != b_xr:
+			return a_xr
+		var a_demo := bool(a.get("isBuiltInDemo", false)) or str(a.get("worldId", "")) == BUILT_IN_DEMO_WORLD_ID
+		var b_demo := bool(b.get("isBuiltInDemo", false)) or str(b.get("worldId", "")) == BUILT_IN_DEMO_WORLD_ID
+		if a_demo != b_demo:
+			return a_demo
+		return str(a.get("name", "")).to_lower() < str(b.get("name", "")).to_lower()
+	)
+	return out
 
 
 func apply_server_rooms(server_id: String, raw_rooms: Variant) -> void:
