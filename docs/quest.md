@@ -4,16 +4,16 @@ Quest 直接运行 Android ARM64 应用，头显可独立加入房间或托管�
 
 ## 安装和联机
 
-当前构建产物是用于侧载的调试签名包 `dist/GoXRealm-Quest.apk`，包名为 `com.cashewteam.goxrealm.quest`。在 Quest 开发者模式下允许 USB 调试，连接电脑后执行以下命令。连接了多台设备时，请在 `adb` 后加 `-s <设备序列号>`。
+当前默认构建产物是用于侧载的调试签名包 `dist/GoXRealm-Quest.apk`，包名为 `com.cashewteam.goxrealm.quest.debug`（应用名 `GoXRealm Debug`），可与正式包 `com.cashewteam.goxrealm.quest`（应用名 `GoXRealm`）并存安装。在 Quest 开发者模式下允许 USB 调试，连接电脑后执行以下命令。连接了多台设备时，请在 `adb` 后加 `-s <设备序列号>`。
 
 ```powershell
 $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 & $adb devices -l
 & $adb install -r .\dist\GoXRealm-Quest.apk
-& $adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.cashewteam.goxrealm.quest
+& $adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.cashewteam.goxrealm.quest.debug
 ```
 
-以后可以在头显应用库的未知来源中启动 **GoXRealm**。验收时先从头显应用库冷启动一次，确认能直接看见主菜单。上面的命令通过普通启动器入口启动，和 Quest Home、OpenXR 一样应解析到 `com.godot.game.GodotApp`。
+以后可以在头显应用库的未知来源中启动 **GoXRealm Debug**（正式包为 **GoXRealm**）。验收时先从头显应用库冷启动一次，确认能直接看见主菜单。上面的命令通过普通启动器入口启动，和 Quest Home、OpenXR 一样应解析到 `com.godot.game.GodotApp`。
 
 - **加入已有服务器**。进入「世界 → LAN 扫描」。同一局域网下，默认使用 UDP 25545 发现服务端。选择「收藏并连接」，或点「输入密码」后保存，再选择「进入房间」。
 - **按地址加入**。点「世界 → + 添加」，用射线点击主机地址、端口或密码框，再用窗口下方的空间键盘输入。点「完成」收起键盘。地址填服务器的 IP 或域名。默认端口为 25545，服务器改过端口时以实际配置为准。其他设备上的服务器不能填成 `127.0.0.1`。
@@ -80,11 +80,11 @@ $godot = 'E:\Program Files\Godot_v4.8-stable_win64.exe\Godot_v4.8-stable_win64_c
 .\scripts\build-quest.ps1 -Godot $godot -Release
 ```
 
-正式包和调试包的包名相同。签名证书不同时，Android 会拒绝覆盖安装。卸载会清除应用数据，切换签名前请先备份。后续更新应继续使用同一份正式签名。
+正式包（`com.cashewteam.goxrealm.quest`）和调试包（`com.cashewteam.goxrealm.quest.debug`）使用不同包名，可同时安装在头显上且数据相互独立。正式包后续更新仍需继续使用同一份正式签名，签名证书不同时 Android 会拒绝覆盖安装。
 
 ## 实现边界
 
-- 只有 `Meta Quest` 导出预设带有 `quest` 特性。它使用 OpenXR、OpenGL ES Compatibility 和 ARM64。PC 的渲染设置与 OpenXR 重启流程保持独立。
+- 只有 `Meta Quest` / `Meta Quest Debug` 导出预设带有 `quest` 特性。它使用 OpenXR、OpenGL ES Compatibility 和 ARM64。PC 的渲染设置与 OpenXR 重启流程保持独立。
 - `BridgeClient` 在 Quest 上选择 `AndroidAarTransport`。Kotlin 插件调用进程内的 Go `Start` 和 `Stop`，复用现有带随机令牌的本机 HTTP 与 WebSocket 接口。桥接器仅监听 `127.0.0.1` 随机端口。供其他玩家加入的端口由内置服务端单独管理。
 - Go 入口和跨端联机测试位于 `VRMLanServer/src/client/questbridge/`。共用桥接器在 Quest 模式下使用应用私有缓存路径，并在先建立社交连接再加入房间时保持 XR 玩家身份。可在 Go 仓库中单独运行 `.\scripts\build-android.ps1 -Quest -TestBridge`。
 - 角色配置、内置 VRM 和缓存保存在 Android 应用私有目录。覆盖安装时保留原有数据。Quest 不显示桌面窗口和 Bot 配置项。本次范围不含 Meta 空间扫描或商店发布。
@@ -94,7 +94,8 @@ $godot = 'E:\Program Files\Godot_v4.8-stable_win64.exe\Godot_v4.8-stable_win64_c
 头显必须与主机网络互通。广播发现受访客网络、接入点隔离或防火墙影响时，可先手动填入服务器地址。使用非默认端口的服务器也请直接添加。启动异常时可检查当前应用的日志。
 
 ```powershell
-$appPid = & $adb shell pidof com.cashewteam.goxrealm.quest
+# 调试包为 com.cashewteam.goxrealm.quest.debug，正式包为 com.cashewteam.goxrealm.quest
+$appPid = & $adb shell pidof com.cashewteam.goxrealm.quest.debug
 & $adb logcat -d "--pid=$appPid" | Select-String '\[Quest\]|SCRIPT ERROR|AndroidRuntime|OpenXR'
 ```
 

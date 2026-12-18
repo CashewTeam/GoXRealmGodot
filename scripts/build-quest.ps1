@@ -12,6 +12,8 @@ $root = (Resolve-Path "$PSScriptRoot\..").Path
 $build = "$root\android\build"
 $out = "$root\.godot\quest"
 $buildType = if ($Release) { 'release' } else { 'debug' }
+$presetName = if ($Release) { 'Meta Quest' } else { 'Meta Quest Debug' }
+$expectedPackage = if ($Release) { 'com.cashewteam.goxrealm.quest' } else { 'com.cashewteam.goxrealm.quest.debug' }
 $apk = if ($Release) { "$root\dist\GoXRealm-Quest-release.apk" } else { "$root\dist\GoXRealm-Quest.apk" }
 $version = '4.8.stable'
 if ($TestBridge -and $SkipBridge) { throw 'Choose either -TestBridge or -SkipBridge.' }
@@ -107,7 +109,7 @@ try {
                 throw 'Set the Godot Android release signing variables or configure Invoke-AndroidReleaseBuild.'
             }
             # Filter Gradle diagnostics before they reach the build log.
-            & $editor.Source --headless --path $root --export-release 'Meta Quest' $candidate 2>&1 |
+            & $editor.Source --headless --path $root --export-release $presetName $candidate 2>&1 |
                 ForEach-Object { ([string]$_).Replace($env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD, '[redacted]') }
             if ($LASTEXITCODE -ne 0) { throw 'Godot Android release export failed.' }
         }
@@ -119,15 +121,34 @@ try {
         & "$($aapt.DirectoryName)\apksigner.bat" verify --print-certs $candidate
         if ($LASTEXITCODE -ne 0) { throw 'Release APK signature verification failed.' }
     } else {
-        & $editor.Source --headless --path $root --export-debug 'Meta Quest' $candidate
-        if ($LASTEXITCODE -ne 0) { throw 'Godot Android debug export failed.' }
+        # Debug exports don't use the release keystore; partial release env vars make Godot reject the preset.
+        $oldReleaseKeystorePath = $env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH
+        $oldReleaseKeystoreUser = $env:GODOT_ANDROID_KEYSTORE_RELEASE_USER
+        $oldReleaseKeystorePass = $env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD
+        try {
+            Remove-Item Env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:GODOT_ANDROID_KEYSTORE_RELEASE_USER -ErrorAction SilentlyContinue
+            Remove-Item Env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD -ErrorAction SilentlyContinue
+            & $editor.Source --headless --path $root --export-debug $presetName $candidate
+            if ($LASTEXITCODE -ne 0) { throw 'Godot Android debug export failed.' }
+        } finally {
+            if ($null -ne $oldReleaseKeystorePath) { $env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH = $oldReleaseKeystorePath }
+            if ($null -ne $oldReleaseKeystoreUser) { $env:GODOT_ANDROID_KEYSTORE_RELEASE_USER = $oldReleaseKeystoreUser }
+            if ($null -ne $oldReleaseKeystorePass) { $env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD = $oldReleaseKeystorePass }
+        }
     }
     # Explicit adb launches can succeed even when the launcher entry is missing.
     $badging = & $aapt.FullName dump badging $candidate
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Failed to inspect Quest APK manifest with aapt2.'
+    }
     if ($Release -and $badging -match '^application-debuggable') {
         throw 'Release APK must not be debuggable.'
     }
-    if ($LASTEXITCODE -ne 0 -or -not ($badging -match "^launchable-activity: name='com\.godot\.game\.GodotApp'")) {
+    if (-not ($badging -match "^package: name='$([regex]::Escape($expectedPackage))'")) {
+        throw "Unexpected Quest APK package name. Expected $expectedPackage."
+    }
+    if (-not ($badging -match "^launchable-activity: name='com\.godot\.game\.GodotApp'")) {
         throw 'Quest APK must launch the GodotApp activity directly. Check the merged Android manifest.'
     }
     if (-not ($badging -match 'com\.oculus\.feature\.PASSTHROUGH')) {
