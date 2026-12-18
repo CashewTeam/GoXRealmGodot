@@ -1,6 +1,6 @@
 # GoXRealm（Godot 桌面端 / PCVR / Meta Quest / AI Bot 客户端）
 
-**GoXRealm** 是基于 Godot 4.7.2 和 Jolt Physics 3D 的多人联机客户端。桌面端和 PCVR 使用 Forward Plus 与独立的 Go Sidecar。Meta Quest 一体机使用 OpenXR、OpenGL ES 和 APK 内的 Go 桥接库。
+**GoXRealm** 是基于 Godot 4.8 和 Jolt Physics 3D 的多人联机客户端。桌面端和 PCVR 使用 Forward Plus 与独立的 Go Sidecar。Meta Quest 一体机使用 OpenXR、OpenGL ES 和 APK 内的 Go 桥接库。
 
 同一套客户端支持 **PC 键鼠桌面游玩**、**PC OpenXR（PCVR）**、**Quest 独立运行** 以及 **AI Bot / MCP 托管模式**，可与 **PICO OS 6 头显** 和其他 PC 好友在同一局域网或自建房间内实时共处。
 
@@ -48,17 +48,17 @@
 在 Windows 上运行 `.\scripts\build-quest.ps1 -Godot <Godot控制台路径> -TestBridge` 可生成 `dist/GoXRealm-Quest.apk`。构建依赖、安装命令和真机验证步骤见 [Quest 开发与联机说明](docs/quest.md)。
 
 ### PC 环境要求
-- **Godot 4.7.2-stable**（`Forward Plus`）
+- **Godot 4.8-stable**（`Forward Plus`）
 - **Go `1.24+`**（仅在需要重新编译更新 `bin/vrm-bridge.exe` 时需要；仓库已随附配套二进制）
 
 ### PC 启动方式
 
 ```powershell
 # 1. 启动普通桌面客户端
-& "D:\Program Files\Godot_v4.7.2-stable_win64\Godot_v4.7.2-stable_win64.exe" --path "E:\github\VRMLanGodot"
+& "E:\Program Files\Godot_v4.8-stable_win64.exe\Godot_v4.8-stable_win64.exe" --path "E:\github\VRMLanGodot"
 
 # 2. 启动独立 AI Bot 托管模式（支持与普通客户端同机双开）
-& "D:\Program Files\Godot_v4.7.2-stable_win64\Godot_v4.7.2-stable_win64.exe" --path "E:\github\VRMLanGodot" -- `
+& "E:\Program Files\Godot_v4.8-stable_win64.exe\Godot_v4.8-stable_win64.exe" --path "E:\github\VRMLanGodot" -- `
   --bot --server "127.0.0.1:25545" --room 0
 ```
 

@@ -33,7 +33,7 @@ $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 
 在「设置 → 视频设置」中可选择 70%、80%、90% 或原生 100% 的渲染分辨率，以及关闭抗锯齿、MSAA 2× 或 MSAA 4×。修改立即生效并保存在头显上。默认使用 100% 和 MSAA 4×，升级保留已保存的档位。复杂场景掉帧时可以试用 MSAA 2×。
 
-MSAA 主要平滑模型轮廓。主菜单和腕上展开面板使用 [OpenXR 合成层](https://docs.godotengine.org/en/4.7/tutorials/xr/openxr_composition_layers.html)，分别以 1920 × 1200 和 780 × 1050 绘制。降低 3D 分辨率时，菜单和文字仍保持原有清晰度。不支持独立合成层时回退到 3D 面板。
+MSAA 主要平滑模型轮廓。主菜单和腕上展开面板使用 [OpenXR 合成层](https://docs.godotengine.org/en/stable/tutorials/xr/openxr_composition_layers.html)，分别以 1920 × 1200 和 780 × 1050 绘制。降低 3D 分辨率时，菜单和文字仍保持原有清晰度。不支持独立合成层时回退到 3D 面板。
 
 Quest、PC 和 PCVR 共用[模型贴图加载逻辑](modules.md)。客户端在加载 VRM 人物和 GLB 世界时生成多级渐远纹理（mipmap），减少远处细纹的闪烁。贴图层级会增加加载时间和纹理内存占用，尤其是在同一房间加载多个高分辨率人物时。
 
@@ -41,7 +41,9 @@ Quest、PC 和 PCVR 共用[模型贴图加载逻辑](modules.md)。客户端在�
 
 ## 从源码构建
 
-在 Windows PowerShell 中从本仓库根目录运行。需要 Godot 4.7.2 标准版及同版导出模板、JDK 17、Android SDK 和 NDK、Go 和 `gomobile`、`gobind`。Godot 编辑器的 Android SDK 与 Java SDK 路径应指向本机安装目录。可参考 [Godot Android 导出说明](https://docs.godotengine.org/en/4.7/tutorials/export/exporting_for_android.html) 和 [Android OpenXR 部署说明](https://docs.godotengine.org/en/4.7/tutorials/xr/deploying_to_android.html)。
+在 Windows PowerShell 中从本仓库根目录运行。需要 Godot 4.8 标准版及同版导出模板、JDK 17、Android SDK 和 NDK、Go 和 `gomobile`、`gobind`。Godot 编辑器的 Android SDK 与 Java SDK 路径应指向本机安装目录。可参考 [Godot Android 导出说明](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_android.html) 和 [Android OpenXR 部署说明](https://docs.godotengine.org/en/stable/tutorials/xr/deploying_to_android.html)。
+
+从 4.7 升级时，先在 Godot 4.8 中安装匹配的导出模板。若工作区保留了旧的 `android/build`，请将它和 `android/.build_version` 一起备份到项目外，再运行构建脚本。4.8 的启动 Activity 位于 `dataLib` 模块，不能沿用旧版 Gradle 工程。
 
 请使用包含 `src/client/questbridge` 和 `scripts/build-android.ps1 -Quest` 的 `VRMLanServer` 仓库。本次验证使用 Go 1.27.4、NDK 28.2.13676358 和 SDK 平台 36。Go 版本需满足服务端的 `go.mod`。以下两个工具的版本与该模块中的 `golang.org/x/mobile` 一致，已装好时可跳过。
 
@@ -53,7 +55,7 @@ go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261117202452-47699113848a
 确保工具位于 `PATH` 中，设置 `ANDROID_HOME`，按需指定 `ANDROID_NDK_HOME`。首次构建需要下载 Go 模块和 Gradle 依赖。脚本还会用 `curl.exe` 下载 [Godot OpenXR Vendors 5.2.1](https://github.com/GodotVR/godot_openxr_vendors/releases/tag/5.2.1-stable)，校验 SHA-256 后缓存到 `.godot/quest/`，仅将 Meta 的 Android 插件打入 APK。
 
 ```powershell
-$godot = 'D:\Program Files\Godot_v4.7.2-stable_win64\Godot_v4.7.2-stable_win64_console.exe'
+$godot = 'E:\Program Files\Godot_v4.8-stable_win64.exe\Godot_v4.8-stable_win64_console.exe'
 .\scripts\build-quest.ps1 -Godot $godot -ServerRoot ..\VRMLanServer -TestBridge
 ```
 
@@ -61,7 +63,7 @@ $godot = 'D:\Program Files\Godot_v4.7.2-stable_win64\Godot_v4.7.2-stable_win64_c
 
 | 参数 | 用途 |
 | --- | --- |
-| `-Godot` | 指定控制台版可执行文件。也可设置环境变量 `GODOT` |
+| `-Godot` | 指定 4.8 标准版的解压目录或控制台可执行文件。也可设置环境变量 `GODOT` |
 | `-ServerRoot` | 指定服务端源码目录，默认是同级的 `VRMLanServer` |
 | `-JavaHome` | 指定 JDK。默认优先采用 Godot 编辑器的 Android Java SDK 配置 |
 | `-TestBridge` | 在开发机上启动临时服务端和桌面客户端，验证 XR 玩家身份、加密进房、聊天与位姿传输 |

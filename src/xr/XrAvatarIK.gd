@@ -4,7 +4,7 @@ extends RefCounted
 const VrmLoader = preload("res://src/avatar/VrmLoader.gd")
 const OscVmcCodec = preload("res://src/avatar/OscVmcCodec.gd")
 
-# XRHandTracker joint indices (Godot 4.7.2 OpenXR)
+# XRHandTracker joint indices (OpenXR)
 const HAND_JOINT_PALM := 0
 const HAND_JOINT_WRIST := 1
 const HAND_JOINT_THUMB_METACARPAL := 2

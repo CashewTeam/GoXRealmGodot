@@ -13,18 +13,21 @@ $build = "$root\android\build"
 $out = "$root\.godot\quest"
 $buildType = if ($Release) { 'release' } else { 'debug' }
 $apk = if ($Release) { "$root\dist\GoXRealm-Quest-release.apk" } else { "$root\dist\GoXRealm-Quest.apk" }
-$version = '4.7.2.stable'
+$version = '4.8.stable'
 if ($TestBridge -and $SkipBridge) { throw 'Choose either -TestBridge or -SkipBridge.' }
 if (-not $Godot) { $Godot = 'godot.exe' }
+if (Test-Path -LiteralPath $Godot -PathType Container) {
+    $Godot = Join-Path $Godot 'Godot_v4.8-stable_win64_console.exe'
+}
 $editor = Get-Command $Godot -CommandType Application -ErrorAction SilentlyContinue
-if (-not $editor) { throw 'Pass -Godot with the full path to the Godot 4.7.2 console executable.' }
+if (-not $editor) { throw 'Pass -Godot with the Godot 4.8 folder or console executable path.' }
 $editorVersion = & $editor.Source --version | Select-Object -First 1
 if (-not $editorVersion -or -not $editorVersion.StartsWith($version)) {
     throw "Expected Godot $version, got $editorVersion."
 }
 
 # Use the JDK configured for Android exports when the system Java is newer.
-$settings = "$env:APPDATA\Godot\editor_settings-4.7.tres"
+$settings = "$env:APPDATA\Godot\editor_settings-4.8.tres"
 if (-not $JavaHome -and (Test-Path $settings)) {
     $javaPath = Select-String -Path $settings -Pattern '^export/android/java_sdk_path = "(.+)"'
     if ($javaPath) { $JavaHome = $javaPath.Matches[0].Groups[1].Value.Replace('\\', '\') }

@@ -1,6 +1,6 @@
 # GoXRealm（Godot 端）系统架构与开发指南
 
-本文档面向开发者，介绍 GoXRealm Godot 4.7.2 客户端（工程目录 `VRMLanGodot`，项目名 `GoXRealm`）的系统架构、Go Sidecar 通信边界、配置文件隔离、CLI 参数、目录结构与无头测试方式。各业务模块实现细节见 [功能模块详细说明](modules.md)。
+本文档面向开发者，介绍 GoXRealm Godot 4.8 客户端（工程目录 `VRMLanGodot`，项目名 `GoXRealm`）的系统架构、Go Sidecar 通信边界、配置文件隔离、CLI 参数、目录结构与无头测试方式。各业务模块实现细节见 [功能模块详细说明](modules.md)。
 
 ---
 
@@ -8,7 +8,7 @@
 
 | 项目 | 当前配置 |
 | :--- | :--- |
-| 引擎与渲染后端 | Godot `4.7.2-stable`，PC 使用 Forward Plus，Quest 使用 OpenGL ES Compatibility |
+| 引擎与渲染后端 | Godot `4.8-stable`，PC 使用 Forward Plus，Quest 使用 OpenGL ES Compatibility |
 | 物理引擎 | `Jolt Physics 3D` |
 | VRM / 材质插件 | `addons/vrm`（`godot-vrm`）+ `addons/Godot-MToon-Shader`（`TONE_MAPPER_FILMIC` 抗过曝） |
 | 网络与加密后端 | PC 使用独立的 `bin/vrm-bridge.exe`，Quest 使用进程内 `questbridge.aar`。两者复用 `VRMLanServer` 的 Go 客户端与内置服务端 |
@@ -24,7 +24,7 @@ Godot 端处理 3D 渲染、物理碰撞、角色动作混合、OpenXR 交互、
 
 ```mermaid
 flowchart LR
-    subgraph GodotApp["GoXRealm Godot 前端 (Godot 4.7.2 · Forward Plus + Jolt)"]
+    subgraph GodotApp["GoXRealm Godot 前端 (Godot 4.8 · Forward Plus + Jolt)"]
         UI["MainMenu (4 分页) / LobbyView / InWorldHud / QuickPanel / VideoSettingsPanel"]
         AVATAR["VrmLoader + VrmAvatarController + CharacterAnimator + VrmaPlayer + OscVmcCodec"]
         WORLD["WorldController + SeatingMath + XrMeshWorld + XrWorldCollisionRules + UsdWorldScene"]
@@ -96,7 +96,7 @@ VRMLanGodot/
 ├── docs/
 │   ├── architecture.md                    # 本文档：总体架构、边界、配置与测试指南
 │   └── modules.md                         # 8 大功能模块与 21 组测试覆盖清单
-├── project.godot                          # Godot 4.7.2 工程配置（GoXRealm · Forward Plus · Jolt）
+├── project.godot                          # Godot 4.8 工程配置（GoXRealm · Forward Plus · Jolt）
 ├── addons/
 │   ├── vrm/                               # godot-vrm（VRM 0.x/1.0 运行时加载与 SpringBone）
 │   └── Godot-MToon-Shader/                # MToon 卡通着色器
@@ -134,10 +134,10 @@ Set-Location E:\github\VRMLanServer
 .\scripts\build-bridge.ps1
 ```
 
-### 运行全部 21 组 Godot 无头测试（无需显卡窗口）
+### 运行全部 Godot 无头测试（无需显卡窗口）
 
 ```powershell
-$godot = "D:\Program Files\Godot_v4.7.2-stable_win64\Godot_v4.7.2-stable_win64_console.exe"
+$godot = "E:\Program Files\Godot_v4.8-stable_win64.exe\Godot_v4.8-stable_win64_console.exe"
 
 # 1. 主场景加载冒烟校验
 & $godot --headless --path "E:\github\VRMLanGodot" res://src/ui/Main.tscn --quit

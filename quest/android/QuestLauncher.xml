@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <application>
-        <activity android:name=".GodotApp"
+        <activity android:name="com.godot.game.GodotApp"
             android:exported="true"
             android:launchMode="singleTask"
             android:resizeableActivity="false"
@@ -18,7 +18,7 @@
             </intent-filter>
         </activity>
         <!-- Keep explicit launches from older Godot tools working without a second launcher entry. -->
-        <activity-alias android:name=".GodotAppLauncher"
-            android:targetActivity=".GodotApp" android:exported="true" tools:node="replace" />
+        <activity-alias android:name="com.godot.game.GodotAppLauncher"
+            android:targetActivity="com.godot.game.GodotApp" android:exported="true" tools:node="replace" />
     </application>
 </manifest>
