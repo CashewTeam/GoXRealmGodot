@@ -1,5 +1,7 @@
 extends SceneTree
 
+const ServerAssets = preload("res://tests/ServerAssets.gd")
+
 const AppStateScript = preload("res://src/autoload/AppState.gd")
 const UsdWorldSceneScript = preload("res://src/world/UsdWorldScene.gd")
 const LocalPlayerControllerScript = preload("res://src/avatar/LocalPlayerController.gd")
@@ -43,7 +45,7 @@ func _test_usd_world_scene_loaders() -> bool:
 	var scene_node := UsdWorldSceneScript.new()
 	root.add_child(scene_node)
 
-	var cls_path := "E:/github/VRMLanServer/assets/USD/Classroom.glb"
+	var cls_path := ServerAssets.path("USD/Classroom.glb")
 	if FileAccess.file_exists(cls_path):
 		var err := scene_node.load_glb(cls_path, Vector3(10.0, 90.0, -5.0), "hash-cls")
 		if not _assert_true(err == OK, "load_glb Classroom failed: %d" % err):
@@ -65,7 +67,7 @@ func _test_usd_world_scene_loaders() -> bool:
 			scene_node.queue_free()
 			return false
 
-	var off_path := "E:/github/VRMLanServer/assets/USD/Office.glb"
+	var off_path := ServerAssets.path("USD/Office.glb")
 	if FileAccess.file_exists(off_path):
 		var err2 := scene_node.load_glb(off_path, Vector3(0.0, -45.0, 0.0), "hash-off")
 		if not _assert_true(err2 == OK, "load_glb Office failed: %d" % err2):

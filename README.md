@@ -41,6 +41,29 @@
 
 ## 快速开始
 
+### macOS 桌面版
+
+支持 macOS 13 及以上。Apple Silicon 和 Intel 共用一个应用包，运行时无需另装 Go 或 Godot。
+
+构建时安装 Godot 4.8-stable 和对应的 macOS 导出模板、Go 1.27.3 以及 Xcode Command Line Tools。将 `VRMLanServer` 与本仓库放在同一父目录，在本仓库根目录执行
+
+```bash
+./scripts/build-macos.sh
+open dist/GoXRealm.app
+```
+
+脚本会编译双架构的 `bin/vrm-bridge` 供编辑器使用，将它放入应用的 `Contents/MacOS`，并生成 `dist/GoXRealm-macOS.zip`。单独使用 Godot 的「导出」不会打包 Go 程序。可用环境变量 `VRMLAN_SERVER_DIR` 指定 Go 仓库路径，`GODOT` 指定 Godot 可执行文件路径。
+
+默认使用本机临时签名（ad hoc）。ZIP 根目录附有[首次打开说明.txt](scripts/首次打开说明.txt)，供下载后首次启动受阻的用户查阅。公开分发前需另做 Developer ID 签名和 Apple 公证。局域网发现和语音聊天分别需要本地网络和麦克风权限。
+
+验证本机开房、聊天、内置角色上传和进程退出可运行
+
+```bash
+/Applications/Godot.app/Contents/MacOS/Godot --headless --path . --script tests/test_sidecar_e2e.gd
+```
+
+完整测试中的外部模型、动作和世界样本位于 `VRMLanServer/assets/{VRM,VRMA,USD}`，需自行准备。打包无需这些样本。
+
 ### Meta Quest 一体机
 
 将 Quest 调试 APK 安装到头显后，进入「世界」页，使用「LAN 扫描」或「+ 添加」连接服务器，也可以直接「启动本地服务器」。运行时无需 PC、Link 或外部 `vrm-bridge.exe`。

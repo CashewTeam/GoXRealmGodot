@@ -124,6 +124,8 @@ func _test_urls_and_mirrors() -> void:
 
 	var mac_url := AsrAssetDownloaderScript.get_binary_archive_url("macOS", "")
 	_assert_true(mac_url.contains("osx-universal2-shared-no-tts.tar.bz2"), "macOS URL mismatch: " + mac_url)
+	_assert_eq(AsrAssetDownloaderScript.default_bin_asset_path("macOS"), "assets/asr/sherpa-onnx-online-websocket-server", "macOS binary path")
+	_assert_eq(AsrAssetDownloaderScript.default_bin_asset_path("Windows"), "assets/asr/sherpa-onnx-online-websocket-server.exe", "Windows binary path")
 
 	var lin_url := AsrAssetDownloaderScript.get_binary_archive_url("Linux", "")
 	_assert_true(lin_url.contains("linux-x64-shared-no-tts.tar.bz2"), "Linux URL mismatch: " + lin_url)

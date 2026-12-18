@@ -30,6 +30,8 @@ func _notification(what: int) -> void:
 
 
 static func resolve_bridge_binary_path() -> String:
+	if OS.has_feature("macos") and not OS.has_feature("editor"):
+		return OS.get_executable_path().get_base_dir().path_join("vrm-bridge")
 	var ext: String = ".exe" if OS.get_name() == "Windows" else ""
 	var binary_name: String = "vrm-bridge" + ext
 	var candidates: Array[String] = [
@@ -102,7 +104,8 @@ func start(options: Dictionary = {}) -> Dictionary:
 		args.append("-token")
 		args.append(custom_token)
 
-	_ensure_cache_gdignore()
+	if OS.has_feature("editor"):
+		_ensure_cache_gdignore()
 
 	var proc: Dictionary = OS.execute_with_pipe(bin_path, args, false)
 	if proc.is_empty() or not proc.has("stdio"):

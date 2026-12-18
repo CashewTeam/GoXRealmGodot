@@ -246,6 +246,10 @@ static func default_bin_filename(os_name: String = "") -> String:
 	return "sherpa-onnx-online-websocket-server"
 
 
+static func default_bin_asset_path(os_name: String = "") -> String:
+	return "assets/asr/" + default_bin_filename(os_name)
+
+
 static func default_bin_install_path(install_root: String = "", os_name: String = "") -> String:
 	var root := install_root if not install_root.is_empty() else default_install_root()
 	return root.rstrip("/\\").path_join(default_bin_filename(os_name)).replace("\\", "/")
@@ -438,7 +442,7 @@ static func inspect_all(configured_bin: String = "", configured_model_dir: Strin
 		bin_candidates.append(configured_bin.strip_edges())
 	if not bin_candidates.has(user_bin):
 		bin_candidates.append(user_bin)
-	var rel_bin := "assets/asr/%s" % default_bin_filename()
+	var rel_bin := default_bin_asset_path()
 	if not bin_candidates.has(rel_bin):
 		bin_candidates.append(rel_bin)
 

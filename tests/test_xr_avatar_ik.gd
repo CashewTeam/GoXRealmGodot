@@ -1,14 +1,16 @@
 extends SceneTree
 
+const ServerAssets = preload("res://tests/ServerAssets.gd")
+
 const XrAvatarIKScript = preload("res://src/xr/XrAvatarIK.gd")
 const VrmLoaderScript = preload("res://src/avatar/VrmLoader.gd")
 const OscVmcCodecScript = preload("res://src/avatar/OscVmcCodec.gd")
 const VrmAvatarControllerScript = preload("res://src/avatar/VrmAvatarController.gd")
 
-const SAMPLE_VRMS: Array[String] = [
-	"E:/github/VRMLanServer/assets/VRM/霞月汐.vrm",
-	"E:/github/VRMLanServer/assets/VRM/AliciaSolid.vrm",
-	"E:/github/VRMLanServer/assets/VRM/VRM1_Constraint_Twist_Sample.vrm",
+var sample_vrms: Array[String] = [
+	ServerAssets.path("VRM/霞月汐.vrm"),
+	ServerAssets.path("VRM/AliciaSolid.vrm"),
+	ServerAssets.path("VRM/VRM1_Constraint_Twist_Sample.vrm"),
 ]
 
 var _started := false
@@ -48,7 +50,7 @@ func _process(_delta: float) -> bool:
 		return true
 	if not _test_bare_hand_26_joint_fingers_and_twist_clamp():
 		return true
-	for vrm_path in SAMPLE_VRMS:
+	for vrm_path in sample_vrms:
 		if not _test_real_vrm_ik_and_vmc_roundtrip(vrm_path):
 			return true
 
@@ -410,8 +412,8 @@ func _test_arm_loss_and_controller_fingers() -> bool:
 		return false
 
 	# Controller finger curl test (need real VRM with finger bones)
-	var bytes := FileAccess.get_file_as_bytes(SAMPLE_VRMS[0])
-	var res := VrmLoaderScript.load_vrm_from_bytes(bytes, SAMPLE_VRMS[0].get_file(), true)
+	var bytes := FileAccess.get_file_as_bytes(sample_vrms[0])
+	var res := VrmLoaderScript.load_vrm_from_bytes(bytes, sample_vrms[0].get_file(), true)
 	if not _assert_true(res.get("ok", false), "load 霞月汐.vrm for finger test"):
 		av_ctrl.free()
 		return false
@@ -451,8 +453,8 @@ func _test_arm_loss_and_controller_fingers() -> bool:
 
 
 func _test_bare_hand_26_joint_fingers_and_twist_clamp() -> bool:
-	var bytes := FileAccess.get_file_as_bytes(SAMPLE_VRMS[2]) # VRM1_Constraint_Twist_Sample.vrm
-	var res := VrmLoaderScript.load_vrm_from_bytes(bytes, SAMPLE_VRMS[2].get_file(), true)
+	var bytes := FileAccess.get_file_as_bytes(sample_vrms[2]) # VRM1_Constraint_Twist_Sample.vrm
+	var res := VrmLoaderScript.load_vrm_from_bytes(bytes, sample_vrms[2].get_file(), true)
 	if not _assert_true(res.get("ok", false), "load VRM1_Constraint_Twist_Sample.vrm"):
 		return false
 	var av: VrmLoaderScript.LoadedVrmAvatar = res["avatar"]

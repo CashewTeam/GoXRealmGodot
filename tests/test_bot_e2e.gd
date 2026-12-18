@@ -1,5 +1,7 @@
 extends SceneTree
 
+const ServerAssets = preload("res://tests/ServerAssets.gd")
+
 const AppStateScript = preload("res://src/autoload/AppState.gd")
 const BridgeClientScript = preload("res://src/autoload/BridgeClient.gd")
 const WorldControllerScript = preload("res://src/world/WorldController.gd")
@@ -245,17 +247,16 @@ func _run_e2e() -> void:
 	if not _assert_true(bool(seat_call.get("ok", false)), "vrm_bot_seat(reset) failed: " + str(seat_call)):
 		return
 
-	var vrm_sample := "E:/github/VRMLanServer/assets/VRM/Seed-san.vrm"
-	if FileAccess.file_exists(vrm_sample):
-		var av_call := await _call_mcp_tool(mcp_url, auth_headers, 81, "vrm_bot_set_avatar", {"filePath": vrm_sample})
-		if not _assert_true(bool(av_call.get("ok", false)), "vrm_bot_set_avatar failed: " + str(av_call)):
-			return
-		var av_parsed: Dictionary = av_call.get("parsed", {})
-		var fe_av: Dictionary = av_parsed.get("frontend", {})
-		if not _assert_true(bool(fe_av.get("loaded", false)) and not (fe_av.get("expressions", []) as Array).is_empty(), "bot.avatar.load frontend result mismatch: " + str(av_parsed)):
-			return
+	var vrm_sample := ProjectSettings.globalize_path("res://assets/vrm/AvatarSample_A.vrm")
+	var av_call := await _call_mcp_tool(mcp_url, auth_headers, 81, "vrm_bot_set_avatar", {"filePath": vrm_sample})
+	if not _assert_true(bool(av_call.get("ok", false)), "vrm_bot_set_avatar failed: " + str(av_call)):
+		return
+	var av_parsed: Dictionary = av_call.get("parsed", {})
+	var fe_av: Dictionary = av_parsed.get("frontend", {})
+	if not _assert_true(bool(fe_av.get("loaded", false)) and not (fe_av.get("expressions", []) as Array).is_empty(), "bot.avatar.load frontend result mismatch: " + str(av_parsed)):
+		return
 
-	var vrma_sample := "E:/github/VRMLanServer/assets/VRMA/舞蹈-478帧.vrma"
+	var vrma_sample := ServerAssets.path("VRMA/舞蹈-478帧.vrma")
 	if FileAccess.file_exists(vrma_sample):
 		var vrma_play := await _call_mcp_tool(mcp_url, auth_headers, 82, "vrm_bot_vrma", {
 			"action": "play",
@@ -281,9 +282,8 @@ func _run_e2e() -> void:
 	var self_obj: Dictionary = st_parsed.get("self", {})
 	if not _assert_true(str(self_obj.get("posture", "")) == "crouch" and int(self_obj.get("clientType", -1)) == 0, "state snapshot posture/clientType mismatch: " + str(self_obj)):
 		return
-	if FileAccess.file_exists(vrm_sample):
-		if not _assert_true(bool(self_obj.get("hasLocalVrm", false)) and not bool(self_obj.get("vrmaPlaying", true)), "expected hasLocalVrm=true and vrmaPlaying=false after stop"):
-			return
+	if not _assert_true(bool(self_obj.get("hasLocalVrm", false)) and not bool(self_obj.get("vrmaPlaying", true)), "expected hasLocalVrm=true and vrmaPlaying=false after stop"):
+		return
 
 	# 6. Verify manual takeover blocks motion RPC
 	var to_resp: Dictionary = await _bridge_client.set_bot_takeover(true)

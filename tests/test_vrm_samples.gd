@@ -1,20 +1,22 @@
 extends SceneTree
 
+const ServerAssets = preload("res://tests/ServerAssets.gd")
+
 const VrmLoaderScript = preload("res://src/avatar/VrmLoader.gd")
 const OscVmcCodecScript = preload("res://src/avatar/OscVmcCodec.gd")
 const CharacterAnimatorScript = preload("res://src/avatar/CharacterAnimator.gd")
 
-const SAMPLE_VRMS: Array[String] = [
-	"E:/github/VRMLanServer/assets/VRM/霞月汐.vrm",
-	"E:/github/VRMLanServer/assets/VRM/AliciaSolid.vrm",
-	"E:/github/VRMLanServer/assets/VRM/Seed-san.vrm",
-	"E:/github/VRMLanServer/assets/VRM/VRM1_Constraint_Twist_Sample.vrm",
+var sample_vrms: Array[String] = [
+	ServerAssets.path("VRM/霞月汐.vrm"),
+	ServerAssets.path("VRM/AliciaSolid.vrm"),
+	ServerAssets.path("VRM/Seed-san.vrm"),
+	ServerAssets.path("VRM/VRM1_Constraint_Twist_Sample.vrm"),
 ]
 
-const SAMPLE_VRMAS: Array[String] = [
-	"E:/github/VRMLanServer/assets/VRMA/篮球-1174帧.vrma",
-	"E:/github/VRMLanServer/assets/VRMA/舞蹈-478帧.vrma",
-	"E:/github/VRMLanServer/assets/VRMA/なぜ謎ANSWER.vrma",
+var sample_vrmas: Array[String] = [
+	ServerAssets.path("VRMA/篮球-1174帧.vrma"),
+	ServerAssets.path("VRMA/舞蹈-478帧.vrma"),
+	ServerAssets.path("VRMA/なぜ謎ANSWER.vrma"),
 ]
 
 const REQUIRED_BONES: Array[String] = [
@@ -40,13 +42,13 @@ func _process(_delta: float) -> bool:
 	if _started:
 		return true
 	_started = true
-	for path in SAMPLE_VRMS:
+	for path in sample_vrms:
 		if not _test_vrm_sample(path, false):
 			return true
 		if not _test_vrm_sample(path, true):
 			return true
 
-	for vrma_path in SAMPLE_VRMAS:
+	for vrma_path in sample_vrmas:
 		if not _inspect_vrma_sample(vrma_path):
 			return true
 
