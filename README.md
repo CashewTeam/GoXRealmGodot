@@ -2,7 +2,52 @@
 
 **GoXRealm** 是基于 Godot 4.8 和 Jolt Physics 3D 的多人联机客户端。桌面端和 PCVR 使用 Forward Plus 与独立的 Go Sidecar。Meta Quest 一体机使用 OpenXR、OpenGL ES 和 APK 内的 Go 桥接库。
 
-同一套客户端支持 **PC 键鼠桌面游玩**、**PC OpenXR（PCVR）**、**Quest 独立运行** 以及 **AI Bot / MCP 托管模式**，可与 **PICO OS 6 头显** 和其他 PC 好友在同一局域网或自建房间内实时共处。
+同一套客户端支持 **Windows 和 macOS 桌面游玩**、**PC OpenXR（PCVR）**、**Quest 独立运行** 以及 **AI Bot / MCP 托管模式**，可与 **PICO OS 6 头显** 和其他 PC 好友在同一局域网或自建房间内实时共处。
+
+## 下载与首次启动
+
+| 平台 | 版本 | 下载安装包 |
+| --- | --- | --- |
+| macOS 13 及以上 · Apple Silicon / Intel | v1.0.1 | [下载 macOS ZIP](https://github.com/CashewTeam/GoXRealmGodot/releases/download/v1.0.0/GoXRealm-macOS.zip) |
+| Meta Quest 一体机 | v1.0.0 | [下载 Quest 正式签名 APK](https://github.com/CashewTeam/GoXRealmGodot/releases/download/v1.0.0/GoXRealm-Quest-release.apk) |
+| Windows x64 · 桌面 / PCVR | v1.0.0 | [下载 Windows ZIP](https://github.com/CashewTeam/GoXRealmGodot/releases/download/v1.0.0/GoXRealm-Godot-windows-amd64.zip) |
+
+三个安装包共用 [1.0 发布页](https://github.com/CashewTeam/GoXRealmGodot/releases/tag/v1.0.0)，可在页面底部核对 SHA-256。使用安装包无需另装 Godot 或 Go。
+
+### macOS
+
+1. 解压 ZIP，把 `GoXRealm.app` 拖到「应用程序」文件夹，保留原文件名，双击打开。
+2. 如果 macOS 提示无法验证开发者，请先确认下载来源可信。本版采用临时签名（ad hoc），未经 Apple 公证。可在「系统设置 → 隐私与安全」中选择[仍要打开](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)，或按下面的说明操作。若系统提示检测到恶意软件，请停止操作。
+3. 使用「LAN 扫描」时允许访问本地网络，需要语音聊天时允许访问麦克风。
+
+<details>
+<summary>首次打开受阻时，如何使用终端处理？</summary>
+
+确认应用位于「应用程序」文件夹后，按 `Command + 空格` 搜索并打开「终端」，粘贴下面一行并按回车。
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/GoXRealm.app"
+```
+
+这条命令只移除该应用及其内部文件的下载隔离标记。执行一次后，回到「应用程序」双击打开即可。能正常打开时无需执行。ZIP 内也附有[首次打开说明.txt](scripts/首次打开说明.txt)。
+
+</details>
+
+### Meta Quest
+
+1. 开启头显的开发者模式，用 USB 数据线连接电脑，在头显内允许这台电脑进行 USB 调试。
+2. 用 SideQuest 安装下载的 APK，或在电脑上打开终端，进入 APK 所在目录后运行 `adb install -r GoXRealm-Quest-release.apk`。
+3. 安装完成后可断开 USB，在头显的「应用库 → 未知来源」中打开 **GoXRealm**。运行时无需 PC 或 Link。若看不到主菜单，按左手柄 `Y` 键重新定位。
+
+> **从调试版切换到正式版**　若提示签名冲突，请先备份数据，再卸载调试版并安装正式版。卸载会清除应用本地数据。
+
+### Windows
+
+完整解压 ZIP，保留 `bin/vrm-bridge.exe`，双击 `VRMLanGodot.exe` 启动。
+
+### 第一次联机
+
+在「世界」页选择「启动本地服务器」开房。同一局域网的好友可用「LAN 扫描」加入，也可点「+ 添加」输入服务器地址和端口（默认 `25545`）。
 
 ---
 
@@ -39,11 +84,9 @@
 
 ---
 
-## 快速开始
+## 从源码构建与运行
 
 ### macOS 桌面版
-
-支持 macOS 13 及以上。Apple Silicon 和 Intel 共用一个应用包，运行时无需另装 Go 或 Godot。
 
 构建时安装 Godot 4.8-stable 和对应的 macOS 导出模板、Go 1.27.3 以及 Xcode Command Line Tools。将 `VRMLanServer` 与本仓库放在同一父目录，在本仓库根目录执行
 
@@ -54,7 +97,7 @@ open dist/GoXRealm.app
 
 脚本会编译双架构的 `bin/vrm-bridge` 供编辑器使用，将它放入应用的 `Contents/MacOS`，并生成 `dist/GoXRealm-macOS.zip`。单独使用 Godot 的「导出」不会打包 Go 程序。可用环境变量 `VRMLAN_SERVER_DIR` 指定 Go 仓库路径，`GODOT` 指定 Godot 可执行文件路径。
 
-默认使用本机临时签名（ad hoc）。ZIP 根目录附有[首次打开说明.txt](scripts/首次打开说明.txt)，供下载后首次启动受阻的用户查阅。公开分发前需另做 Developer ID 签名和 Apple 公证。局域网发现和语音聊天分别需要本地网络和麦克风权限。
+脚本默认使用临时签名（ad hoc），并将首次打开说明放在 ZIP 根目录。如需通过 Apple 公证，请使用 Developer ID 签名并提交公证。
 
 验证本机开房、聊天、内置角色上传和进程退出可运行
 
@@ -66,9 +109,7 @@ open dist/GoXRealm.app
 
 ### Meta Quest 一体机
 
-将 Quest 调试 APK 安装到头显后，进入「世界」页，使用「LAN 扫描」或「+ 添加」连接服务器，也可以直接「启动本地服务器」。运行时无需 PC、Link 或外部 `vrm-bridge.exe`。
-
-在 Windows 上运行 `.\scripts\build-quest.ps1 -Godot <Godot控制台路径> -TestBridge` 可生成 `dist/GoXRealm-Quest.apk`。构建依赖、安装命令和真机验证步骤见 [Quest 开发与联机说明](docs/quest.md)。
+在 Windows 上运行 `.\scripts\build-quest.ps1 -Godot <Godot控制台路径> -TestBridge` 可生成调试包 `dist/GoXRealm-Quest.apk`。配置正式签名后加上 `-Release` 可生成 `dist/GoXRealm-Quest-release.apk`。构建依赖、签名配置和真机验证步骤见 [Quest 开发与联机说明](docs/quest.md)。
 
 ### PC 环境要求
 - **Godot 4.8-stable**（`Forward Plus`）
