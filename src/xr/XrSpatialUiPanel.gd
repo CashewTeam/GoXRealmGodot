@@ -9,9 +9,15 @@ const CLICK_DRAG_DEADZONE_PX: float = 14.0
 const HAND_SCROLL_DEADZONE_PX: float = 24.0
 const HAND_SCROLL_PIXELS_PER_NOTCH: float = 28.0
 const MAX_WHEEL_STEPS_PER_FRAME: int = 6
+const FLICK_WINDOW_MS := 85
+const MIN_FLICK_SPEED := 260.0 # Logical panel pixels per second.
+
+signal hand_scroll_released(velocity_y: float)
 
 var grip_repositionable: bool = false
 var drag_target: XrSpatialUiPanel = null
+## A touch surface handles its own pinch drags instead of emulated mouse wheels.
+var hand_touch_control: Control = null
 var manually_positioned := false
 var max_drag_below_head := 0.65
 
@@ -37,6 +43,9 @@ var _drag_unlocked: bool = false
 var _hand_drag_scrolling: bool = false
 var _hand_scroll_last_y: float = 0.0
 var _press_control_is_draggable: bool = false
+var _hand_touch_active := false
+var _hand_touch_scrolled := false
+var _hand_scroll_samples: Array[Vector2] = [] # (time in ms, panel Y in pixels)
 var _scroll_accum: float = 0.0
 
 
@@ -360,10 +369,11 @@ func _push_mouse_motion(pos: Vector2, rel: Vector2, mask: int) -> void:
 	_viewport.push_input(motion, true)
 
 
-func _push_left_button(pos: Vector2, pressed: bool) -> void:
+func _push_left_button(pos: Vector2, pressed: bool, canceled: bool = false) -> void:
 	var btn_ev := InputEventMouseButton.new()
 	btn_ev.button_index = MOUSE_BUTTON_LEFT
 	btn_ev.pressed = pressed
+	btn_ev.canceled = canceled
 	btn_ev.button_mask = MOUSE_BUTTON_MASK_LEFT if pressed else 0
 	btn_ev.position = pos
 	btn_ev.global_position = pos
@@ -390,7 +400,30 @@ func dispatch_pointer(
 		_drag_unlocked = false
 		_hand_drag_scrolling = false
 		_hand_scroll_last_y = vp_pos.y
-		_press_control_is_draggable = _is_control_native_draggable(_viewport.gui_get_hovered_control())
+		var hovered := _viewport.gui_get_hovered_control()
+		_hand_touch_active = is_hand_input and hand_touch_control != null and hovered == hand_touch_control
+		_hand_touch_scrolled = false
+		_hand_scroll_samples.clear()
+		_press_control_is_draggable = _hand_touch_active or _is_control_native_draggable(hovered)
+
+	if _hand_touch_active:
+		if not pressed or just_released:
+			# Finger separation can deflect the ray. End at the last held position.
+			_push_left_button(_last_pointer_pos, false, _hand_touch_scrolled)
+			if _hand_touch_scrolled and just_released and is_hand_input:
+				var speed := _hand_scroll_velocity(Time.get_ticks_msec())
+				if absf(speed) >= MIN_FLICK_SPEED:
+					hand_scroll_released.emit(speed)
+			_was_pressed = false
+			_hand_touch_active = false
+			return
+		var now := Time.get_ticks_msec()
+		while not _hand_scroll_samples.is_empty() and now - _hand_scroll_samples[0].x > FLICK_WINDOW_MS:
+			_hand_scroll_samples.pop_front()
+		_hand_scroll_samples.append(Vector2(now, vp_pos.y))
+		var travel := (vp_pos - _press_origin_vp).abs()
+		if travel.y > CLICK_DRAG_DEADZONE_PX and travel.y > travel.x:
+			_hand_touch_scrolled = true
 
 	var effective_vp := vp_pos
 	if _was_pressed and (pressed or just_released) and not _drag_unlocked:
@@ -470,6 +503,23 @@ func dispatch_pointer(
 				_viewport.push_input(scroll_rel, true)
 
 
+func _hand_scroll_velocity(now: int) -> float:
+	# Require sustained motion. A single tracking jump must never launch a fling.
+	if _hand_scroll_samples.size() < 4:
+		return 0.0
+	var first := _hand_scroll_samples[0]
+	var pivot := _hand_scroll_samples[-3]
+	var last := _hand_scroll_samples[-1]
+	if now - last.x > 50 or last.x - first.x < 30:
+		return 0.0
+	# Reject a direction change or a stationary hand in the last two frames.
+	var previous := first.y - pivot.y
+	var recent := pivot.y - last.y
+	if previous * recent <= 0.0 or absf(recent) < 2.0:
+		return 0.0
+	return (first.y - last.y) * 1000.0 / (now - first.x)
+
+
 func clear_hover() -> void:
 	_drag_unlocked = false
 	_hand_drag_scrolling = false
@@ -478,7 +528,8 @@ func clear_hover() -> void:
 	if not _is_hovered or _viewport == null:
 		return
 	if _was_pressed:
-		_push_left_button(_last_pointer_pos, false)
+		_push_left_button(_last_pointer_pos, false, _hand_touch_active)
 		_was_pressed = false
+	_hand_touch_active = false
 	_push_mouse_motion(Vector2(-10.0, -10.0), Vector2.ZERO, 0)
 	_is_hovered = false

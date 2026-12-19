@@ -178,6 +178,11 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
     }
 
     @UsedByGodot
+    fun browserFlingScroll(velocityY: Float) {
+        mainHandler.post { browserHost?.flingScroll(velocityY) }
+    }
+
+    @UsedByGodot
     fun browserInjectKey(keycode: Int, unicode: Int, pressed: Boolean) {
         mainHandler.post {
             browserHost?.injectKey(keycode, unicode, pressed)
@@ -247,6 +252,7 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
         private const val POINTER_DOWN = 1
         private const val POINTER_UP = 2
         private const val POINTER_WHEEL = 3
+        private const val POINTER_CANCEL = 4
 
         // Godot Key enum constants for common control keys
         private const val GODOT_KEY_BACKSPACE = 4194308
@@ -635,6 +641,8 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
 
             when (kind) {
                 POINTER_DOWN -> {
+                    // A programmatic WebView fling can outlive ACTION_DOWN on Quest.
+                    wv.flingScroll(0, 0)
                     pointerDown = true
                     pointerDownTime = now
                     val ev = MotionEvent.obtain(pointerDownTime, now, MotionEvent.ACTION_DOWN, x, y, 0)
@@ -666,10 +674,12 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
                         ev.recycle()
                     }
                 }
-                POINTER_UP -> {
-                    val downTs = if (pointerDownTime > 0L) pointerDownTime else now
+                POINTER_UP, POINTER_CANCEL -> {
+                    if (!pointerDown) return
                     pointerDown = false
-                    val ev = MotionEvent.obtain(downTs, now, MotionEvent.ACTION_UP, x, y, 0)
+                    // Pinch scrolls supply their own filtered release speed after ACTION_CANCEL.
+                    val action = if (kind == POINTER_CANCEL) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
+                    val ev = MotionEvent.obtain(pointerDownTime, now, action, x, y, 0)
                     ev.source = InputDevice.SOURCE_TOUCHSCREEN
                     wv.dispatchTouchEvent(ev)
                     ev.recycle()
@@ -693,6 +703,13 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
                     ev.recycle()
                 }
             }
+        }
+
+        fun flingScroll(velocityY: Float) {
+            if (destroyed || pointerDown) return
+            // Keep fast flicks under one screen of travel at Quest's 720p resolution.
+            val maxSpeed = height * 2.5f
+            webView?.flingScroll(0, velocityY.coerceIn(-maxSpeed, maxSpeed).toInt())
         }
 
         fun injectKey(keycode: Int, unicode: Int, pressed: Boolean) {

@@ -242,6 +242,7 @@ func _ensure_nodes() -> void:
 	_chrome_panel = XrSpatialUiPanelScript.new()
 	_chrome_panel.name = "BrowserChromePanel"
 	_chrome_panel.grip_repositionable = true
+	_chrome_panel.hand_scroll_released.connect(_on_hand_scroll_released)
 	_chrome_panel.configure(PANEL_PIXEL_SIZE, phys_size, PANEL_TEXTURE_SCALE)
 	_chrome_panel.position = Vector3(0.0, 1.52, -DEFAULT_OPEN_DISTANCE_DESKTOP_M)
 	_chrome_panel.visible = false
@@ -664,6 +665,8 @@ func _ensure_adapter() -> void:
 	if adapter.has_signal("surface_error"):
 		adapter.surface_error.connect(_on_adapter_surface_error)
 	adapter.set_local_volume(sync_ctrl.get_local_volume_float())
+	if adapter is NativeWebViewAdapterScript.AndroidWebViewAdapter:
+		_chrome_panel.hand_touch_control = chrome_ui.get_web_slot()
 	_android_surface_attached = false
 	_android_surface_retry_cooldown = 0.0
 	_android_surface_attempts = 0
@@ -677,6 +680,7 @@ func _ensure_adapter() -> void:
 
 
 func _dispose_adapter() -> void:
+	_chrome_panel.hand_touch_control = null
 	_android_surface_attached = false
 	_web_text_input_focused = false
 	if adapter != null:
@@ -1307,6 +1311,13 @@ func _on_web_pointer_event(kind: int, x_px: float, y_px: float, button: int, whe
 		_last_web_move_px = Vector2(x_px, y_px)
 		_last_web_move_btn = button
 	adapter.inject_pointer(kind, x_px, y_px, button, wheel_y)
+
+
+func _on_hand_scroll_released(velocity_y: float) -> void:
+	var android := adapter as NativeWebViewAdapterScript.AndroidWebViewAdapter
+	if android != null:
+		var slot_height := maxf(chrome_ui.get_content_rect_px().size.y, 1.0)
+		android.fling_scroll(velocity_y * chrome_ui.web_pixel_size.y / slot_height)
 
 
 func _on_web_key_event(keycode: int, unicode: int, pressed: bool) -> void:

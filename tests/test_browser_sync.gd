@@ -57,6 +57,8 @@ func _run_all() -> void:
 		return
 	if not _test_desktop_crosshair_ray_and_focus_bridge():
 		return
+	if not await _test_web_hand_scroll():
+		return
 	if not await _test_chrome_ui_and_spatial_panel_smoke():
 		return
 	print("ALL BrowserSync & SpatialBrowserPanel TESTS PASSED")
@@ -678,6 +680,68 @@ func _test_desktop_crosshair_ray_and_focus_bridge() -> bool:
 	if not _assert_eq(focus_events, [true, false, true, false], "load_url must reset web text input focus"):
 		return false
 	stub.dispose()
+	return true
+
+
+func _test_web_hand_scroll() -> bool:
+	var panel := XrSpatialUiPanelScript.new()
+	panel.configure(Vector2i(1280, 800), Vector2(1.44, 0.9), 1.5)
+	root.add_child(panel)
+	var chrome := BrowserChromeUiScript.new()
+	chrome.web_pixel_size = Vector2i(1280, 720)
+	panel.mount_control(chrome)
+	panel.hand_touch_control = chrome.get_web_slot()
+	await process_frame
+	await process_frame
+
+	var kinds: Array = []
+	var positions: Array[Vector2] = []
+	var flings: Array[float] = []
+	panel.hand_scroll_released.connect(func(speed: float) -> void: flings.append(speed))
+	chrome.web_pointer_event.connect(func(kind: int, x: float, y: float, _button: int, _wheel: float) -> void:
+		kinds.append(kind)
+		positions.append(Vector2(x, y))
+	)
+	panel.dispatch_pointer(Vector3.ZERO, true, true, false, 0.0, true)
+	kinds.clear()
+	positions.clear()
+	panel.dispatch_pointer(Vector3.UP * 0.06, true, false, false, 0.0, true)
+	panel.dispatch_pointer(Vector3.UP * 0.12, true, false, false, 0.0, true)
+	panel.dispatch_pointer(Vector3.ZERO, false, false, true, 0.0, true)
+	var expected := [
+		NativeWebViewAdapterScript.POINTER_MOVE,
+		NativeWebViewAdapterScript.POINTER_MOVE,
+		NativeWebViewAdapterScript.POINTER_CANCEL,
+	]
+	if not _assert_eq(kinds, expected, "pinch scroll must not inject a wheel or unfiltered touch release"):
+		return false
+	if not _assert_true(positions[0].y > positions[1].y and positions[1].y > 0.0 and positions[1] == positions[2],
+			"scroll stays under the hand and ends at the last held point"):
+		return false
+
+	panel.dispatch_pointer(Vector3.ZERO, true, true, false, 0.0, true)
+	panel.dispatch_pointer(Vector3.DOWN * 0.08, true, false, false, 0.0, true)
+	panel.clear_hover()
+	if not _assert_eq(kinds.back(), NativeWebViewAdapterScript.POINTER_CANCEL, "tracking loss cancels the touch"):
+		return false
+	panel.dispatch_pointer(Vector3.ZERO, true, true, false, 0.0, true)
+	panel.dispatch_pointer(Vector3.ZERO, false, false, true, 0.0, true)
+	if not _assert_eq(kinds.back(), NativeWebViewAdapterScript.POINTER_UP, "a tap after scrolling still clicks"):
+		return false
+	if not _assert_true(flings.is_empty(), "short samples, lost tracking and taps must not start inertia"):
+		return false
+
+	# Replay a timed flick without depending on the test runner's frame rate.
+	panel._hand_scroll_samples = [Vector2(0, 200), Vector2(20, 180), Vector2(40, 160), Vector2(60, 140)]
+	if not _assert_near(panel._hand_scroll_velocity(80), 750.0, 0.1, "upward flick carries the page down"):
+		return false
+	if not _assert_eq(panel._hand_scroll_velocity(160), 0.0, "a pause before release suppresses inertia"):
+		return false
+	panel._hand_scroll_samples[-1].y = 210
+	if not _assert_eq(panel._hand_scroll_velocity(80), 0.0, "a reversal must not fling in the old direction"):
+		return false
+	panel.queue_free()
+	await process_frame
 	return true
 
 

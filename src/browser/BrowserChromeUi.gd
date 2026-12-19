@@ -436,6 +436,10 @@ func get_volume_slider() -> HSlider:
 	return _volume_slider
 
 
+func get_web_slot() -> Control:
+	return _web_slot
+
+
 func get_content_rect_px() -> Rect2:
 	if _web_slot != null and _web_slot.size.x > 0.0 and _web_slot.size.y > 0.0:
 		return Rect2(_web_slot.position, _web_slot.size)
@@ -666,6 +670,8 @@ func _on_web_slot_gui_input(event: InputEvent) -> void:
 					btn = NativeWebViewAdapterScript.BUTTON_MIDDLE
 			if btn != NativeWebViewAdapterScript.BUTTON_NONE:
 				var kind := NativeWebViewAdapterScript.POINTER_DOWN if mb.pressed else NativeWebViewAdapterScript.POINTER_UP
+				if mb.canceled:
+					kind = NativeWebViewAdapterScript.POINTER_CANCEL
 				web_pointer_event.emit(kind, px.x, px.y, btn, 0.0)
 	elif event is InputEventKey:
 		var ke := event as InputEventKey

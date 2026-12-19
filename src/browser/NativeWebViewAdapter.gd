@@ -12,6 +12,7 @@ const POINTER_MOVE: int = 0
 const POINTER_DOWN: int = 1
 const POINTER_UP: int = 2
 const POINTER_WHEEL: int = 3
+const POINTER_CANCEL: int = 4
 
 const BUTTON_NONE: int = 0
 const BUTTON_LEFT: int = 1
@@ -307,6 +308,10 @@ class AndroidWebViewAdapter extends NativeWebViewAdapter:
 	func inject_key(keycode: int, unicode: int, pressed: bool) -> void:
 		if is_ready():
 			_bridge.browserInjectKey(keycode, unicode, pressed)
+
+	func fling_scroll(velocity_y: float) -> void:
+		if is_ready():
+			_bridge.browserFlingScroll(velocity_y)
 
 	func dispose() -> void:
 		if _bridge != null:
