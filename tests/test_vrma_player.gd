@@ -1,5 +1,7 @@
 extends SceneTree
 
+const ServerAssets = preload("res://tests/ServerAssets.gd")
+
 const VrmaPlayerScript = preload("res://src/avatar/VrmaPlayer.gd")
 const VrmLoaderScript = preload("res://src/avatar/VrmLoader.gd")
 const VrmAvatarControllerScript = preload("res://src/avatar/VrmAvatarController.gd")
@@ -20,13 +22,13 @@ func _assert_true(cond: bool, msg: String) -> bool:
 
 func _init() -> void:
 	var vrm_samples := [
-		"E:/github/VRMLanServer/assets/VRM/Seed-san.vrm",
-		"E:/github/VRMLanServer/assets/VRM/霞月汐.vrm",
+		ServerAssets.path("VRM/Seed-san.vrm"),
+		ServerAssets.path("VRM/霞月汐.vrm"),
 	]
 	var vrma_samples := [
-		"E:/github/VRMLanServer/assets/VRMA/篮球-1174帧.vrma",
-		"E:/github/VRMLanServer/assets/VRMA/舞蹈-478帧.vrma",
-		"E:/github/VRMLanServer/assets/VRMA/なぜ謎ANSWER.vrma",
+		ServerAssets.path("VRMA/篮球-1174帧.vrma"),
+		ServerAssets.path("VRMA/舞蹈-478帧.vrma"),
+		ServerAssets.path("VRMA/なぜ謎ANSWER.vrma"),
 	]
 
 	for vrm_path in vrm_samples:

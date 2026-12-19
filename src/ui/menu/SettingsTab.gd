@@ -228,7 +228,7 @@ func apply_bot_status(st: Dictionary, sync_inputs: bool = true) -> void:
 		_bot_mute_out_chk.button_pressed = bool(cfg.get("muteOutputAudio", true))
 		_bot_low_power_chk.button_pressed = bool(cfg.get("lowPowerRender", true))
 		_bot_asr_chk.button_pressed = bool(cfg.get("asrEnabled", false))
-		_bot_asr_bin_edit.text = str(cfg.get("asrBinPath", "assets/asr/sherpa-onnx-online-websocket-server.exe"))
+		_bot_asr_bin_edit.text = str(cfg.get("asrBinPath", AsrAssetDownloaderScript.default_bin_asset_path()))
 		_bot_asr_model_edit.text = str(cfg.get("asrModelDir", "assets/asr/streaming-zipformer-zh-en"))
 		_bot_asr_thresh_spin.value = float(cfg.get("asrVadThreshold", 0.020))
 		_bot_asr_min_spin.value = float(cfg.get("asrMinSpeechMs", 200))
@@ -736,7 +736,7 @@ func _build_bot_section(parent: VBoxContainer) -> void:
 	_bot_asr_chk = CheckBox.new()
 	_bot_asr_chk.text = "启用流式语音识别 (ASR)"
 	v.add_child(_bot_asr_chk)
-	_bot_asr_bin_edit = _mk_edit_row(v, "ASR 可执行文件:", "assets/asr/sherpa-onnx-online-websocket-server.exe")
+	_bot_asr_bin_edit = _mk_edit_row(v, "ASR 可执行文件:", AsrAssetDownloaderScript.default_bin_asset_path())
 	_bot_asr_model_edit = _mk_edit_row(v, "ASR 模型目录:", "assets/asr/streaming-zipformer-zh-en")
 	_bot_asr_ws_edit = _mk_edit_row(v, "外部 ASR WebSocket 地址 (可选):", "")
 	_build_asr_asset_card(v)

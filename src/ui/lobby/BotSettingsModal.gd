@@ -2,6 +2,7 @@ class_name BotSettingsModal
 extends AcceptDialog
 
 const UiTheme = preload("res://src/ui/UiTheme.gd")
+const AsrAssetDownloaderScript = preload("res://src/bot/AsrAssetDownloader.gd")
 
 signal banner_message(msg: String, is_err: bool)
 
@@ -185,7 +186,7 @@ func _build_ui() -> void:
 	asr_grid.add_child(bin_box)
 	bin_box.add_child(_mk_lbl("Sherpa-ONNX 可执行路径:"))
 	_asr_bin_edit = LineEdit.new()
-	_asr_bin_edit.placeholder_text = "assets/asr/sherpa-onnx-online-websocket-server.exe"
+	_asr_bin_edit.placeholder_text = AsrAssetDownloaderScript.default_bin_asset_path()
 	bin_box.add_child(_asr_bin_edit)
 
 	var mod_box := VBoxContainer.new()
@@ -295,7 +296,7 @@ func apply_bot_status(st: Dictionary, sync_inputs: bool = false) -> void:
 		_mute_output_chk.button_pressed = bool(cfg.get("muteOutputAudio", true))
 		_low_power_chk.button_pressed = bool(cfg.get("lowPowerRender", true))
 		_asr_enabled_chk.button_pressed = bool(cfg.get("asrEnabled", false))
-		_asr_bin_edit.text = str(cfg.get("asrBinPath", "assets/asr/sherpa-onnx-online-websocket-server.exe"))
+		_asr_bin_edit.text = str(cfg.get("asrBinPath", AsrAssetDownloaderScript.default_bin_asset_path()))
 		_asr_model_dir_edit.text = str(cfg.get("asrModelDir", "assets/asr/streaming-zipformer-zh-en"))
 		_asr_threshold_spin.value = float(cfg.get("asrVadThreshold", 0.020))
 		_asr_min_speech_spin.value = float(cfg.get("asrMinSpeechMs", 200))
@@ -326,7 +327,7 @@ func _collect_patch() -> Dictionary:
 		"muteOutputAudio": _mute_output_chk.button_pressed,
 		"lowPowerRender": _low_power_chk.button_pressed,
 		"asrEnabled": _asr_enabled_chk.button_pressed,
-		"asrBinPath": _asr_bin_edit.text.strip_edges() if not _asr_bin_edit.text.strip_edges().is_empty() else "assets/asr/sherpa-onnx-online-websocket-server.exe",
+		"asrBinPath": _asr_bin_edit.text.strip_edges() if not _asr_bin_edit.text.strip_edges().is_empty() else AsrAssetDownloaderScript.default_bin_asset_path(),
 		"asrModelDir": _asr_model_dir_edit.text.strip_edges() if not _asr_model_dir_edit.text.strip_edges().is_empty() else "assets/asr/streaming-zipformer-zh-en",
 		"asrVadThreshold": float(_asr_threshold_spin.value),
 		"asrMinSpeechMs": int(_asr_min_speech_spin.value),

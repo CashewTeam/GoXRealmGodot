@@ -20,7 +20,7 @@ func _assert_true(cond: bool, msg: String) -> bool:
 func _init() -> void:
 	if not _test_states_and_transitions():
 		return
-	if not _test_seed_san_animation_and_vmc():
+	if not _test_builtin_animation_and_vmc():
 		return
 	if not _test_gait_hysteresis_and_slow_walk():
 		return
@@ -65,10 +65,10 @@ func _test_states_and_transitions() -> bool:
 	return true
 
 
-func _test_seed_san_animation_and_vmc() -> bool:
-	var bytes := FileAccess.get_file_as_bytes("E:/github/VRMLanServer/assets/VRM/Seed-san.vrm")
-	var res := VrmLoaderScript.load_vrm_from_bytes(bytes, "Seed-san.vrm", true)
-	if not _assert_true(bool(res.get("ok", false)), "failed loading Seed-san.vrm"):
+func _test_builtin_animation_and_vmc() -> bool:
+	var bytes := FileAccess.get_file_as_bytes("res://assets/vrm/AvatarSample_A.vrm")
+	var res := VrmLoaderScript.load_vrm_from_bytes(bytes, "AvatarSample_A.vrm", true)
+	if not _assert_true(bool(res.get("ok", false)), "failed loading AvatarSample_A.vrm"):
 		return false
 
 	var av: VrmLoaderScript.LoadedVrmAvatar = res["avatar"]

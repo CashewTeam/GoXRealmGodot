@@ -142,12 +142,12 @@ func _run_test() -> void:
 	if not _assert_true(_transport.send_ws_binary(vmc_frame) == OK, "send_ws_binary vmc failed"):
 		return
 
-	# Upload Seed-san.vrm via /bridge/avatar/upload and fetch back via /bridge/avatar/{hash} -> load with VrmLoader
-	var vrm_path := "E:/github/VRMLanServer/assets/VRM/Seed-san.vrm"
+	# Upload AvatarSample_A.vrm via /bridge/avatar/upload and fetch back via /bridge/avatar/{hash} -> load with VrmLoader
+	var vrm_path := "res://assets/vrm/AvatarSample_A.vrm"
 	var vrm_bytes := FileAccess.get_file_as_bytes(vrm_path)
-	if not _assert_true(not vrm_bytes.is_empty(), "failed to read Seed-san.vrm"):
+	if not _assert_true(not vrm_bytes.is_empty(), "failed to read AvatarSample_A.vrm"):
 		return
-	var up_resp: Dictionary = await _transport.request_raw(HTTPClient.METHOD_POST, "/bridge/avatar/upload?name=Seed-san.vrm", vrm_bytes, "application/octet-stream")
+	var up_resp: Dictionary = await _transport.request_raw(HTTPClient.METHOD_POST, "/bridge/avatar/upload?name=AvatarSample_A.vrm", vrm_bytes, "application/octet-stream")
 	if not _assert_true(bool(up_resp.get("ok", false)), "avatar upload failed: " + str(up_resp)):
 		return
 	var up_json: Variant = JSON.parse_string(up_resp.get("body", PackedByteArray()).get_string_from_utf8())
@@ -169,7 +169,7 @@ func _run_test() -> void:
 	if not _assert_true(bool(fetch_resp.get("ok", false)), "avatar fetch failed"):
 		return
 	var fetched_bytes: PackedByteArray = fetch_resp.get("body", PackedByteArray())
-	var load_res := VrmLoaderScript.load_vrm_from_bytes(fetched_bytes, "Seed-san.vrm", false)
+	var load_res := VrmLoaderScript.load_vrm_from_bytes(fetched_bytes, "AvatarSample_A.vrm", false)
 	if not _assert_true(bool(load_res.get("ok", false)), "VrmLoader failed on fetched bytes: " + str(load_res.get("error", ""))):
 		return
 	var loaded_avatar: VrmLoaderScript.LoadedVrmAvatar = load_res["avatar"]
@@ -184,7 +184,7 @@ func _run_test() -> void:
 	var exit_deadline := Time.get_ticks_msec() + 2000
 	while OS.is_process_running(sidecar_pid) and Time.get_ticks_msec() < exit_deadline:
 		OS.delay_msec(20)
-	if not _assert_true(not OS.is_process_running(sidecar_pid), "vrm-bridge.exe zombie process still running after stop()"):
+	if not _assert_true(not OS.is_process_running(sidecar_pid), "vrm-bridge zombie process still running after stop()"):
 		return
 
 	if FileAccess.file_exists(cfg_path):

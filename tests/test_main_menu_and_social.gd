@@ -1253,6 +1253,7 @@ func _test_sidecar_multi_server_rooms_friends_dm() -> bool:
 		return false
 
 	await _bridge_client.stop_embedded_server()
+	await wc.model_loads.shutdown()
 	main_node.queue_free()
 	await process_frame
 
