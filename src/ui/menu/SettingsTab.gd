@@ -61,6 +61,7 @@ var _voice_meter: ProgressBar = null
 var _emb_name_edit: LineEdit = null
 var _emb_port_spin: SpinBox = null
 var _emb_pwd_edit: LineEdit = null
+var _emb_admin_pwd_edit: LineEdit = null
 var _emb_max_spin: SpinBox = null
 var _emb_layout_opt: OptionButton = null
 var _emb_voice_dist_spin: SpinBox = null
@@ -614,6 +615,9 @@ func _build_embedded_section(parent: VBoxContainer) -> void:
 
 	_emb_pwd_edit = _mk_edit_row(v, "连接密码 (留空无密码):", "")
 	_emb_pwd_edit.secret = true
+
+	_emb_admin_pwd_edit = _mk_edit_row(v, "管理密码 (远端管理世界用，留空不启用):", "")
+	_emb_admin_pwd_edit.secret = true
 
 	var lr := HBoxContainer.new()
 	lr.add_theme_constant_override("separation", 8)
@@ -1349,6 +1353,8 @@ func _sync_embedded() -> void:
 		_emb_name_edit.text = str(cfg.get("serverName", "GoXRealm Embedded"))
 		_emb_port_spin.value = float(cfg.get("port", 25545))
 		_emb_pwd_edit.text = str(cfg.get("roomPassword", ""))
+		if _emb_admin_pwd_edit != null:
+			_emb_admin_pwd_edit.text = str(cfg.get("adminPassword", ""))
 		_emb_max_spin.value = float(cfg.get("maxPlayers", 7))
 		_emb_layout_opt.select(1 if int(cfg.get("defaultRoomLayout", 0)) == 1 else 0)
 		_emb_voice_dist_spin.value = float(cfg.get("voiceMaxDistance", 0.0))
@@ -1416,6 +1422,7 @@ func _collect_emb_cfg() -> Dictionary:
 		"serverName": _emb_name_edit.text.strip_edges(),
 		"port": int(_emb_port_spin.value),
 		"roomPassword": _emb_pwd_edit.text,
+		"adminPassword": _emb_admin_pwd_edit.text if _emb_admin_pwd_edit != null else "",
 		"maxPlayers": int(_emb_max_spin.value),
 		"defaultRoomLayout": _emb_layout_opt.get_selected_id(),
 		"enableLanDiscovery": _emb_lan_chk.button_pressed,

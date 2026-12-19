@@ -582,6 +582,14 @@ func delete_server_world(server_id: String, world_id: String) -> Dictionary:
 	return resp
 
 
+func verify_server_world_admin(server_id: String, password: String) -> Dictionary:
+	var path := "/bridge/servers/%s/world-admin-auth" % server_id.uri_encode()
+	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, path, {"password": password})
+	if bool(resp.get("ok", false)):
+		await get_connections()
+	return resp
+
+
 func join_room_by_invite_code(invite_code: String, server_id: String = "") -> Dictionary:
 	var payload: Dictionary = {"inviteCode": invite_code.strip_edges().to_upper()}
 	if not server_id.is_empty():

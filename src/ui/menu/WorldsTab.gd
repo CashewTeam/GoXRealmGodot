@@ -25,6 +25,8 @@ var _view_mode: String = "worlds" # "worlds" | "world_rooms" | "world_manage"
 var _selected_world_server_id: String = ""
 var _selected_world_id: String = ""
 var _manage_server_id: String = ""
+var _world_admin_auth_err: String = ""
+var _world_admin_auth_busy: bool = false
 
 var _back_btn: Button = null
 var _sel_srv_title: Label = null
@@ -864,13 +866,49 @@ func _render_upload_progress(ev: Dictionary) -> void:
 	_upload_prog_panel.visible = true
 
 
+func _can_manage_conn(c: Dictionary) -> bool:
+	if c.is_empty():
+		return false
+	if str(c.get("state", "")) != "connected":
+		return false
+	var sid := str(c.get("id", ""))
+	if bool(c.get("isEmbedded", false)) or sid == "__embedded__":
+		return true
+	if c.has("canManageWorlds"):
+		return bool(c.get("canManageWorlds", false))
+	if bool(c.get("adminPasswordEnabled", false)):
+		return bool(c.get("worldAdminUnlocked", false))
+	return bool(c.get("isAdmin", false))
+
+
+func _needs_world_admin_auth(c: Dictionary) -> bool:
+	if c.is_empty() or str(c.get("state", "")) != "connected":
+		return false
+	var sid := str(c.get("id", ""))
+	if bool(c.get("isEmbedded", false)) or sid == "__embedded__":
+		return false
+	return bool(c.get("adminPasswordEnabled", false)) and not bool(c.get("worldAdminUnlocked", false))
+
+
 func _get_manageable_connections() -> Array:
-	var out: Array = []
-	for c_var in _get_connected_connections():
-		var c: Dictionary = c_var
-		var sid := str(c.get("id", ""))
-		if bool(c.get("isEmbedded", false)) or sid == "__embedded__" or bool(c.get("isAdmin", false)):
-			out.append(c)
+	var out: Array = _get_connected_connections()
+	out.sort_custom(func(a_var: Variant, b_var: Variant) -> bool:
+		var a: Dictionary = a_var as Dictionary
+		var b: Dictionary = b_var as Dictionary
+		var a_emb := bool(a.get("isEmbedded", false)) or str(a.get("id", "")) == "__embedded__"
+		var b_emb := bool(b.get("isEmbedded", false)) or str(b.get("id", "")) == "__embedded__"
+		if a_emb != b_emb:
+			return a_emb
+		var a_can := _can_manage_conn(a)
+		var b_can := _can_manage_conn(b)
+		if a_can != b_can:
+			return a_can
+		var a_need := _needs_world_admin_auth(a)
+		var b_need := _needs_world_admin_auth(b)
+		if a_need != b_need:
+			return a_need
+		return str(a.get("name", "")) < str(b.get("name", ""))
+	)
 	return out
 
 
@@ -1115,7 +1153,7 @@ func _render_world_management_view(state: Node) -> void:
 			var c: Dictionary = c_var
 			var sid := str(c.get("id", ""))
 			var is_emb := bool(c.get("isEmbedded", false)) or sid == "__embedded__"
-			var prefix := "[本地] " if is_emb else "[管理员] "
+			var prefix := "[本地] " if is_emb else ("[已解锁] " if _can_manage_conn(c) else ("[需密码] " if _needs_world_admin_auth(c) else "[无权限] "))
 			var idx := _manage_srv_opt.item_count
 			_manage_srv_opt.add_item("%s%s (%s)" % [prefix, str(c.get("name", sid)), str(c.get("addr", ""))])
 			_manage_srv_opt.set_item_metadata(idx, sid)
@@ -1125,17 +1163,19 @@ func _render_world_management_view(state: Node) -> void:
 				sel_idx = idx
 		if _manage_srv_opt.item_count > 0:
 			_manage_srv_opt.select(sel_idx)
-			_manage_server_id = str(_manage_srv_opt.get_item_metadata(sel_idx))
+			var next_sid := str(_manage_srv_opt.get_item_metadata(sel_idx))
+			if next_sid != _manage_server_id:
+				_world_admin_auth_err = ""
+			_manage_server_id = next_sid
 		else:
 			_manage_server_id = ""
 
-	if _add_world_btn != null:
-		_add_world_btn.disabled = _manage_server_id.is_empty()
-
 	if manageable.is_empty() or _manage_server_id.is_empty():
-		_sel_srv_sub.text = "需要启动本地内置服，或连接一台拥有管理员权限的远端服务器"
+		if _add_world_btn != null:
+			_add_world_btn.disabled = true
+		_sel_srv_sub.text = "请先启动本地内置服，或连接一台远端服务器"
 		var hint := Label.new()
-		hint.text = "暂无可管理的服务器。请在左侧启动本地服务器，或连接您拥有管理员权限的远端服务器。"
+		hint.text = "暂无已连接的服务器。请在左侧启动本地服务器或连接远端服务器。"
 		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		hint.add_theme_font_size_override("font_size", 12)
 		hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
@@ -1144,7 +1184,79 @@ func _render_world_management_view(state: Node) -> void:
 
 	var conn := _find_conn(_manage_server_id)
 	var is_local := bool(conn.get("isEmbedded", false)) or _manage_server_id == "__embedded__"
-	_sel_srv_sub.text = "管理本地内置服世界（持久化保存到 embedded_worlds.json）" if is_local else "管理远端服务器世界（管理员流式上传 .usdz/.bundle/.glb 与封面）"
+	var can_manage := _can_manage_conn(conn)
+	var needs_auth := _needs_world_admin_auth(conn)
+	if _add_world_btn != null:
+		_add_world_btn.disabled = not can_manage
+
+	if needs_auth:
+		_sel_srv_sub.text = "远端服务器「%s」已开启管理密码，验证后即可管理世界" % str(conn.get("name", _manage_server_id))
+		var card := PanelContainer.new()
+		UiTheme.style_panel(card, UiTheme.COL_MENU_CARD, UiTheme.COL_BORDER, 9, 16, 14)
+		_rooms_box.add_child(card)
+		var vbox := VBoxContainer.new()
+		vbox.add_theme_constant_override("separation", 10)
+		card.add_child(vbox)
+
+		var title := Label.new()
+		title.text = "需要验证远端管理密码"
+		title.add_theme_font_size_override("font_size", 15)
+		vbox.add_child(title)
+
+		var desc := Label.new()
+		desc.text = "服务器「%s」已设置世界管理密码，输入正确密码后即可解锁远端世界的添加、编辑与删除功能。" % str(conn.get("name", _manage_server_id))
+		desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc.add_theme_font_size_override("font_size", 12)
+		desc.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+		vbox.add_child(desc)
+
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		vbox.add_child(row)
+
+		var pwd_edit := LineEdit.new()
+		pwd_edit.secret = true
+		pwd_edit.placeholder_text = "请输入服务端管理密码"
+		pwd_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pwd_edit.editable = not _world_admin_auth_busy
+		row.add_child(pwd_edit)
+
+		var unlock_btn := Button.new()
+		unlock_btn.text = "验证中…" if _world_admin_auth_busy else "验证并解锁"
+		unlock_btn.disabled = _world_admin_auth_busy
+		UiTheme.style_primary_button(unlock_btn)
+		var cap_sid_auth := _manage_server_id
+		var do_verify := func(_txt: String = "") -> void:
+			var pw := pwd_edit.text
+			if pw.is_empty():
+				_world_admin_auth_err = "请输入管理密码"
+				_render_rooms()
+				return
+			_verify_remote_world_admin(cap_sid_auth, pw)
+		pwd_edit.text_submitted.connect(do_verify)
+		unlock_btn.pressed.connect(func() -> void: do_verify.call(""))
+		row.add_child(unlock_btn)
+
+		if not _world_admin_auth_err.is_empty():
+			var err_lbl := Label.new()
+			err_lbl.text = _world_admin_auth_err
+			err_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			err_lbl.add_theme_font_size_override("font_size", 12)
+			err_lbl.add_theme_color_override("font_color", UiTheme.COL_DANGER)
+			vbox.add_child(err_lbl)
+		return
+
+	if not can_manage:
+		_sel_srv_sub.text = "远端服务器「%s」未设置管理密码，且当前账号无管理员权限" % str(conn.get("name", _manage_server_id))
+		var hint2 := Label.new()
+		hint2.text = "服务器「%s」未配置管理密码，且当前账号不在管理员列表中。请在服务端设置中配置管理密码后再管理远端世界。" % str(conn.get("name", _manage_server_id))
+		hint2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		hint2.add_theme_font_size_override("font_size", 12)
+		hint2.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+		_rooms_box.add_child(hint2)
+		return
+
+	_sel_srv_sub.text = "管理本地内置服世界（持久化保存到 embedded_worlds.json）" if is_local else "管理远端服务器世界（支持流式上传 .usdz/.bundle/.glb 与封面）"
 
 	var worlds: Array = state.get_effective_worlds_for_conn(conn) if state != null else []
 	for w_var in worlds:
@@ -1215,6 +1327,28 @@ func _render_world_management_view(state: Node) -> void:
 			prot_lbl.add_theme_font_size_override("font_size", 11)
 			prot_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 			row.add_child(prot_lbl)
+
+
+func _verify_remote_world_admin(server_id: String, password: String) -> void:
+	if _world_admin_auth_busy:
+		return
+	var client := get_node_or_null("/root/BridgeClient")
+	if client == null:
+		_world_admin_auth_err = "网络模块未就绪"
+		_render_rooms()
+		return
+	_world_admin_auth_busy = true
+	_world_admin_auth_err = ""
+	_render_rooms()
+	var resp: Dictionary = await client.verify_server_world_admin(server_id, password)
+	_world_admin_auth_busy = false
+	if bool(resp.get("ok", false)):
+		_world_admin_auth_err = ""
+		status_feedback.emit("远端世界管理权限已解锁", false)
+	else:
+		_world_admin_auth_err = str(resp.get("error", "管理密码验证失败"))
+		status_feedback.emit("管理密码验证失败: " + _world_admin_auth_err, true)
+	_render_rooms()
 
 
 func _is_builtin_demo_room(conn: Dictionary, r: Dictionary) -> bool:
