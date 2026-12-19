@@ -784,9 +784,9 @@ func _build_servers_section(parent: VBoxContainer) -> void:
 func _build_about_section(parent: VBoxContainer) -> void:
 	var v := _new_section(parent, "about", "关于 GoXRealm")
 
-	var app_ver := str(ProjectSettings.get_setting("application/config/version", "1.0"))
+	var app_ver := str(ProjectSettings.get_setting("application/config/version", "1.1"))
 	if app_ver.is_empty():
-		app_ver = "1.0"
+		app_ver = "1.1"
 
 	# Hero card: App icon + Name + Version
 	var hero := PanelContainer.new()
