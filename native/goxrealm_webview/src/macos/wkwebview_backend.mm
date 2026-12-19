@@ -223,6 +223,9 @@ public:
                 CGEventRef cg = CGEventCreateScrollWheelEvent(
                     nullptr, kCGScrollEventUnitLine, 1, lines);
                 if (cg) {
+                    // eventWithCGEvent has no window. Undo AppKit's screen Y flip
+                    // so locationInWindow is local to the offscreen WebView.
+                    CGEventSetLocation(cg, CGPointMake(loc.x, NSMaxY(NSScreen.screens.firstObject.frame) - loc.y));
                     NSEvent *ev = [NSEvent eventWithCGEvent:cg];
                     CFRelease(cg);
                     if (ev) {
@@ -355,6 +358,7 @@ public:
         }
         run_on_main_sync_or_now(^{
             @autoreleasepool {
+                delegate_.owner = nullptr;
                 if (webview_) {
                     @try {
                         [webview_ removeObserver:delegate_ forKeyPath:@"URL"];
@@ -372,10 +376,7 @@ public:
                     [window_ close];
                     window_ = nil;
                 }
-                if (delegate_) {
-                    delegate_.owner = nullptr;
-                    delegate_ = nil;
-                }
+                delegate_ = nil;
             }
         });
     }
@@ -441,12 +442,16 @@ private:
                 cfg.afterScreenUpdates = NO;
             }
 
+            // WebKit may finish after close_browser() has destroyed the backend.
+            GoxWKDelegate *session = delegate_;
             [webview_ takeSnapshotWithConfiguration:cfg
                                   completionHandler:^(NSImage *snapshotImage, NSError *error) {
-                if (!disposed_.load() && snapshotImage && !error) {
-                    rasterize_nsimage_rgba(snapshotImage, target_w, target_h);
+                auto *owner = session.owner;
+                if (!owner) return;
+                if (snapshotImage && !error && owner->width_ == target_w && owner->height_ == target_h) {
+                    owner->rasterize_nsimage_rgba(snapshotImage, target_w, target_h);
                 }
-                snapshot_in_flight_.store(false);
+                owner->snapshot_in_flight_.store(false);
             }];
         });
     }

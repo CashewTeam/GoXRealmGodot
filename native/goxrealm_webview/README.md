@@ -52,11 +52,10 @@ Outputs deployed to `addons/goxrealm_webview/bin/`:
 - `WebView2Loader.dll`
 
 ### macOS (`arm64` + `x86_64` Universal)
-Requires Xcode Command Line Tools + CMake 3.20+ on macOS:
+Requires Xcode Command Line Tools on macOS. The macOS packaging script builds both configurations automatically.
 
 ```bash
 cd native/goxrealm_webview
-chmod +x build_macos.sh
 ./build_macos.sh Both
 ```
 

@@ -34,6 +34,7 @@ bin/vrm-bridge*
 bin/*.dll
 bin/*.so
 bin/*.dylib
+addons/goxrealm_webview/bin/*.macos.*.dylib
 bin/*.aar
 client_config.json
 bot_config.json

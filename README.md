@@ -95,7 +95,15 @@ xattr -dr com.apple.quarantine "/Applications/GoXRealm.app"
 open dist/GoXRealm.app
 ```
 
-脚本会编译双架构的 `bin/vrm-bridge` 供编辑器使用，将它放入应用的 `Contents/MacOS`，并生成 `dist/GoXRealm-macOS.zip`。单独使用 Godot 的「导出」不会打包 Go 程序。可用环境变量 `VRMLAN_SERVER_DIR` 指定 Go 仓库路径，`GODOT` 指定 Godot 可执行文件路径。
+脚本会编译 Apple Silicon 和 Intel 双架构的 `bin/vrm-bridge` 与 WKWebView 浏览器插件，将两者打入应用，并生成 `dist/GoXRealm-macOS.zip`。单独使用 Godot 的「导出」不会打包 Go 程序。可用环境变量 `VRMLAN_SERVER_DIR` 指定 Go 仓库路径，`GODOT` 指定 Godot 可执行文件路径。
+
+若只在 Godot 编辑器中调试浏览器，首次打开项目或修改插件源码后，请先运行 `./native/goxrealm_webview/build_macos.sh Debug`，然后重新打开项目。
+
+在 macOS 图形会话中运行以下测试，可验证网页纹理、输入焦点、键盘、嵌套滚动和重复开关。测试使用本地页面，无需联网。
+
+```bash
+/Applications/Godot.app/Contents/MacOS/Godot --path . --script tests/test_macos_webview.gd
+```
 
 脚本默认使用临时签名（ad hoc），并将首次打开说明放在 ZIP 根目录。如需通过 Apple 公证，请使用 Developer ID 签名并提交公证。
 
