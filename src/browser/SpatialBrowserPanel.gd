@@ -40,6 +40,7 @@ const DESKTOP_DRAG_MIN_DIST_M: float = 0.95
 const DESKTOP_DRAG_MAX_DIST_M: float = 6.50
 const DESKTOP_DRAG_WHEEL_STEP_M: float = 0.25
 const POLL_FRAME_INTERVAL_SEC: float = 1.0 / 33.0
+const MAX_ANDROID_SURFACE_ATTEMPTS: int = 12
 
 signal open_state_changed(is_open: bool)
 signal desktop_input_blocking_changed(blocking: bool)
@@ -63,6 +64,8 @@ var _is_open: bool = false
 var _xr_mode: bool = false
 var _android_surface_mode: bool = false
 var _android_surface_attached: bool = false
+var _android_surface_retry_cooldown: float = 0.0
+var _android_surface_attempts: int = 0
 var _openxr_origin: XROrigin3D = null
 var _openxr_chrome_order: int = -4
 var _bridge_bound: bool = false
@@ -410,6 +413,21 @@ func enable_openxr_layers(origin: XROrigin3D, chrome_order: int = -4) -> Diction
 				layer.use_android_surface = true
 				layer.android_surface_size = web_px
 				_android_surface_mode = true
+				var xr_iface := XRServer.find_interface("OpenXR")
+				var runtime_name := ""
+				if xr_iface != null and xr_iface.has_method("get_system_info"):
+					var sys_info: Variant = xr_iface.call("get_system_info")
+					if typeof(sys_info) == TYPE_DICTIONARY:
+						runtime_name = str((sys_info as Dictionary).get("XRRuntimeName", ""))
+				var drv := RenderingServer.get_current_rendering_driver_name()
+				var needs_flip := (drv == "opengl3" or drv == "opengl3_es") and (
+					runtime_name.is_empty() or runtime_name.begins_with("Oculus") or runtime_name.begins_with("Meta")
+				)
+				if needs_flip:
+					layer.set("XR_FB_composition_layer_image_layout/vertical_flip", true)
+				print("[QuestBrowser] OpenXR AndroidSurface quad ready (%dx%d, drv=%s, runtime=%s, flip=%s)" % [
+					web_px.x, web_px.y, drv, runtime_name, str(needs_flip)
+				])
 			else:
 				_android_surface_mode = false
 				_ensure_web_layer_viewport(web_px)
@@ -641,14 +659,20 @@ func _ensure_adapter() -> void:
 	adapter.texture_updated.connect(_on_adapter_texture_updated)
 	if adapter.has_signal("text_input_focus_changed"):
 		adapter.text_input_focus_changed.connect(_on_adapter_text_input_focus_changed)
+	if adapter.has_signal("surface_ready"):
+		adapter.surface_ready.connect(_on_adapter_surface_ready)
+	if adapter.has_signal("surface_error"):
+		adapter.surface_error.connect(_on_adapter_surface_error)
 	adapter.set_local_volume(sync_ctrl.get_local_volume_float())
 	_android_surface_attached = false
+	_android_surface_retry_cooldown = 0.0
+	_android_surface_attempts = 0
 
 	if adapter.get_backend_name() == "stub":
 		chrome_ui.set_web_surface_ready(false)
 		chrome_ui.set_placeholder_text("原生 WebView 插件未加载（当前为兼容预览模式）\n地址栏与房间同步协议正常运行中")
 	else:
-		chrome_ui.set_web_surface_ready(_android_surface_mode)
+		chrome_ui.set_web_surface_ready(false)
 		chrome_ui.set_placeholder_text("正在加载网页...")
 
 
@@ -674,9 +698,10 @@ func _sync_panel_visibility() -> void:
 	if _drag_handle != null:
 		_drag_handle.visible = active
 	var use_openxr_web := _xr_mode and is_instance_valid(_web_layer)
+	var chrome_has_xr_layer := _chrome_panel != null and _chrome_panel.is_openxr_layer_active()
 	if is_instance_valid(_web_layer):
 		_web_layer.visible = active and _xr_mode
-		_web_layer.enable_hole_punch = active and _xr_mode
+		_web_layer.enable_hole_punch = active and _xr_mode and (not chrome_has_xr_layer)
 		if _web_layer_viewport != null:
 			_web_layer_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if (active and _xr_mode) else SubViewport.UPDATE_DISABLED
 	if _web_fallback_mesh != null:
@@ -760,17 +785,33 @@ func _process(delta: float) -> void:
 		elif _has_pending_mouse_move:
 			_flush_pending_desktop_mouse_move()
 	if adapter != null:
-		if _android_surface_mode and not _android_surface_attached and is_instance_valid(_web_layer):
-			var surface: Variant = _web_layer.get_android_surface()
-			if surface != null:
-				_android_surface_attached = adapter.attach_android_surface(surface)
-				if _android_surface_attached and chrome_ui != null:
-					chrome_ui.set_web_surface_ready(true)
+		if _android_surface_mode and not _android_surface_attached:
+			_try_attach_android_surface(delta)
 		_poll_frame_accum += maxf(0.0, delta)
 		if _poll_frame_accum >= POLL_FRAME_INTERVAL_SEC:
 			_poll_frame_accum = 0.0
 			adapter.poll_frame()
 	sync_ctrl.tick_heartbeat(delta)
+
+
+func _try_attach_android_surface(delta: float) -> void:
+	if not is_instance_valid(_web_layer) or not adapter is NativeWebViewAdapterScript.AndroidWebViewAdapter:
+		return
+	if _android_surface_attempts >= MAX_ANDROID_SURFACE_ATTEMPTS:
+		return
+	_android_surface_retry_cooldown -= delta
+	if _android_surface_retry_cooldown > 0.0:
+		return
+
+	_android_surface_attempts += 1
+	var surface: Variant = _web_layer.get_android_surface()
+	if surface != null and adapter.attach_android_surface(surface):
+		# Keep the placeholder until the Android UI thread commits the page.
+		_android_surface_attached = true
+		return
+	_android_surface_retry_cooldown = 0.5
+	if _android_surface_attempts >= MAX_ANDROID_SURFACE_ATTEMPTS:
+		_on_adapter_surface_error("Quest 浏览器表面绑定失败，请重新打开浏览器")
 
 
 # --- Desktop 3D Mouse / Center-Crosshair Raycast, Keyboard Forwarding & 3D Handle Drag ---
@@ -1066,6 +1107,18 @@ func _on_adapter_text_input_focus_changed(focused: bool) -> void:
 	if _web_text_input_focused != focused:
 		_web_text_input_focused = focused
 		_emit_desktop_blocking_if_changed()
+
+
+func _on_adapter_surface_ready() -> void:
+	if chrome_ui != null:
+		chrome_ui.set_web_surface_ready(true)
+
+
+func _on_adapter_surface_error(message: String) -> void:
+	push_error("[QuestBrowser] surface_error: %s" % message)
+	if chrome_ui != null:
+		chrome_ui.set_web_surface_ready(false)
+		chrome_ui.set_placeholder_text("浏览器无法显示网页\n%s" % message)
 
 
 func _emit_desktop_blocking_if_changed() -> void:

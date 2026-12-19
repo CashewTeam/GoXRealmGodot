@@ -4,21 +4,27 @@ import android.app.Activity
 import android.app.Presentation
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -40,6 +46,10 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
     private var running = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var browserHost: WebViewSurfaceHost? = null
+
+    init {
+        activeInstance = this
+    }
 
     override fun getPluginName() = "QuestBridge"
 
@@ -80,17 +90,51 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
     }
 
     // --- Shared Spatial Browser (Android WebView on OpenXR Surface) ---
+    // Note: GodotPlugin (@UsedByGodot) cannot marshal java.lang.Object / android.view.Surface
+    // directly from GDScript JavaObject. GDScript calls QuestBridge.attachBrowserSurface(...)
+    // via JavaClassWrapper, which unwraps JavaObject to native android.view.Surface.
 
-    @UsedByGodot
-    fun browserCreate(surfaceObj: Any?, width: Int, height: Int): Boolean {
-        val act = activity ?: return false
-        val surface = surfaceObj as? Surface ?: return false
+    internal fun createBrowserHost(surface: Surface, width: Int, height: Int): Boolean {
+        val act = activity
+        if (act == null) {
+            Log.e(TAG, "createBrowserHost: activity is null")
+            return false
+        }
+        if (!surface.isValid) {
+            Log.e(TAG, "createBrowserHost: surface is not valid")
+            return false
+        }
         val safeW = width.coerceIn(256, 2560)
         val safeH = height.coerceIn(256, 1440)
+        Log.i(TAG, "createBrowserHost: scheduling WebViewSurfaceHost ${safeW}x${safeH} surface=$surface")
         mainHandler.post {
-            browserHost?.destroy()
-            browserHost = WebViewSurfaceHost(act, surface, safeW, safeH) { payload ->
-                emitSignal("browser_event", payload)
+            try {
+                browserHost?.destroy()
+                browserHost = null
+                val host = WebViewSurfaceHost(act, surface, safeW, safeH) { payload ->
+                    emitSignal("browser_event", payload)
+                }
+                browserHost = host
+                if (!host.isReady()) {
+                    val err = host.initError ?: "VirtualDisplay or Presentation failed"
+                    Log.e(TAG, "WebViewSurfaceHost not ready: $err")
+                    emitSignal(
+                        "browser_event",
+                        JSONObject().put("type", "surface_error").put("message", err).toString()
+                    )
+                } else {
+                    Log.i(TAG, "WebViewSurfaceHost ready (${safeW}x${safeH})")
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "createBrowserHost failed on UI thread", t)
+                browserHost = null
+                emitSignal(
+                    "browser_event",
+                    JSONObject()
+                        .put("type", "surface_error")
+                        .put("message", t.message ?: t.javaClass.simpleName)
+                        .toString()
+                )
             }
         }
         return true
@@ -151,10 +195,31 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
     override fun onGodotTerminating() {
         browserDestroy()
         stopBridge()
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         super.onGodotTerminating()
     }
 
     companion object {
+        private const val TAG = "QuestBridge"
+
+        @Volatile
+        private var activeInstance: QuestBridge? = null
+
+        @JvmStatic
+        fun attachBrowserSurface(surface: Surface?, width: Int, height: Int): Boolean {
+            val inst = activeInstance
+            if (inst == null) {
+                Log.e(TAG, "attachBrowserSurface: QuestBridge instance not initialized")
+                return false
+            }
+            if (surface == null) {
+                Log.e(TAG, "attachBrowserSurface: surface is null")
+                return false
+            }
+            return inst.createBrowserHost(surface, width, height)
+        }
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
 
@@ -232,6 +297,10 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
         private var lastRewriteTarget = ""
         private var lastRewriteAtMs = 0L
         private var nativeUaMetadataApplied = false
+        var initError: String? = null
+            private set
+
+        fun isReady(): Boolean = !destroyed && webView != null && presentation != null && virtualDisplay != null
 
         private fun resolveSafeMobileRewrite(target: String, isRedirect: Boolean): String? {
             if (isRedirect) return null
@@ -247,120 +316,184 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
         }
 
         init {
-            val dm = act.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-            virtualDisplay = dm.createVirtualDisplay(
-                "GoXRealmBrowser",
-                width,
-                height,
-                DisplayMetrics.DENSITY_HIGH,
-                surface,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-            )
-            val display = virtualDisplay?.display
-            if (display != null) {
-                val pres = object : Presentation(act, display) {}
-                val container = FrameLayout(pres.context).apply {
-                    setBackgroundColor(Color.rgb(13, 15, 20))
-                    layoutParams = ViewGroup.LayoutParams(width, height)
-                }
-                val wv = WebView(pres.context).apply {
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                    setBackgroundColor(Color.rgb(13, 15, 20))
-                    isFocusable = true
-                    isFocusableInTouchMode = true
+            try {
+                val dm = act.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                val displayFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                virtualDisplay = dm.createVirtualDisplay(
+                    "GoXRealmBrowser",
+                    width,
+                    height,
+                    DisplayMetrics.DENSITY_MEDIUM,
+                    surface,
+                    displayFlags
+                )
+                val display = virtualDisplay?.display
+                if (display == null) {
+                    initError = "createVirtualDisplay returned null display"
+                    Log.e(TAG, initError!!)
+                } else {
+                    Log.i(TAG, "VirtualDisplay created id=${display.displayId} ${width}x${height} flags=$displayFlags")
+                    val pres = object : Presentation(act, display) {
+                        override fun onCreate(savedInstanceState: Bundle?) {
+                            super.onCreate(savedInstanceState)
+                            window?.apply {
+                                addFlags(
+                                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                                        WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                                )
+                                setBackgroundDrawable(ColorDrawable(Color.rgb(13, 15, 20)))
+                                setLayout(width, height)
+                            }
+                        }
+                    }
+                    val container = FrameLayout(pres.context).apply {
+                        setBackgroundColor(Color.rgb(13, 15, 20))
+                        layoutParams = ViewGroup.LayoutParams(width, height)
+                    }
+                    val wv = WebView(pres.context).apply {
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setBackgroundColor(Color.rgb(13, 15, 20))
+                        isFocusable = true
+                        isFocusableInTouchMode = true
 
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.mediaPlaybackRequiresUserGesture = false
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    settings.useWideViewPort = true
-                    settings.loadWithOverviewMode = true
-                    settings.setSupportMultipleWindows(false)
-                    settings.userAgentString = DESKTOP_USER_AGENT
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.setSupportMultipleWindows(false)
+                        settings.userAgentString = DESKTOP_USER_AGENT
 
-                    configureDesktopWebKitFeatures(this)
+                        configureDesktopWebKitFeatures(this)
 
-                    addJavascriptInterface(JsBridge(), "GoXBrowserBridge")
+                        addJavascriptInterface(JsBridge(), "GoXBrowserBridge")
 
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(
-                            view: WebView?,
-                            request: WebResourceRequest?
-                        ): Boolean {
-                            val target = request?.url?.toString() ?: return true
-                            if (!isAllowedHttpUrl(target)) return true
-                            if (request.isForMainFrame) {
-                                val desktopUrl = resolveSafeMobileRewrite(target, request.isRedirect)
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val target = request?.url?.toString() ?: return true
+                                if (!isAllowedHttpUrl(target)) return true
+                                if (request.isForMainFrame) {
+                                    val desktopUrl = resolveSafeMobileRewrite(target, request.isRedirect)
+                                    if (desktopUrl != null) {
+                                        loadWithDesktopHeaders(view, desktopUrl)
+                                        return true
+                                    }
+                                }
+                                return false
+                            }
+
+                            @Suppress("DEPRECATION")
+                            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                                val target = url ?: return true
+                                if (!isAllowedHttpUrl(target)) return true
+                                val desktopUrl = resolveSafeMobileRewrite(target, false)
                                 if (desktopUrl != null) {
                                     loadWithDesktopHeaders(view, desktopUrl)
                                     return true
                                 }
+                                return false
                             }
-                            return false
-                        }
 
-                        @Suppress("DEPRECATION")
-                        override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-                            val target = url ?: return true
-                            if (!isAllowedHttpUrl(target)) return true
-                            val desktopUrl = resolveSafeMobileRewrite(target, false)
-                            if (desktopUrl != null) {
-                                loadWithDesktopHeaders(view, desktopUrl)
-                                return true
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                super.onPageStarted(view, url, favicon)
+                                Log.i(TAG, "onPageStarted: $url")
+                                view?.evaluateJavascript(WINDOWS_DESKTOP_SPOOF_JS, null)
+                                val u = url ?: ""
+                                if (u.isNotEmpty() && u != lastReportedUrl) {
+                                    lastReportedUrl = u
+                                    emitJson(JSONObject().put("type", "url_changed").put("url", u))
+                                }
+                                emitNavState(view, true)
                             }
-                            return false
-                        }
 
-                        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                            super.onPageStarted(view, url, favicon)
-                            view?.evaluateJavascript(WINDOWS_DESKTOP_SPOOF_JS, null)
-                            val u = url ?: ""
-                            if (u.isNotEmpty() && u != lastReportedUrl) {
-                                lastReportedUrl = u
-                                emitJson(JSONObject().put("type", "url_changed").put("url", u))
+                            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                super.onPageCommitVisible(view, url)
+                                // Showing the Presentation alone only displays the empty WebView background.
+                                emitJson(JSONObject().put("type", "surface_ready"))
                             }
-                            emitNavState(view, true)
-                        }
 
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            view?.evaluateJavascript(WINDOWS_DESKTOP_SPOOF_JS, null)
-                            val u = url ?: view?.url ?: ""
-                            if (u.isNotEmpty()) {
-                                lastReportedUrl = u
-                            }
-                            emitPageFinished(view, u)
-                        }
-
-                        override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                            super.doUpdateVisitedHistory(view, url, isReload)
-                            view?.evaluateJavascript(WINDOWS_DESKTOP_SPOOF_JS, null)
-                            val u = url ?: ""
-                            if (u.isNotEmpty() && isAllowedHttpUrl(u) && u != lastReportedUrl) {
-                                lastReportedUrl = u
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                Log.i(TAG, "onPageFinished: $url")
+                                view?.evaluateJavascript(WINDOWS_DESKTOP_SPOOF_JS, null)
+                                val u = url ?: view?.url ?: ""
+                                if (u.isNotEmpty()) {
+                                    lastReportedUrl = u
+                                }
                                 emitPageFinished(view, u)
                             }
-                        }
-                    }
 
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onReceivedTitle(view: WebView?, title: String?) {
-                            super.onReceivedTitle(view, title)
-                            if (!title.isNullOrEmpty()) {
-                                emitJson(JSONObject().put("type", "title_changed").put("title", title))
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?
+                            ) {
+                                super.onReceivedError(view, request, error)
+                                if (request?.isForMainFrame == true) {
+                                    Log.w(TAG, "onReceivedError mainFrame url=${request.url} code=${error?.errorCode} desc=${error?.description}")
+                                    emitJson(
+                                        JSONObject()
+                                            .put("type", "surface_error")
+                                            .put("message", error?.description?.toString() ?: "网页加载失败，请刷新重试")
+                                    )
+                                }
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?
+                            ): Boolean {
+                                Log.e(TAG, "WebView render process gone crashed=${detail?.didCrash()}")
+                                emitJson(
+                                    JSONObject()
+                                        .put("type", "surface_error")
+                                        .put("message", "WebView 渲染进程意外退出")
+                                )
+                                return true
+                            }
+
+                            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                super.doUpdateVisitedHistory(view, url, isReload)
+                                view?.evaluateJavascript(WINDOWS_DESKTOP_SPOOF_JS, null)
+                                val u = url ?: ""
+                                if (u.isNotEmpty() && isAllowedHttpUrl(u) && u != lastReportedUrl) {
+                                    lastReportedUrl = u
+                                    emitPageFinished(view, u)
+                                }
+                            }
+                        }
+
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onReceivedTitle(view: WebView?, title: String?) {
+                                super.onReceivedTitle(view, title)
+                                if (!title.isNullOrEmpty()) {
+                                    emitJson(JSONObject().put("type", "title_changed").put("title", title))
+                                }
                             }
                         }
                     }
+                    container.addView(wv)
+                    pres.setContentView(container)
+                    pres.show()
+                    wv.onResume()
+                    wv.resumeTimers()
+                    presentation = pres
+                    webView = wv
+                    Log.i(TAG, "Presentation shown with WebView (${width}x${height})")
                 }
-                container.addView(wv)
-                pres.setContentView(container)
-                pres.show()
-                presentation = pres
-                webView = wv
+            } catch (t: Throwable) {
+                initError = t.message ?: t.javaClass.simpleName
+                Log.e(TAG, "WebViewSurfaceHost init failed", t)
+                destroy()
             }
         }
 
@@ -465,6 +598,7 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
             val uri = Uri.parse(desktopUrl)
             val scheme = uri.scheme?.lowercase() ?: ""
             if (scheme != "http" && scheme != "https") return
+            Log.i(TAG, "loadUrl: $desktopUrl (wv=${webView != null})")
             loadWithDesktopHeaders(webView, desktopUrl)
         }
 
@@ -590,6 +724,7 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
             if (destroyed) return
             destroyed = true
             try {
+                webView?.onPause()
                 webView?.stopLoading()
                 webView?.removeJavascriptInterface("GoXBrowserBridge")
                 webView?.loadUrl("about:blank")

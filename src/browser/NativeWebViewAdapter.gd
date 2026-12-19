@@ -24,6 +24,8 @@ signal nav_state_changed(can_back: bool, can_fwd: bool, loading: bool)
 signal media_state_changed(state: Dictionary)
 signal texture_updated(tex: Texture2D)
 signal text_input_focus_changed(focused: bool)
+signal surface_ready()
+signal surface_error(message: String)
 
 static var _cached_bridge_js: String = ""
 
@@ -172,6 +174,10 @@ func _handle_web_message_json(payload: String) -> void:
 	var msg: Dictionary = parsed
 	var msg_type := str(msg.get("type", "media_state"))
 	match msg_type:
+		"surface_ready":
+			surface_ready.emit()
+		"surface_error":
+			surface_error.emit(str(msg.get("message", "Android WebView 初始化失败")))
 		"text_focus":
 			_set_web_text_input_focused(bool(msg.get("focused", false)))
 		"media_state":
@@ -245,15 +251,27 @@ class AndroidWebViewAdapter extends NativeWebViewAdapter:
 	func attach_android_surface(surface: Variant) -> bool:
 		if _bridge == null or surface == null or _disposed:
 			return false
-		if not _bridge.has_method("browserCreate"):
+		# GodotPlugin (@UsedByGodot) cannot accept JavaObject/Surface parameters;
+		# invoke QuestBridge.attachBrowserSurface(Surface, int, int) via JavaClassWrapper.
+		var bridge_cls: Variant = JavaClassWrapper.wrap("com.cashewteam.goxrealm.QuestBridge")
+		if bridge_cls == null:
+			push_error("[QuestBrowser] JavaClassWrapper.wrap(com.cashewteam.goxrealm.QuestBridge) returned null")
 			return false
-		var ok := bool(_bridge.call("browserCreate", surface, _width, _height))
-		_surface_attached = ok
-		if ok and not _pending_url.is_empty():
+		var ok := bool(bridge_cls.attachBrowserSurface(surface, _width, _height))
+		var exc: Variant = JavaClassWrapper.get_exception()
+		if exc != null:
+			push_error("[QuestBrowser] attachBrowserSurface Java exception: %s" % str(exc))
+			return false
+		if not ok:
+			push_error("[QuestBrowser] attachBrowserSurface returned false (%dx%d)" % [_width, _height])
+			return false
+		print("[QuestBrowser] attachBrowserSurface succeeded (%dx%d)" % [_width, _height])
+		_surface_attached = true
+		if not _pending_url.is_empty():
 			var target := _pending_url
 			_pending_url = ""
 			load_url(target)
-		return ok
+		return true
 
 	func load_url(url: String) -> void:
 		super.load_url(url)
@@ -262,39 +280,40 @@ class AndroidWebViewAdapter extends NativeWebViewAdapter:
 		if not _surface_attached:
 			_pending_url = url
 			return
-		if _bridge.has_method("browserLoadUrl"):
-			_bridge.call("browserLoadUrl", url)
+		# QuestBridge dispatches @UsedByGodot calls dynamically. has_method() returns
+		# false even for registered methods, including browserLoadUrl.
+		_bridge.browserLoadUrl(url)
 
 	func go_back() -> void:
-		if _bridge != null and _surface_attached and _bridge.has_method("browserGoBack"):
-			_bridge.call("browserGoBack")
+		if is_ready():
+			_bridge.browserGoBack()
 
 	func go_forward() -> void:
-		if _bridge != null and _surface_attached and _bridge.has_method("browserGoForward"):
-			_bridge.call("browserGoForward")
+		if is_ready():
+			_bridge.browserGoForward()
 
 	func reload() -> void:
-		if _bridge != null and _surface_attached and _bridge.has_method("browserReload"):
-			_bridge.call("browserReload")
+		if is_ready():
+			_bridge.browserReload()
 
 	func eval_js(script: String) -> void:
-		if _bridge != null and _surface_attached and _bridge.has_method("browserEvalJs"):
-			_bridge.call("browserEvalJs", script)
+		if is_ready():
+			_bridge.browserEvalJs(script)
 
 	func inject_pointer(kind: int, x_px: float, y_px: float, button: int = BUTTON_NONE, wheel_y: float = 0.0) -> void:
-		if _bridge != null and _surface_attached and _bridge.has_method("browserInjectPointer"):
-			_bridge.call("browserInjectPointer", kind, x_px, y_px, button, wheel_y)
+		if is_ready():
+			_bridge.browserInjectPointer(kind, x_px, y_px, button, wheel_y)
 
 	func inject_key(keycode: int, unicode: int, pressed: bool) -> void:
-		if _bridge != null and _surface_attached and _bridge.has_method("browserInjectKey"):
-			_bridge.call("browserInjectKey", keycode, unicode, pressed)
+		if is_ready():
+			_bridge.browserInjectKey(keycode, unicode, pressed)
 
 	func dispose() -> void:
 		if _bridge != null:
 			if _bridge.has_signal("browser_event") and _bridge.is_connected("browser_event", _on_browser_event):
 				_bridge.disconnect("browser_event", _on_browser_event)
-			if _surface_attached and _bridge.has_method("browserDestroy"):
-				_bridge.call("browserDestroy")
+			if _surface_attached:
+				_bridge.browserDestroy()
 		_surface_attached = false
 		_initialized = false
 		_pending_url = ""

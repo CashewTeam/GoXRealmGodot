@@ -533,6 +533,15 @@ func _test_first_open_and_follower_sync_flow() -> bool:
 		return false
 	if not _assert_eq(follower_sent.size(), 0, "follower opening existing session should not steal control"):
 		return false
+
+	# Closing disposes the WebView even if the room stays on the same page.
+	follower.handle_local_media_report({"url": d_open["load_url"]})
+	follower.on_panel_closed()
+	var reopened := follower.on_panel_opened()
+	if not _assert_eq(reopened["load_url"], d_open["load_url"], "a new WebView must load the previous room URL"):
+		return false
+	if not _assert_eq(follower_sent.size(), 0, "reopening as a follower must not take control"):
+		return false
 	return true
 
 

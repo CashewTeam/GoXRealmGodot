@@ -337,8 +337,9 @@ func apply_remote_state(state: Dictionary, now_ms: int = -1, force_sync: bool = 
 
 	var remote_url := str(room_state.get("url", "")).strip_edges()
 	var local_url := str(local_media.get("url", "")).strip_edges()
-	var already_applied_remote := (not force_sync) and urls_equivalent(remote_url, _last_applied_remote_url)
-	if not remote_url.is_empty() and is_allowed_http_url(remote_url) and not urls_equivalent(remote_url, local_url) and not already_applied_remote:
+	# Opening a new WebView must navigate even when the last instance reported the same URL.
+	var already_loaded := urls_equivalent(remote_url, local_url) or urls_equivalent(remote_url, _last_applied_remote_url)
+	if is_allowed_http_url(remote_url) and (force_sync or not already_loaded):
 		out["load_url"] = remote_url
 		_last_applied_remote_url = remote_url
 		_pending_follower_video_sync = true

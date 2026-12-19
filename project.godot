@@ -61,5 +61,6 @@ openxr/extensions/hand_tracking_unobstructed_data_source=true
 openxr/extensions/hand_tracking_controller_data_source=true
 openxr/extensions/hand_interaction_profile=true
 openxr/extensions/meta/passthrough.quest=true
+openxr/extensions/meta/composition_layer_settings.quest=true
 openxr/extensions/automatically_request_runtime_permissions=false
 shaders/enabled=true
