@@ -64,10 +64,6 @@ private:
     int tex_w_ = 0;
     int tex_h_ = 0;
 
-    GdPackedByteArray upload_pba_ = {};
-    int64_t upload_pba_size_ = 0;
-    bool upload_pba_init_ = false;
-
     FrameBuffer frame_scratch_;
 
     std::mutex events_mu_;

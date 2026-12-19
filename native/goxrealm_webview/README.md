@@ -2,7 +2,7 @@
 
 Cross-platform offscreen native WebView GDExtension for GoXRealm (`VRMLanGodot`), targeting:
 
-- **Windows (`x86_64`)**: Microsoft Edge WebView2 (`ICoreWebView2CompositionController` + DirectComposition + offscreen capture) rendering to a Godot `ImageTexture` (`RGBA8`) shared by both Windows Desktop and Windows OpenXR (`OpenXRCompositionLayerQuad`).
+- **Windows (`x86_64`)**: Microsoft Edge WebView2 (`ICoreWebView2CompositionController` + DirectComposition + non-blocking `WebView2Session` STA thread + dedicated `Windows.Graphics.Capture` `Direct3D11CaptureFramePool::CreateFreeThreaded` GPU capture worker thread with automatic `PrintWindow` fallback on legacy systems + 1000Hz+ pointer move/wheel coalescing) rendering to a Godot `ImageTexture` (`RGBA8`) shared by both Windows Desktop and Windows OpenXR (`OpenXRCompositionLayerQuad`).
 - **macOS (`arm64` + `x86_64` universal)**: Apple `WKWebView` (`WKUserContentController` + `takeSnapshotWithConfiguration` + synthetic `NSEvent` pointer/scroll/keyboard injection).
 
 Uses Godot 4.8's C GDExtension interface (`third_party/godot_api/gdextension_interface.h`) directly with zero external runtime dependencies.

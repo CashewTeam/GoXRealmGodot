@@ -57,17 +57,83 @@
   }
 
   var REPORT_THROTTLE_MS = 500;
+  var MUTATION_DEBOUNCE_MS = 450;
+  var SHADOW_SCAN_COOLDOWN_MS = 2500;
   var ECHO_SUPPRESS_MS = 800;
   var SEEK_EPSILON_SEC = 0.35;
+  var SHADOW_HOST_SELECTOR =
+    "bpx-player, bili-video, live-player, shaka-player, media-controller, video-js";
 
   var localVolume = 0.7;
   var hasCustomVolume = false;
   var suppressOutboundUntil = 0;
   var lastReportAt = 0;
+  var lastShadowScanAt = 0;
   var reportTimer = null;
+  var mutationTimer = null;
+  var cachedPrimaryVideo = null;
+  var openShadowRoots = [];
   var watchedMedia = typeof WeakSet !== "undefined" ? new WeakSet() : null;
   var watchedRoots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
   var lastUrl = "";
+  var lastTextInputFocused = false;
+
+  function getDeepActiveElement() {
+    try {
+      var el = document ? document.activeElement : null;
+      var depth = 0;
+      while (el && el.shadowRoot && el.shadowRoot.activeElement && depth < 8) {
+        el = el.shadowRoot.activeElement;
+        depth++;
+      }
+      return el;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function isEditableElement(el) {
+    if (!el) return false;
+    try {
+      if (el.isContentEditable) return true;
+      var tag = el.tagName ? String(el.tagName).toUpperCase() : "";
+      if (tag === "TEXTAREA") return true;
+      if (tag === "INPUT") {
+        var t = String(el.type || "text").toLowerCase();
+        return (
+          t !== "button" &&
+          t !== "submit" &&
+          t !== "reset" &&
+          t !== "checkbox" &&
+          t !== "radio" &&
+          t !== "range" &&
+          t !== "file" &&
+          t !== "image" &&
+          t !== "hidden"
+        );
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function syncTextInputFocus() {
+    var focused = isEditableElement(getDeepActiveElement());
+    if (focused !== lastTextInputFocused) {
+      lastTextInputFocused = focused;
+      postToHost({ type: "text_focus", focused: focused });
+    }
+    return focused;
+  }
+
+  function blurActiveInput() {
+    try {
+      var el = getDeepActiveElement();
+      if (el && typeof el.blur === "function") {
+        el.blur();
+      }
+    } catch (_) {}
+    syncTextInputFocus();
+  }
 
   function postToHost(payload) {
     var jsonStr;
@@ -100,24 +166,53 @@
     } catch (_) {}
   }
 
-  function collectMediaRecursive(root, videos, audios) {
-    if (!root) return;
+  function collectLightMedia(root, videos, audios) {
+    if (!root || !root.querySelectorAll) return;
     try {
-      if (root.querySelectorAll) {
-        var vList = root.querySelectorAll("video");
-        for (var i = 0; i < vList.length; i++) {
-          videos.push(vList[i]);
+      var list = root.querySelectorAll("video, audio");
+      for (var i = 0; i < list.length; i++) {
+        var el = list[i];
+        if (!el || !el.tagName) continue;
+        var tag = el.tagName.toLowerCase();
+        if (tag === "video") {
+          videos.push(el);
+        } else if (tag === "audio") {
+          audios.push(el);
         }
-        var aList = root.querySelectorAll("audio");
-        for (var j = 0; j < aList.length; j++) {
-          audios.push(aList[j]);
+      }
+    } catch (_) {}
+  }
+
+  function registerShadowRoot(sr) {
+    if (!sr) return;
+    for (var i = 0; i < openShadowRoots.length; i++) {
+      if (openShadowRoots[i] === sr) return;
+    }
+    if (openShadowRoots.length < 32) {
+      openShadowRoots.push(sr);
+      observeRoot(sr);
+    }
+  }
+
+  function scanCandidateShadowHosts(forceFullFallback) {
+    if (!document || !document.querySelectorAll) return;
+    try {
+      var candidates = document.querySelectorAll(SHADOW_HOST_SELECTOR);
+      for (var i = 0; i < candidates.length; i++) {
+        if (candidates[i] && candidates[i].shadowRoot) {
+          registerShadowRoot(candidates[i].shadowRoot);
         }
-        var all = root.querySelectorAll("*");
-        for (var k = 0; k < all.length; k++) {
+      }
+      // Only run a bounded fallback scan if zero videos exist in light DOM and cooldown elapsed.
+      var now = Date.now();
+      if (forceFullFallback && now - lastShadowScanAt >= SHADOW_SCAN_COOLDOWN_MS) {
+        lastShadowScanAt = now;
+        var all = document.getElementsByTagName("*");
+        var limit = Math.min(all.length, 2500);
+        for (var k = 0; k < limit; k++) {
           var el = all[k];
           if (el && el.shadowRoot) {
-            observeRoot(el.shadowRoot);
-            collectMediaRecursive(el.shadowRoot, videos, audios);
+            registerShadowRoot(el.shadowRoot);
           }
         }
       }
@@ -127,14 +222,34 @@
   function collectAllMedia() {
     var videos = [];
     var audios = [];
-    collectMediaRecursive(document, videos, audios);
+    collectLightMedia(document, videos, audios);
+
+    // Prune disconnected shadow roots and collect media from known shadow roots
+    var activeRoots = [];
+    for (var r = 0; r < openShadowRoots.length; r++) {
+      var sr = openShadowRoots[r];
+      if (sr && sr.host && sr.host.isConnected) {
+        activeRoots.push(sr);
+        collectLightMedia(sr, videos, audios);
+      }
+    }
+    openShadowRoots = activeRoots;
+
+    if (videos.length === 0) {
+      scanCandidateShadowHosts(true);
+      for (var r2 = 0; r2 < openShadowRoots.length; r2++) {
+        collectLightMedia(openShadowRoots[r2], videos, audios);
+      }
+    }
+
     try {
       var frames = document.querySelectorAll("iframe");
-      for (var i = 0; i < frames.length; i++) {
+      var fLimit = Math.min(frames.length, 8);
+      for (var i = 0; i < fLimit; i++) {
         try {
           var fdoc = frames[i].contentDocument;
           if (fdoc) {
-            collectMediaRecursive(fdoc, videos, audios);
+            collectLightMedia(fdoc, videos, audios);
           }
         } catch (_) {}
       }
@@ -161,6 +276,14 @@
   }
 
   function findPrimaryVideo(videos) {
+    if (
+      cachedPrimaryVideo &&
+      cachedPrimaryVideo.isConnected &&
+      cachedPrimaryVideo.readyState >= 1 &&
+      videos.length <= 1
+    ) {
+      return cachedPrimaryVideo;
+    }
     var best = null;
     var bestScore = -1;
     for (var i = 0; i < videos.length; i++) {
@@ -172,6 +295,7 @@
         best = v;
       }
     }
+    cachedPrimaryVideo = best;
     return best;
   }
 
@@ -311,6 +435,9 @@
         ? Number(video.playbackRate)
         : 1.0;
 
+    var textFocused = isEditableElement(getDeepActiveElement());
+    lastTextInputFocused = textFocused;
+
     return {
       type: "media_state",
       reason: reason || "poll",
@@ -322,6 +449,7 @@
       currentTime: live ? 0 : cur,
       duration: live ? 0 : dur,
       playbackRate: rate,
+      textInputFocused: textFocused,
       suppressed: Date.now() < suppressOutboundUntil
     };
   }
@@ -360,11 +488,14 @@
       watchedRoots.add(root);
     }
     try {
+      // Strictly debounce DOM mutations (e.g. 60fps Bilibili danmaku bullets) so we
+      // NEVER run DOM queries synchronously inside MutationObserver callbacks.
       var obs = new MutationObserver(function () {
-        var media = collectAllMedia();
-        attachMediaListeners(media);
-        applyVolumeToAll(media);
-        scheduleReport(false);
+        if (mutationTimer) return;
+        mutationTimer = setTimeout(function () {
+          mutationTimer = null;
+          scheduleReport(false);
+        }, MUTATION_DEBOUNCE_MS);
       });
       obs.observe(root, { childList: true, subtree: true });
     } catch (_) {}
@@ -375,6 +506,7 @@
       var wrap = function (orig) {
         return function () {
           var res = orig.apply(this, arguments);
+          cachedPrimaryVideo = null;
           setTimeout(function () {
             if (window.location && window.location.href !== lastUrl) {
               reportNow("spa_nav");
@@ -390,6 +522,7 @@
         history.replaceState = wrap(history.replaceState);
       }
       window.addEventListener("popstate", function () {
+        cachedPrimaryVideo = null;
         scheduleReport(true);
       });
       window.addEventListener("hashchange", function () {
@@ -462,6 +595,7 @@
     setPlaying: setPlaying,
     seekTo: seekTo,
     setLocalVolume: setLocalVolume,
+    blurActiveInput: blurActiveInput,
     getState: function () {
       return buildState("query");
     },
@@ -471,11 +605,16 @@
   if (document && document.documentElement) {
     observeRoot(document.documentElement);
   }
+  if (document && typeof document.addEventListener === "function") {
+    document.addEventListener("focusin", function () { syncTextInputFocus(); }, true);
+    document.addEventListener("focusout", function () { setTimeout(syncTextInputFocus, 0); }, true);
+  }
   hookHistory();
 
   setInterval(function () {
     var href = window.location ? String(window.location.href || "") : "";
     if (href !== lastUrl) {
+      cachedPrimaryVideo = null;
       reportNow("url_poll");
     } else {
       scheduleReport(false);

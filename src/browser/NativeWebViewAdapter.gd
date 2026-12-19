@@ -23,6 +23,7 @@ signal title_changed(title: String)
 signal nav_state_changed(can_back: bool, can_fwd: bool, loading: bool)
 signal media_state_changed(state: Dictionary)
 signal texture_updated(tex: Texture2D)
+signal text_input_focus_changed(focused: bool)
 
 static var _cached_bridge_js: String = ""
 
@@ -35,6 +36,7 @@ var _can_go_back: bool = false
 var _can_go_forward: bool = false
 var _loading: bool = false
 var _disposed: bool = false
+var _web_text_input_focused: bool = false
 
 
 static func create_for_platform() -> NativeWebViewAdapter:
@@ -70,6 +72,7 @@ func resize(width: int, height: int) -> void:
 
 func load_url(url: String) -> void:
 	_current_url = url
+	_set_web_text_input_focused(false)
 
 
 func go_back() -> void:
@@ -99,6 +102,17 @@ func apply_media_play_state(playing: bool) -> void:
 
 func apply_media_seek(position_sec: float) -> void:
 	eval_js("if(window.__goxBrowser){window.__goxBrowser.seekTo(%.3f);}" % maxf(0.0, position_sec))
+
+
+func blur_active_input() -> void:
+	_set_web_text_input_focused(false)
+	eval_js("if(window.__goxBrowser&&window.__goxBrowser.blurActiveInput){window.__goxBrowser.blurActiveInput();}")
+
+
+func _set_web_text_input_focused(focused: bool) -> void:
+	if _web_text_input_focused != focused:
+		_web_text_input_focused = focused
+		text_input_focus_changed.emit(focused)
 
 
 func inject_media_bridge() -> void:
@@ -146,6 +160,7 @@ func get_current_title() -> String:
 
 func dispose() -> void:
 	_disposed = true
+	_set_web_text_input_focused(false)
 
 
 func _handle_web_message_json(payload: String) -> void:
@@ -157,7 +172,11 @@ func _handle_web_message_json(payload: String) -> void:
 	var msg: Dictionary = parsed
 	var msg_type := str(msg.get("type", "media_state"))
 	match msg_type:
+		"text_focus":
+			_set_web_text_input_focused(bool(msg.get("focused", false)))
 		"media_state":
+			if msg.has("textInputFocused"):
+				_set_web_text_input_focused(bool(msg.get("textInputFocused", false)))
 			var u := str(msg.get("url", ""))
 			if not u.is_empty() and u != _current_url:
 				_current_url = u
@@ -291,6 +310,7 @@ class GdExtWebViewAdapter extends NativeWebViewAdapter:
 	var _native: Object = null
 	var _ready_flag: bool = false
 	var _last_texture: Texture2D = null
+	var _last_bridge_url: String = ""
 
 	func get_backend_name() -> String:
 		return "gdext_webview"
@@ -378,12 +398,15 @@ class GdExtWebViewAdapter extends NativeWebViewAdapter:
 			_native = null
 		_ready_flag = false
 		_last_texture = null
+		_last_bridge_url = ""
 		super.dispose()
 
 	func _on_native_url_changed(url: String) -> void:
+		var changed := (_current_url != url)
 		_current_url = url
 		url_changed.emit(url)
-		if url.begins_with("http://") or url.begins_with("https://"):
+		if changed and (url.begins_with("http://") or url.begins_with("https://")):
+			_last_bridge_url = url
 			inject_media_bridge()
 
 	func _on_native_title_changed(title: String) -> void:
@@ -396,7 +419,8 @@ class GdExtWebViewAdapter extends NativeWebViewAdapter:
 		_can_go_forward = can_fwd
 		_loading = loading
 		nav_state_changed.emit(can_back, can_fwd, loading)
-		if finished or not loading:
+		if finished or (not loading and not _current_url.is_empty() and _last_bridge_url != _current_url):
+			_last_bridge_url = _current_url
 			inject_media_bridge()
 
 	func _on_native_web_message(payload: String) -> void:

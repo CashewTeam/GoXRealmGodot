@@ -362,8 +362,11 @@ func request_raw(
 		headers.append(h)
 
 	var req := HTTPRequest.new()
-	req.use_threads = true
-	req.download_chunk_size = 1048576
+	# Keep loopback HTTP non-blocking (use_threads = false): in Godot 4, threaded
+	# HTTPRequest switches TCP sockets to OS blocking recv() and calls
+	# Thread::wait_to_finish() on the main thread when timeout fires, freezing UI.
+	req.use_threads = false
+	req.download_chunk_size = WS_BUFFER_BYTES
 	req.timeout = 15.0
 	add_child(req)
 	var start_err := req.request_raw(url, headers, method, raw_body)

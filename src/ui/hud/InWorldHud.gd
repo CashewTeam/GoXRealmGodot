@@ -24,7 +24,10 @@ var _coords_lbl: Label = null
 var _room_lbl: Label = null
 var _online_lbl: Label = null
 var _rtt_lbl: Label = null
-var _crosshair: ColorRect = null
+var _crosshair: Control = null
+var _crosshair_dot: Panel = null
+var _crosshair_ring: Panel = null
+var _crosshair_target: String = ""
 var _chat_box: VBoxContainer = null
 var _chat_bubbles_scroll: ScrollContainer = null
 var _chat_bubbles_box: VBoxContainer = null
@@ -122,6 +125,7 @@ func reset_for_session() -> void:
 	_dm_toast_panel.visible = false
 	_menu_open = false
 	_quick_panel_open = false
+	_crosshair_target = ""
 	_mic_flash_expire_msec = 0
 	_mic_flash_text = ""
 	_mic_transmitting = false
@@ -434,9 +438,47 @@ func _emit_blocking() -> void:
 	input_blocking_changed.emit(is_input_blocking())
 
 
+func set_browser_crosshair_target(target: String) -> void:
+	if _crosshair_target == target:
+		return
+	_crosshair_target = target
+	_apply_crosshair_style()
+
+
 func _sync_crosshair() -> void:
 	if _crosshair != null:
 		_crosshair.visible = _mouse_captured and not is_input_blocking()
+		_apply_crosshair_style()
+
+
+func _apply_crosshair_style() -> void:
+	if _crosshair_dot == null or _crosshair_ring == null:
+		return
+	var is_browser := _crosshair_target == "browser"
+	var is_handle := _crosshair_target == "handle"
+	var highlighted := is_browser or is_handle
+	_crosshair_ring.visible = highlighted
+	var dot_size := 6.0 if highlighted else 5.0
+	var half_dot := dot_size * 0.5
+	_crosshair_dot.offset_left = -half_dot
+	_crosshair_dot.offset_top = -half_dot
+	_crosshair_dot.offset_right = half_dot
+	_crosshair_dot.offset_bottom = half_dot
+	var dot_col := Color(0.75, 0.92, 1.0, 0.98) if is_handle else (Color(1.0, 1.0, 1.0, 0.96) if is_browser else Color(1.0, 1.0, 1.0, 0.84))
+	var dot_style := UiTheme.make_flat_box(dot_col, Color(0.0, 0.0, 0.0, 0.72), 6, 0, 0, 1)
+	_crosshair_dot.add_theme_stylebox_override("panel", dot_style)
+	if highlighted:
+		var ring_size := 18.0 if is_handle else 15.0
+		var half_ring := ring_size * 0.5
+		_crosshair_ring.offset_left = -half_ring
+		_crosshair_ring.offset_top = -half_ring
+		_crosshair_ring.offset_right = half_ring
+		_crosshair_ring.offset_bottom = half_ring
+		var ring_border := Color(0.68, 0.90, 1.0, 0.92) if is_handle else Color(1.0, 1.0, 1.0, 0.78)
+		var ring_style := UiTheme.make_flat_box(Color(0.0, 0.0, 0.0, 0.0), ring_border, 12, 0, 0, 2)
+		ring_style.shadow_color = Color(0.0, 0.0, 0.0, 0.55)
+		ring_style.shadow_size = 2
+		_crosshair_ring.add_theme_stylebox_override("panel", ring_style)
 
 
 func _apply_responsive_layout() -> void:
@@ -513,20 +555,30 @@ func _build_ui() -> void:
 	_rtt_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 	c2h.add_child(_rtt_lbl)
 
-	# 2. Crosshair
-	_crosshair = ColorRect.new()
+	# 2. Crosshair (crisp white dot with dark outline; subtly expands with ring over 3D browser)
+	_crosshair = Control.new()
+	_crosshair.name = "CenterCrosshair"
 	_crosshair.anchor_left = 0.5
 	_crosshair.anchor_right = 0.5
 	_crosshair.anchor_top = 0.5
 	_crosshair.anchor_bottom = 0.5
-	_crosshair.offset_left = -3
-	_crosshair.offset_top = -3
-	_crosshair.offset_right = 3
-	_crosshair.offset_bottom = 3
-	_crosshair.color = Color(1.0, 1.0, 1.0, 0.80)
+	_crosshair.offset_left = 0
+	_crosshair.offset_top = 0
+	_crosshair.offset_right = 0
+	_crosshair.offset_bottom = 0
 	_crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_crosshair.visible = false
 	add_child(_crosshair)
+
+	_crosshair_ring = Panel.new()
+	_crosshair_ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_crosshair_ring.visible = false
+	_crosshair.add_child(_crosshair_ring)
+
+	_crosshair_dot = Panel.new()
+	_crosshair_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_crosshair.add_child(_crosshair_dot)
+	_apply_crosshair_style()
 
 	# 4. Bottom-Left Floating Fading Chat Bubbles + Auto-Hide Desktop Compose Bar
 	_chat_box = VBoxContainer.new()

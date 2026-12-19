@@ -39,9 +39,11 @@ const DESKTOP_RAY_MAX_DIST_M: float = 24.0
 const DESKTOP_DRAG_MIN_DIST_M: float = 0.95
 const DESKTOP_DRAG_MAX_DIST_M: float = 6.50
 const DESKTOP_DRAG_WHEEL_STEP_M: float = 0.25
+const POLL_FRAME_INTERVAL_SEC: float = 1.0 / 33.0
 
 signal open_state_changed(is_open: bool)
 signal desktop_input_blocking_changed(blocking: bool)
+signal crosshair_hover_changed(target: String) # "" | "browser" | "handle"
 
 var sync_ctrl: BrowserSyncControllerScript = BrowserSyncControllerScript.new()
 var adapter: NativeWebViewAdapterScript = null
@@ -65,6 +67,7 @@ var _openxr_origin: XROrigin3D = null
 var _openxr_chrome_order: int = -4
 var _bridge_bound: bool = false
 var _recenter_pose_provider: Callable = Callable()
+var desktop_ray_suppressed: bool = false
 
 # Desktop 3D mouse raycast & 3D handle drag state
 var _desktop_dragging: bool = false
@@ -74,10 +77,35 @@ var _desktop_hovered_chrome: bool = false
 var _desktop_hovered_handle: bool = false
 var _desktop_left_pressed_on_chrome: bool = false
 var _desktop_last_blocking: bool = false
+var _dispatching_subviewport_input: bool = false
+var _has_pending_mouse_move: bool = false
+var _pending_mouse_pos: Vector2 = Vector2.ZERO
+var _pending_mouse_rel: Vector2 = Vector2.ZERO
+var _pending_mouse_mask: int = 0
+var _last_chrome_vp_pos: Vector2 = Vector2(-999.0, -999.0)
+var _last_chrome_mask: int = -1
+var _last_web_move_px: Vector2 = Vector2(-999.0, -999.0)
+var _last_web_move_btn: int = -1
+var _last_mouse_captured: bool = false
+var _crosshair_hover_target: String = ""
+var _web_text_input_focused: bool = false
+var _poll_frame_accum: float = 0.0
+var _control_req_in_flight: bool = false
+var _queued_control_payload: Dictionary = {}
 
 
 static func get_target_web_pixel_size(is_android_or_quest: bool = OS.get_name() == "Android" or OS.has_feature("quest")) -> Vector2i:
 	return WEB_PIXEL_SIZE_QUEST if is_android_or_quest else WEB_PIXEL_SIZE_DESKTOP
+
+
+static func resolve_desktop_ray_screen_pos(
+	is_mouse_captured: bool,
+	viewport_size: Vector2,
+	cursor_pos: Vector2
+) -> Vector2:
+	if is_mouse_captured:
+		return viewport_size * 0.5
+	return cursor_pos
 
 
 static func map_panel_uv_to_web_pixel(
@@ -177,6 +205,12 @@ func _ready() -> void:
 	set_process_input(true)
 
 
+func _exit_tree() -> void:
+	if _is_open:
+		_is_open = false
+		_dispose_adapter()
+
+
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE:
 		if RenderingServer.frame_pre_draw.is_connected(_sync_web_layer_transform):
@@ -218,7 +252,7 @@ func _ensure_nodes() -> void:
 	_web_fallback_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_web_fallback_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_web_fallback_mat.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
-	_web_fallback_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_web_fallback_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
 	_web_fallback_mat.albedo_color = Color(0.06, 0.07, 0.09, 1.0)
 	_web_fallback_mesh = MeshInstance3D.new()
 	_web_fallback_mesh.name = "WebFallbackQuad"
@@ -288,11 +322,7 @@ func _bind_bridge_and_state() -> void:
 	_bridge_bound = true
 	var client := get_node_or_null("/root/BridgeClient")
 	var state := get_node_or_null("/root/AppState")
-	sync_ctrl.set_send_callback(func(payload: Dictionary) -> void:
-		var c := get_node_or_null("/root/BridgeClient")
-		if c != null and c.has_method("send_browser_control"):
-			c.send_browser_control(payload)
-	)
+	sync_ctrl.set_send_callback(_dispatch_browser_control)
 	if client != null and client.has_signal("browser_state_received"):
 		if not client.browser_state_received.is_connected(_on_remote_browser_state):
 			client.browser_state_received.connect(_on_remote_browser_state)
@@ -332,6 +362,8 @@ func set_xr_mode(enabled: bool, origin: XROrigin3D = null, chrome_order: int = -
 		_openxr_origin = origin
 	_openxr_chrome_order = chrome_order
 	_end_desktop_drag()
+	if _xr_mode:
+		_clear_desktop_hover()
 
 	_chrome_panel.configure(PANEL_PIXEL_SIZE, _active_physical_size(), PANEL_TEXTURE_SCALE)
 	_update_handle_position()
@@ -503,7 +535,9 @@ func is_desktop_dragging() -> bool:
 func is_desktop_input_blocking() -> bool:
 	if not _is_open or _xr_mode:
 		return false
-	return _desktop_dragging or (chrome_ui != null and chrome_ui.has_any_input_focus())
+	if _is_mouse_captured():
+		return (chrome_ui != null and chrome_ui.is_url_focused()) or _web_text_input_focused
+	return _desktop_dragging or (chrome_ui != null and chrome_ui.has_any_input_focus()) or _web_text_input_focused
 
 
 func has_url_focus() -> bool:
@@ -513,7 +547,12 @@ func has_url_focus() -> bool:
 func release_url_focus() -> void:
 	if chrome_ui != null:
 		chrome_ui.clear_all_focus()
+	_clear_web_text_input_focus()
 	_emit_desktop_blocking_if_changed()
+
+
+func get_crosshair_hover_target() -> String:
+	return _crosshair_hover_target
 
 
 func get_chrome_panel() -> XrSpatialUiPanelScript:
@@ -600,6 +639,8 @@ func _ensure_adapter() -> void:
 	adapter.nav_state_changed.connect(_on_adapter_nav_state_changed)
 	adapter.media_state_changed.connect(_on_adapter_media_state_changed)
 	adapter.texture_updated.connect(_on_adapter_texture_updated)
+	if adapter.has_signal("text_input_focus_changed"):
+		adapter.text_input_focus_changed.connect(_on_adapter_text_input_focus_changed)
 	adapter.set_local_volume(sync_ctrl.get_local_volume_float())
 	_android_surface_attached = false
 
@@ -613,6 +654,7 @@ func _ensure_adapter() -> void:
 
 func _dispose_adapter() -> void:
 	_android_surface_attached = false
+	_web_text_input_focused = false
 	if adapter != null:
 		adapter.dispose()
 		adapter = null
@@ -670,9 +712,53 @@ func _sync_web_layer_transform() -> void:
 	_web_layer.global_transform = _chrome_panel.global_transform.translated_local(offset)
 
 
+func _dispatch_browser_control(payload: Dictionary) -> void:
+	if payload.is_empty() or not is_inside_tree():
+		return
+	if _control_req_in_flight:
+		var act := str(payload.get("action", ""))
+		var queued_act := str(_queued_control_payload.get("action", ""))
+		# Never let a background heartbeat overwrite a pending explicit user action.
+		if act != "heartbeat" or _queued_control_payload.is_empty() or queued_act == "heartbeat":
+			_queued_control_payload = payload.duplicate(true)
+		return
+	_run_browser_control_loop(payload.duplicate(true))
+
+
+func _run_browser_control_loop(initial_payload: Dictionary) -> void:
+	_control_req_in_flight = true
+	var next_payload := initial_payload
+	while not next_payload.is_empty() and is_inside_tree():
+		var client := get_node_or_null("/root/BridgeClient")
+		if client == null or not client.has_method("send_browser_control"):
+			break
+		await client.send_browser_control(next_payload)
+		next_payload = _queued_control_payload
+		_queued_control_payload = {}
+	_control_req_in_flight = false
+
+
 func _process(delta: float) -> void:
 	if not _is_open:
 		return
+	if not _xr_mode:
+		var mouse_captured := _is_mouse_captured()
+		if mouse_captured != _last_mouse_captured:
+			_last_mouse_captured = mouse_captured
+			_has_pending_mouse_move = false
+			_last_chrome_vp_pos = Vector2(-999.0, -999.0)
+			_last_chrome_mask = -1
+			if not mouse_captured:
+				_set_crosshair_hover_target("")
+			_emit_desktop_blocking_if_changed()
+		if desktop_ray_suppressed:
+			if _desktop_dragging:
+				_end_desktop_drag()
+			_clear_desktop_hover()
+		elif mouse_captured:
+			_update_desktop_pointer_at_screen_pos(_get_crosshair_screen_pos(), _get_captured_mouse_mask(), true)
+		elif _has_pending_mouse_move:
+			_flush_pending_desktop_mouse_move()
 	if adapter != null:
 		if _android_surface_mode and not _android_surface_attached and is_instance_valid(_web_layer):
 			var surface: Variant = _web_layer.get_android_surface()
@@ -680,98 +766,136 @@ func _process(delta: float) -> void:
 				_android_surface_attached = adapter.attach_android_surface(surface)
 				if _android_surface_attached and chrome_ui != null:
 					chrome_ui.set_web_surface_ready(true)
-		adapter.poll_frame()
+		_poll_frame_accum += maxf(0.0, delta)
+		if _poll_frame_accum >= POLL_FRAME_INTERVAL_SEC:
+			_poll_frame_accum = 0.0
+			adapter.poll_frame()
 	sync_ctrl.tick_heartbeat(delta)
 
 
-# --- Desktop 3D Mouse Raycast, Keyboard Forwarding & 3D Handle Drag ---
+# --- Desktop 3D Mouse / Center-Crosshair Raycast, Keyboard Forwarding & 3D Handle Drag ---
+
+func _is_mouse_captured() -> bool:
+	return DisplayServer.get_name() != "headless" and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+
+
+func _get_crosshair_screen_pos() -> Vector2:
+	var vp := get_viewport() if is_inside_tree() else null
+	var vp_size := vp.get_visible_rect().size if vp != null else Vector2(1280.0, 800.0)
+	return resolve_desktop_ray_screen_pos(true, vp_size, Vector2.ZERO)
+
+
+func _get_captured_mouse_mask() -> int:
+	if _desktop_left_pressed_on_chrome or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		return MOUSE_BUTTON_MASK_LEFT
+	return 0
+
 
 func _input(event: InputEvent) -> void:
+	if _dispatching_subviewport_input:
+		return
 	if not _is_open or _xr_mode or not is_inside_tree():
 		return
 	if DisplayServer.get_name() == "headless":
 		return
-	# When mouse is captured by player camera look, do not intercept mouse events.
-	var mouse_captured := (Input.mouse_mode == Input.MOUSE_MODE_CAPTURED)
-	if mouse_captured:
-		if _desktop_dragging:
-			_end_desktop_drag()
-		_clear_desktop_hover()
+	if desktop_ray_suppressed:
 		return
+
+	var mouse_captured := _is_mouse_captured()
 
 	if event is InputEventKey:
 		_handle_desktop_key_event(event as InputEventKey)
 		return
 
-	if event is InputEventMouseButton or event is InputEventMouseMotion:
-		_handle_desktop_mouse_event(event)
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if mouse_captured:
+			# Let LocalPlayerController rotate the camera normally; crosshair hover/drag
+			# is updated once per frame in _process() from viewport center.
+			return
+		if (mm.button_mask & MOUSE_BUTTON_MASK_RIGHT) != 0 and not _desktop_dragging:
+			return
+		# Coalesce 1000Hz OS mouse-move packets in O(1); raycast & push once per rendered frame!
+		_pending_mouse_pos = mm.position
+		_pending_mouse_rel += mm.relative
+		_pending_mouse_mask = mm.button_mask
+		_has_pending_mouse_move = true
+		if _desktop_dragging:
+			get_viewport().set_input_as_handled()
+		return
+
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		var vp := get_viewport()
+		var vp_size := vp.get_visible_rect().size if vp != null else Vector2(1280.0, 800.0)
+		var ray_screen_pos := resolve_desktop_ray_screen_pos(mouse_captured, vp_size, mb.position)
+		if mouse_captured:
+			_update_desktop_pointer_at_screen_pos(ray_screen_pos, _get_captured_mouse_mask(), true)
+		elif _has_pending_mouse_move:
+			_flush_pending_desktop_mouse_move()
+		_handle_desktop_mouse_button(mb, ray_screen_pos, mouse_captured)
+
+
+func _push_to_chrome_viewport(ev: InputEvent) -> void:
+	var vp := _chrome_panel.get_sub_viewport()
+	if vp == null or _dispatching_subviewport_input:
+		return
+	_dispatching_subviewport_input = true
+	vp.push_input(ev, true)
+	_dispatching_subviewport_input = false
 
 
 func _handle_desktop_key_event(ke: InputEventKey) -> void:
-	if chrome_ui == null or not chrome_ui.has_any_input_focus():
+	if chrome_ui == null:
+		return
+	var url_focused := chrome_ui.is_url_focused()
+	var web_typing := _web_text_input_focused or (not _is_mouse_captured() and chrome_ui.is_web_focused())
+	if not (url_focused or web_typing):
 		return
 	if ke.pressed and not ke.echo and ke.keycode == KEY_ESCAPE:
 		chrome_ui.clear_all_focus()
+		_clear_web_text_input_focus()
 		_emit_desktop_blocking_if_changed()
 		get_viewport().set_input_as_handled()
 		return
-	var vp := _chrome_panel.get_sub_viewport()
-	if vp != null:
-		vp.push_input(ke, true)
-		get_viewport().set_input_as_handled()
+	if url_focused:
+		_push_to_chrome_viewport(ke)
+	elif adapter != null:
+		adapter.inject_key(int(ke.keycode), int(ke.unicode), ke.pressed)
+	get_viewport().set_input_as_handled()
 
 
-func _handle_desktop_mouse_event(event: InputEvent) -> void:
+func _flush_pending_desktop_mouse_move() -> void:
+	_has_pending_mouse_move = false
+	var screen_pos := _pending_mouse_pos
+	var mask := _pending_mouse_mask
+	_pending_mouse_rel = Vector2.ZERO
+	_update_desktop_pointer_at_screen_pos(screen_pos, mask, false)
+
+
+func _update_desktop_pointer_at_screen_pos(screen_pos: Vector2, mask: int, is_crosshair: bool) -> void:
 	var cam := _get_desktop_camera()
 	if cam == null:
+		_set_crosshair_hover_target("")
 		return
-	var screen_pos: Vector2 = event.position
 	var ray_origin := cam.project_ray_origin(screen_pos)
 	var ray_dir := cam.project_ray_normal(screen_pos)
 
-	# 1. Active 3D handle drag
 	if _desktop_dragging:
-		if event is InputEventMouseButton:
-			var mb := event as InputEventMouseButton
-			if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
-				_end_desktop_drag()
-				get_viewport().set_input_as_handled()
-				return
-			elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-				_desktop_drag_distance = clampf(_desktop_drag_distance + DESKTOP_DRAG_WHEEL_STEP_M, DESKTOP_DRAG_MIN_DIST_M, DESKTOP_DRAG_MAX_DIST_M)
-				_apply_desktop_drag_pose(cam.global_position, ray_dir)
-				get_viewport().set_input_as_handled()
-				return
-			elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-				_desktop_drag_distance = clampf(_desktop_drag_distance - DESKTOP_DRAG_WHEEL_STEP_M, DESKTOP_DRAG_MIN_DIST_M, DESKTOP_DRAG_MAX_DIST_M)
-				_apply_desktop_drag_pose(cam.global_position, ray_dir)
-				get_viewport().set_input_as_handled()
-				return
-		elif event is InputEventMouseMotion:
-			_apply_desktop_drag_pose(cam.global_position, ray_dir)
-			get_viewport().set_input_as_handled()
-			return
+		_apply_desktop_drag_pose(cam.global_position, ray_dir)
+		_set_crosshair_hover_target("handle" if is_crosshair else "")
 		return
 
-	# Let right-mouse-drag pass through to LocalPlayerController so user can orbit camera anytime.
-	if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_RIGHT:
-		return
-	if event is InputEventMouseMotion and ((event as InputEventMouseMotion).button_mask & MOUSE_BUTTON_MASK_RIGHT) != 0:
-		return
-
-	# 2. Check ray intersection with drag handle first, then chrome panel
 	var handle_hit := _drag_handle.intersect_ray(ray_origin, ray_dir, DESKTOP_RAY_MAX_DIST_M, false)
 	if not handle_hit.is_empty():
 		_desktop_hovered_handle = true
 		if _desktop_hovered_chrome:
 			_chrome_panel.clear_hover()
 			_desktop_hovered_chrome = false
+			_last_chrome_vp_pos = Vector2(-999.0, -999.0)
+			_last_chrome_mask = -1
 		_drag_handle.dispatch_pointer(handle_hit["position"], false, false, false, 0.0, false)
-		if event is InputEventMouseButton:
-			var mb := event as InputEventMouseButton
-			if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
-				_begin_desktop_drag(cam.global_position, handle_hit["position"])
-				get_viewport().set_input_as_handled()
+		_set_crosshair_hover_target("handle" if is_crosshair else "")
 		return
 	elif _desktop_hovered_handle:
 		_drag_handle.clear_hover()
@@ -780,60 +904,104 @@ func _handle_desktop_mouse_event(event: InputEvent) -> void:
 	var chrome_hit := _chrome_panel.intersect_ray(ray_origin, ray_dir, DESKTOP_RAY_MAX_DIST_M, false)
 	if not chrome_hit.is_empty():
 		var vp_pos: Vector2 = chrome_hit["viewport_pos"]
+		var was_hovered := _desktop_hovered_chrome
 		_desktop_hovered_chrome = true
-		var vp := _chrome_panel.get_sub_viewport()
-		if vp == null:
+		_set_crosshair_hover_target("browser" if is_crosshair else "")
+		if was_hovered and mask == _last_chrome_mask and vp_pos.distance_squared_to(_last_chrome_vp_pos) < 0.04:
 			return
-		if event is InputEventMouseMotion:
-			var src_mm := event as InputEventMouseMotion
-			var mm := InputEventMouseMotion.new()
-			mm.position = vp_pos
-			mm.global_position = vp_pos
-			mm.relative = src_mm.relative
-			mm.button_mask = src_mm.button_mask
-			vp.push_input(mm, true)
-		elif event is InputEventMouseButton:
-			var src_mb := event as InputEventMouseButton
-			if src_mb.button_index == MOUSE_BUTTON_LEFT:
-				_desktop_left_pressed_on_chrome = src_mb.pressed
-			var mb := InputEventMouseButton.new()
-			mb.button_index = src_mb.button_index
-			mb.pressed = src_mb.pressed
-			mb.double_click = src_mb.double_click
-			mb.factor = src_mb.factor if src_mb.factor > 0.0 else 1.0
-			mb.button_mask = src_mb.button_mask
-			mb.position = vp_pos
-			mb.global_position = vp_pos
-			vp.push_input(mb, true)
-			get_viewport().set_input_as_handled()
-			_emit_desktop_blocking_if_changed()
+		var vp_rel := (vp_pos - _last_chrome_vp_pos) if was_hovered else Vector2.ZERO
+		_last_chrome_vp_pos = vp_pos
+		_last_chrome_mask = mask
+		var mm := InputEventMouseMotion.new()
+		mm.position = vp_pos
+		mm.global_position = vp_pos
+		mm.relative = vp_rel
+		mm.button_mask = mask
+		_push_to_chrome_viewport(mm)
 		return
-
-	# Pointer is outside both panel and drag handle
-	if _desktop_left_pressed_on_chrome and event is InputEventMouseButton:
-		var rel_mb := event as InputEventMouseButton
-		if rel_mb.button_index == MOUSE_BUTTON_LEFT and not rel_mb.pressed:
-			_desktop_left_pressed_on_chrome = false
-			var vp := _chrome_panel.get_sub_viewport()
-			if vp != null:
-				var up_ev := InputEventMouseButton.new()
-				up_ev.button_index = MOUSE_BUTTON_LEFT
-				up_ev.pressed = false
-				up_ev.position = Vector2(-10.0, -10.0)
-				up_ev.global_position = Vector2(-10.0, -10.0)
-				vp.push_input(up_ev, true)
-	elif event is InputEventMouseButton:
-		var out_mb := event as InputEventMouseButton
-		if out_mb.button_index == MOUSE_BUTTON_LEFT and out_mb.pressed:
-			# Clicking outside the 3D browser releases typing focus so player can resume camera/WASD.
-			if chrome_ui != null:
-				chrome_ui.hide_volume_popup()
-				chrome_ui.clear_all_focus()
-			_emit_desktop_blocking_if_changed()
 
 	if _desktop_hovered_chrome:
 		_chrome_panel.clear_hover()
 		_desktop_hovered_chrome = false
+		_last_chrome_vp_pos = Vector2(-999.0, -999.0)
+		_last_chrome_mask = -1
+	_set_crosshair_hover_target("")
+
+
+func _handle_desktop_mouse_button(src_mb: InputEventMouseButton, ray_screen_pos: Vector2, is_crosshair: bool) -> void:
+	var cam := _get_desktop_camera()
+	if cam == null:
+		return
+	var ray_origin := cam.project_ray_origin(ray_screen_pos)
+	var ray_dir := cam.project_ray_normal(ray_screen_pos)
+
+	# 1. Active 3D handle drag
+	if _desktop_dragging:
+		if src_mb.button_index == MOUSE_BUTTON_LEFT and not src_mb.pressed:
+			_end_desktop_drag()
+			get_viewport().set_input_as_handled()
+		elif src_mb.button_index == MOUSE_BUTTON_WHEEL_UP and src_mb.pressed:
+			_desktop_drag_distance = clampf(_desktop_drag_distance + DESKTOP_DRAG_WHEEL_STEP_M, DESKTOP_DRAG_MIN_DIST_M, DESKTOP_DRAG_MAX_DIST_M)
+			_apply_desktop_drag_pose(cam.global_position, ray_dir)
+			get_viewport().set_input_as_handled()
+		elif src_mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and src_mb.pressed:
+			_desktop_drag_distance = clampf(_desktop_drag_distance - DESKTOP_DRAG_WHEEL_STEP_M, DESKTOP_DRAG_MIN_DIST_M, DESKTOP_DRAG_MAX_DIST_M)
+			_apply_desktop_drag_pose(cam.global_position, ray_dir)
+			get_viewport().set_input_as_handled()
+		return
+
+	# Let right-mouse-drag pass through to LocalPlayerController so user can orbit camera anytime.
+	if src_mb.button_index == MOUSE_BUTTON_RIGHT:
+		return
+
+	# 2. Check ray intersection with drag handle first, then chrome panel
+	var handle_hit := _drag_handle.intersect_ray(ray_origin, ray_dir, DESKTOP_RAY_MAX_DIST_M, false)
+	if not handle_hit.is_empty():
+		_desktop_hovered_handle = true
+		_set_crosshair_hover_target("handle" if is_crosshair else "")
+		if src_mb.button_index == MOUSE_BUTTON_LEFT and src_mb.pressed:
+			_begin_desktop_drag(cam.global_position, handle_hit["position"])
+			get_viewport().set_input_as_handled()
+		return
+
+	var chrome_hit := _chrome_panel.intersect_ray(ray_origin, ray_dir, DESKTOP_RAY_MAX_DIST_M, false)
+	if not chrome_hit.is_empty():
+		var vp_pos: Vector2 = chrome_hit["viewport_pos"]
+		_desktop_hovered_chrome = true
+		_last_chrome_vp_pos = vp_pos
+		_set_crosshair_hover_target("browser" if is_crosshair else "")
+		if src_mb.button_index == MOUSE_BUTTON_LEFT:
+			_desktop_left_pressed_on_chrome = src_mb.pressed
+		var mb := InputEventMouseButton.new()
+		mb.button_index = src_mb.button_index
+		mb.pressed = src_mb.pressed
+		mb.double_click = src_mb.double_click
+		mb.factor = src_mb.factor if src_mb.factor > 0.0 else 1.0
+		mb.button_mask = src_mb.button_mask
+		mb.position = vp_pos
+		mb.global_position = vp_pos
+		_push_to_chrome_viewport(mb)
+		get_viewport().set_input_as_handled()
+		_emit_desktop_blocking_if_changed()
+		return
+
+	# Pointer button outside both panel and drag handle
+	if _desktop_left_pressed_on_chrome and src_mb.button_index == MOUSE_BUTTON_LEFT and not src_mb.pressed:
+		_desktop_left_pressed_on_chrome = false
+		var up_ev := InputEventMouseButton.new()
+		up_ev.button_index = MOUSE_BUTTON_LEFT
+		up_ev.pressed = false
+		up_ev.position = Vector2(-10.0, -10.0)
+		up_ev.global_position = Vector2(-10.0, -10.0)
+		_push_to_chrome_viewport(up_ev)
+		if is_crosshair:
+			get_viewport().set_input_as_handled()
+	elif src_mb.button_index == MOUSE_BUTTON_LEFT and src_mb.pressed:
+		if chrome_ui != null:
+			chrome_ui.hide_volume_popup()
+			chrome_ui.clear_all_focus()
+		_clear_web_text_input_focus()
+		_emit_desktop_blocking_if_changed()
 
 
 func _begin_desktop_drag(cam_pos: Vector3, hit_world_pos: Vector3) -> void:
@@ -865,6 +1033,12 @@ func _end_desktop_drag() -> void:
 
 
 func _clear_desktop_hover() -> void:
+	_has_pending_mouse_move = false
+	_pending_mouse_rel = Vector2.ZERO
+	_last_chrome_vp_pos = Vector2(-999.0, -999.0)
+	_last_chrome_mask = -1
+	_last_web_move_px = Vector2(-999.0, -999.0)
+	_last_web_move_btn = -1
 	if _desktop_hovered_chrome and _chrome_panel != null:
 		_chrome_panel.clear_hover()
 	_desktop_hovered_chrome = false
@@ -872,6 +1046,26 @@ func _clear_desktop_hover() -> void:
 		_drag_handle.clear_hover()
 	_desktop_hovered_handle = false
 	_desktop_left_pressed_on_chrome = false
+	_set_crosshair_hover_target("")
+
+
+func _set_crosshair_hover_target(target: String) -> void:
+	if _crosshair_hover_target != target:
+		_crosshair_hover_target = target
+		crosshair_hover_changed.emit(target)
+
+
+func _clear_web_text_input_focus() -> void:
+	if _web_text_input_focused:
+		_web_text_input_focused = false
+	if adapter != null and adapter.has_method("blur_active_input"):
+		adapter.blur_active_input()
+
+
+func _on_adapter_text_input_focus_changed(focused: bool) -> void:
+	if _web_text_input_focused != focused:
+		_web_text_input_focused = focused
+		_emit_desktop_blocking_if_changed()
 
 
 func _emit_desktop_blocking_if_changed() -> void:
@@ -1052,8 +1246,14 @@ func _on_local_volume_changed(percent: int) -> void:
 
 
 func _on_web_pointer_event(kind: int, x_px: float, y_px: float, button: int, wheel_y: float) -> void:
-	if adapter != null:
-		adapter.inject_pointer(kind, x_px, y_px, button, wheel_y)
+	if adapter == null:
+		return
+	if kind == NativeWebViewAdapterScript.POINTER_MOVE:
+		if button == _last_web_move_btn and absf(x_px - _last_web_move_px.x) < 0.5 and absf(y_px - _last_web_move_px.y) < 0.5:
+			return
+		_last_web_move_px = Vector2(x_px, y_px)
+		_last_web_move_btn = button
+	adapter.inject_pointer(kind, x_px, y_px, button, wheel_y)
 
 
 func _on_web_key_event(keycode: int, unicode: int, pressed: bool) -> void:

@@ -304,6 +304,7 @@ func _build_ui() -> void:
 	_seek_slider.min_value = 0.0
 	_seek_slider.max_value = 100.0
 	_seek_slider.step = 0.5
+	_seek_slider.scrollable = false
 	_seek_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_seek_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_style_mono_slider(_seek_slider)
@@ -568,6 +569,8 @@ func _on_mute_shortcut_pressed() -> void:
 
 func _on_volume_slider_changed(val: float) -> void:
 	var stepped := BrowserSyncControllerScript.step_volume_percent(int(round(val)))
+	if stepped == _local_volume_percent:
+		return
 	set_local_volume_percent(stepped)
 	local_volume_changed.emit(stepped)
 
@@ -639,7 +642,8 @@ func _on_web_slot_gui_input(event: InputEvent) -> void:
 		web_pointer_event.emit(NativeWebViewAdapterScript.POINTER_MOVE, px.x, px.y, btn, 0.0)
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
-		if mb.pressed:
+		var is_wheel := mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN
+		if mb.pressed and not is_wheel:
 			hide_volume_popup()
 			if _url_edit != null and _url_edit.has_focus():
 				_url_edit.release_focus()

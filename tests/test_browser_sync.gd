@@ -55,6 +55,8 @@ func _run_all() -> void:
 		return
 	if not _test_media_bridge_js_and_adapter_stub():
 		return
+	if not _test_desktop_crosshair_ray_and_focus_bridge():
+		return
 	if not await _test_chrome_ui_and_spatial_panel_smoke():
 		return
 	print("ALL BrowserSync & SpatialBrowserPanel TESTS PASSED")
@@ -624,6 +626,47 @@ func _test_media_bridge_js_and_adapter_stub() -> bool:
 	if not _assert_eq(got_media.size(), 1, "stub web message should emit media_state_changed"):
 		return false
 	if not _assert_true(stub.get_eval_log().size() >= 1, "set_local_volume should invoke eval_js"):
+		return false
+	stub.dispose()
+	return true
+
+
+func _test_desktop_crosshair_ray_and_focus_bridge() -> bool:
+	# 1. Captured-mouse mode always resolves ray point to exact viewport center
+	var vp_1280 := Vector2(1280.0, 800.0)
+	var raw_cursor := Vector2(142.0, 688.0)
+	var captured_pt := SpatialBrowserPanelScript.resolve_desktop_ray_screen_pos(true, vp_1280, raw_cursor)
+	if not _assert_eq(captured_pt, Vector2(640.0, 400.0), "captured mode must cast ray from exact viewport center (1280x800)"):
+		return false
+
+	var vp_1080 := Vector2(1920.0, 1080.0)
+	var captured_1080 := SpatialBrowserPanelScript.resolve_desktop_ray_screen_pos(true, vp_1080, Vector2(10.0, 10.0))
+	if not _assert_eq(captured_1080, Vector2(960.0, 540.0), "captured mode must cast ray from exact viewport center (1920x1080)"):
+		return false
+
+	# 2. Free-cursor mode preserves exact raw mouse cursor coordinates
+	var free_pt := SpatialBrowserPanelScript.resolve_desktop_ray_screen_pos(false, vp_1280, raw_cursor)
+	if not _assert_eq(free_pt, raw_cursor, "free-cursor mode must cast ray from actual mouse cursor position"):
+		return false
+
+	# 3. Media bridge JS & adapter text_focus signal for web <input> detection in crosshair mode
+	var js := NativeWebViewAdapterScript.load_media_bridge_js()
+	if not _assert_true(js.contains("blurActiveInput") and js.contains("textInputFocused"),
+		"browser_media_bridge.js must expose textInputFocused and blurActiveInput"):
+		return false
+
+	var stub := NativeWebViewAdapterScript.StubWebViewAdapter.new()
+	stub.initialize(1920, 1080)
+	var focus_events: Array = []
+	stub.text_input_focus_changed.connect(func(f: bool) -> void: focus_events.append(f))
+	stub.simulate_web_message('{"type":"text_focus","focused":true}')
+	stub.simulate_web_message('{"type":"text_focus","focused":true}') # duplicate must not re-emit
+	stub.blur_active_input()
+	if not _assert_eq(focus_events, [true, false], "text_focus and blur_active_input must emit deduplicated focus transitions"):
+		return false
+	stub.simulate_web_message('{"type":"media_state","url":"https://www.bilibili.com","hasVideo":false,"textInputFocused":true}')
+	stub.load_url("https://www.bilibili.com/video/BV1next") # navigation resets text focus
+	if not _assert_eq(focus_events, [true, false, true, false], "load_url must reset web text input focus"):
 		return false
 	stub.dispose()
 	return true

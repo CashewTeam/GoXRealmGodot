@@ -35,6 +35,7 @@ var _auto_connect_attempted: bool = false
 var _bot_low_power_applied: bool = false
 var _is_quest := OS.has_feature("quest")
 var disable_auto_boot: bool = false
+var _suppress_mouse_capture_once: bool = false
 
 
 func _ready() -> void:
@@ -243,6 +244,10 @@ func _build_ui() -> void:
 	_browser_panel.desktop_input_blocking_changed.connect(func(_b: bool) -> void:
 		_sync_input_suppression()
 	)
+	_browser_panel.crosshair_hover_changed.connect(func(target: String) -> void:
+		if _in_world_hud != null and _in_world_hud.has_method("set_browser_crosshair_target"):
+			_in_world_hud.set_browser_crosshair_target(target)
+	)
 
 	_main_menu = MainMenuScript.new()
 	_main_menu.bind_world(world_ctrl)
@@ -448,18 +453,20 @@ func _toggle_browser_panel() -> void:
 	else:
 		var will_open := not _browser_panel.is_browser_open()
 		if will_open:
+			_suppress_mouse_capture_once = true
 			if _quick_panel != null and _quick_panel.is_panel_open():
 				_quick_panel.close_panel()
 			_browser_panel.open_browser(anchor_pos, anchor_rot, true)
 			# Release mouse capture on open so the user can immediately click/drag the 3D browser.
 			if world_ctrl != null and world_ctrl.local_player != null:
 				world_ctrl.local_player.release_mouse()
-				call_deferred("_release_desktop_mouse_for_browser")
+			call_deferred("_release_desktop_mouse_for_browser")
 		else:
 			_browser_panel.close_browser()
 
 
 func _release_desktop_mouse_for_browser() -> void:
+	_suppress_mouse_capture_once = false
 	if _browser_panel != null and _browser_panel.is_desktop_open() and world_ctrl != null and world_ctrl.local_player != null:
 		world_ctrl.local_player.release_mouse()
 
@@ -734,7 +741,7 @@ func _on_state_disconnected(reason: String) -> void:
 
 
 func _capture_world_mouse_if_ready() -> void:
-	if _is_xr_client_active():
+	if _is_xr_client_active() or _suppress_mouse_capture_once:
 		return
 	var state := get_node_or_null("/root/AppState")
 	if state == null or not bool(state.session_connected):
@@ -765,6 +772,8 @@ func _sync_input_suppression(_blocked: bool = false) -> void:
 	var menu_open: bool = (not is_xr) and _main_menu != null and _main_menu.is_menu_open()
 	var quick_open: bool = (not is_xr) and _quick_panel != null and _quick_panel.is_panel_open()
 	var browser_blocking: bool = (not is_xr) and _browser_panel != null and _browser_panel.is_desktop_input_blocking()
+	if _browser_panel != null:
+		_browser_panel.desktop_ray_suppressed = (not connected_now) or is_xr or menu_open or quick_open or hud_blocks
 	world_ctrl.local_player.user_input_suppressed = (not connected_now) or bot_taking_input or hud_blocks or menu_open or quick_open or browser_blocking
 
 

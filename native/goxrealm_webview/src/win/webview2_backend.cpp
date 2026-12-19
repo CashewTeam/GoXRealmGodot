@@ -14,7 +14,18 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <dcomp.h>
+#include <roapi.h>
+#include <winstring.h>
+#include <windows.graphics.capture.h>
+#include <windows.graphics.capture.interop.h>
+#include <windows.graphics.directx.direct3d11.h>
 #include <WebView2.h>
+
+// MUST have external/global linkage (NOT anonymous namespace!), otherwise GCC -O3 -fdevirtualize
+// assumes no external COM implementation can exist and replaces GetInterface() with __cxa_pure_virtual!
+struct IDirect3DDxgiInterfaceAccess : public ::IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetInterface(REFIID iid, void **p) = 0;
+};
 
 #include <algorithm>
 #include <atomic>
@@ -38,9 +49,13 @@ namespace gox {
 namespace {
 
 constexpr UINT kMsgRunQueue = WM_APP + 101;
-constexpr UINT_PTR kCaptureTimerId = 1;
+constexpr UINT kMsgStartInit = WM_APP + 102;
+constexpr UINT kMsgShutdown = WM_APP + 103;
+constexpr UINT_PTR kFallbackCaptureTimerId = 1;
 constexpr UINT kCaptureIntervalMs = 33; // ~30 fps capture cadence
 constexpr DWORD kPwRenderFullContent = 0x00000002;
+constexpr size_t kMaxTaskQueueSize = 256;
+constexpr size_t kMaxPendingScripts = 64;
 
 const wchar_t *kDesktopUserAgent =
     L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -48,7 +63,7 @@ const wchar_t *kDesktopUserAgent =
 
 const wchar_t *kHostWindowClass = L"GoxRealmWebView2HostWnd";
 
-// Explicit WebView2 IIDs (matches third_party/webview2/include/WebView2.h, avoids __uuidof / static lib dependency)
+// Explicit WebView2 IIDs (matches third_party/webview2/include/WebView2.h)
 static constexpr GUID kIidWebView2Env3 =
     {0x80a22ae3, 0xbe7c, 0x4ce2, {0xaf, 0xe1, 0x5a, 0x50, 0x05, 0x6c, 0xde, 0xeb}};
 static constexpr GUID kIidWebView2Settings2 =
@@ -80,8 +95,72 @@ static constexpr GUID kIid_NewWindow =
 static constexpr GUID kIid_WebMessage =
     {0x57213f19, 0x00e6, 0x49fa, {0x8e, 0x07, 0x89, 0x8e, 0xa0, 0x1e, 0xcb, 0xd2}};
 
+// Explicit Windows.Graphics.Capture & Direct3D11 interop IIDs
+static constexpr GUID kIidWgcInterop =
+    {0x3628e81b, 0x3cac, 0x4c60, {0xb7, 0xf4, 0x23, 0xce, 0x0e, 0x0c, 0x33, 0x56}};
+static constexpr GUID kIidWgcItem =
+    {0x79c3f95b, 0x31f7, 0x4ec2, {0xa4, 0x64, 0x63, 0x2e, 0xf5, 0xd3, 0x07, 0x60}};
+static constexpr GUID kIidWgcPoolStatics2 =
+    {0x589b103f, 0x6bbc, 0x5df5, {0xa9, 0x91, 0x02, 0xe2, 0x8b, 0x3b, 0x66, 0xd5}};
+static constexpr GUID kIidWgcSession2 =
+    {0x2c39ae40, 0x7d2e, 0x5044, {0x80, 0x4e, 0x8b, 0x67, 0x99, 0xd4, 0xcf, 0x9e}};
+static constexpr GUID kIidWgcSession3 =
+    {0xf2cdd966, 0x22ae, 0x5ea1, {0x95, 0x96, 0x3a, 0x28, 0x93, 0x44, 0xc3, 0xbe}};
+static constexpr GUID kIidWinRtD3DDevice =
+    {0xa37624ab, 0x8d5f, 0x4650, {0x9d, 0x3e, 0x9e, 0xae, 0x3d, 0x9b, 0xc6, 0x70}};
+static constexpr GUID kIidDxgiAccess =
+    {0xa9b3d012, 0x3df2, 0x4ee3, {0xb8, 0xd1, 0x86, 0x95, 0xf4, 0x57, 0xd3, 0xc1}};
+static constexpr GUID kIidD3D11Texture2D =
+    {0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}};
+static constexpr GUID kIidWinRtClosable =
+    {0x30d5a829, 0x7fa4, 0x4026, {0x83, 0xbb, 0xd7, 0x5b, 0xae, 0x4e, 0xa9, 0x9e}};
+
+// Dynamically loaded WinRT / D3D11 interop functions (keeps DLL import table pure Win32)
+struct WinRtCaptureProcs {
+    using RoInitializeFn = HRESULT(WINAPI *)(RO_INIT_TYPE);
+    using RoUninitializeFn = void(WINAPI *)();
+    using RoGetActivationFactoryFn = HRESULT(WINAPI *)(HSTRING, REFIID, void **);
+    using WindowsCreateStringFn = HRESULT(WINAPI *)(PCNZWCH, UINT32, HSTRING *);
+    using WindowsDeleteStringFn = HRESULT(WINAPI *)(HSTRING);
+    using CreateDirect3D11DeviceFromDXGIDeviceFn = HRESULT(WINAPI *)(IDXGIDevice *, IInspectable **);
+
+    RoInitializeFn ro_init = nullptr;
+    RoUninitializeFn ro_uninit = nullptr;
+    RoGetActivationFactoryFn ro_get_factory = nullptr;
+    WindowsCreateStringFn str_create = nullptr;
+    WindowsDeleteStringFn str_delete = nullptr;
+    CreateDirect3D11DeviceFromDXGIDeviceFn create_winrt_d3d = nullptr;
+    bool ok = false;
+};
+
+const WinRtCaptureProcs &get_winrt_procs() {
+    static WinRtCaptureProcs s_procs = []() {
+        WinRtCaptureProcs p;
+        HMODULE combase = LoadLibraryW(L"combase.dll");
+        HMODULE d3d11 = LoadLibraryW(L"d3d11.dll");
+        if (combase && d3d11) {
+            p.ro_init = reinterpret_cast<WinRtCaptureProcs::RoInitializeFn>(
+                GetProcAddress(combase, "RoInitialize"));
+            p.ro_uninit = reinterpret_cast<WinRtCaptureProcs::RoUninitializeFn>(
+                GetProcAddress(combase, "RoUninitialize"));
+            p.ro_get_factory = reinterpret_cast<WinRtCaptureProcs::RoGetActivationFactoryFn>(
+                GetProcAddress(combase, "RoGetActivationFactory"));
+            p.str_create = reinterpret_cast<WinRtCaptureProcs::WindowsCreateStringFn>(
+                GetProcAddress(combase, "WindowsCreateString"));
+            p.str_delete = reinterpret_cast<WinRtCaptureProcs::WindowsDeleteStringFn>(
+                GetProcAddress(combase, "WindowsDeleteString"));
+            p.create_winrt_d3d = reinterpret_cast<WinRtCaptureProcs::CreateDirect3D11DeviceFromDXGIDeviceFn>(
+                GetProcAddress(d3d11, "CreateDirect3D11DeviceFromDXGIDevice"));
+            p.ok = p.ro_init && p.ro_uninit && p.ro_get_factory &&
+                   p.str_create && p.str_delete && p.create_winrt_d3d;
+        }
+        return p;
+    }();
+    return s_procs;
+}
+
 // ============================================================================
-// UTF-8 <-> UTF-16 helpers
+// UTF-8 <-> UTF-16 & path helpers
 // ============================================================================
 
 std::wstring utf8_to_wide(const std::string &s) {
@@ -138,7 +217,37 @@ std::wstring get_user_data_folder() {
         base.push_back(L'\\');
     }
     base += L"GoXRealm\\WebView2Profile";
+    SHCreateDirectoryExW(nullptr, base.c_str(), nullptr);
     return base;
+}
+
+using CreateEnvWithOptionsFn = HRESULT(STDAPICALLTYPE *)(
+    PCWSTR browserExecutableFolder,
+    PCWSTR userDataFolder,
+    ICoreWebView2EnvironmentOptions *environmentOptions,
+    ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *environmentCreatedHandler);
+
+CreateEnvWithOptionsFn get_create_env_fn() {
+    static std::mutex s_mu;
+    static HMODULE s_mod = nullptr;
+    static CreateEnvWithOptionsFn s_fn = nullptr;
+
+    std::lock_guard<std::mutex> lock(s_mu);
+    if (s_fn) return s_fn;
+
+    std::wstring dir = get_module_directory();
+    if (!dir.empty()) {
+        std::wstring full = dir + L"\\WebView2Loader.dll";
+        s_mod = LoadLibraryW(full.c_str());
+    }
+    if (!s_mod) {
+        s_mod = LoadLibraryW(L"WebView2Loader.dll");
+    }
+    if (s_mod) {
+        s_fn = reinterpret_cast<CreateEnvWithOptionsFn>(
+            GetProcAddress(s_mod, "CreateCoreWebView2EnvironmentWithOptions"));
+    }
+    return s_fn;
 }
 
 // ============================================================================
@@ -184,7 +293,6 @@ private:
     Fn fn_;
 };
 
-// Minimal ICoreWebView2EnvironmentOptions for autoplay-without-gesture flag
 class SimpleWebView2EnvironmentOptions final : public ICoreWebView2EnvironmentOptions {
 public:
     explicit SimpleWebView2EnvironmentOptions(std::wstring args) : args_(std::move(args)) {}
@@ -245,7 +353,6 @@ private:
     std::wstring args_;
 };
 
-// Map Godot 4 @GlobalScope.Key values to Win32 VK_* codes.
 UINT godot_key_to_vk(int64_t keycode) {
     if (keycode >= 'A' && keycode <= 'Z') return static_cast<UINT>(keycode);
     if (keycode >= 'a' && keycode <= 'z') return static_cast<UINT>(keycode - 'a' + 'A');
@@ -253,24 +360,24 @@ UINT godot_key_to_vk(int64_t keycode) {
     if (keycode == 32) return VK_SPACE;
 
     switch (keycode) {
-        case 4194305: return VK_ESCAPE;     // KEY_ESCAPE
-        case 4194306: return VK_TAB;        // KEY_TAB
-        case 4194308: return VK_BACK;       // KEY_BACKSPACE
-        case 4194309: return VK_RETURN;     // KEY_ENTER
-        case 4194310: return VK_RETURN;     // KEY_KP_ENTER
-        case 4194311: return VK_INSERT;     // KEY_INSERT
-        case 4194312: return VK_DELETE;     // KEY_DELETE
-        case 4194317: return VK_HOME;       // KEY_HOME
-        case 4194318: return VK_END;        // KEY_END
-        case 4194319: return VK_LEFT;       // KEY_LEFT
-        case 4194320: return VK_UP;         // KEY_UP
-        case 4194321: return VK_RIGHT;      // KEY_RIGHT
-        case 4194322: return VK_DOWN;       // KEY_DOWN
-        case 4194323: return VK_PRIOR;      // KEY_PAGEUP
-        case 4194324: return VK_NEXT;       // KEY_PAGEDOWN
-        case 4194325: return VK_SHIFT;      // KEY_SHIFT
-        case 4194326: return VK_CONTROL;    // KEY_CTRL
-        case 4194328: return VK_MENU;       // KEY_ALT
+        case 4194305: return VK_ESCAPE;
+        case 4194306: return VK_TAB;
+        case 4194308: return VK_BACK;
+        case 4194309: return VK_RETURN;
+        case 4194310: return VK_RETURN;
+        case 4194311: return VK_INSERT;
+        case 4194312: return VK_DELETE;
+        case 4194317: return VK_HOME;
+        case 4194318: return VK_END;
+        case 4194319: return VK_LEFT;
+        case 4194320: return VK_UP;
+        case 4194321: return VK_RIGHT;
+        case 4194322: return VK_DOWN;
+        case 4194323: return VK_PRIOR;
+        case 4194324: return VK_NEXT;
+        case 4194325: return VK_SHIFT;
+        case 4194326: return VK_CONTROL;
+        case 4194328: return VK_MENU;
         default: return 0;
     }
 }
@@ -303,122 +410,99 @@ HWND find_webview_input_hwnd(HWND root) {
     return root;
 }
 
-using CreateEnvWithOptionsFn = HRESULT(STDAPICALLTYPE *)(
-    PCWSTR browserExecutableFolder,
-    PCWSTR userDataFolder,
-    ICoreWebView2EnvironmentOptions *environmentOptions,
-    ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *environmentCreatedHandler);
-
 // ============================================================================
-// WindowsWebView2Backend
+// Ref-counted WebView2 Session:
+// - Non-blocking STA UI thread (WebView2 + coalesced input + COM re-entrancy guard)
+// - Dedicated Windows.Graphics.Capture (Direct3D11CaptureFramePool::CreateFreeThreaded)
+//   worker thread for zero-PrintWindow, zero-DWM-stall 1080p hardware frame capture
+// - Automatic non-reentrant PrintWindow fallback on legacy systems lacking borderless WGC
 // ============================================================================
 
-class WindowsWebView2Backend final : public IWebViewBackend {
+class WebView2Session final : public std::enable_shared_from_this<WebView2Session> {
 public:
-    WindowsWebView2Backend() = default;
-    ~WindowsWebView2Backend() override { dispose(); }
+    WebView2Session(int width, int height, WebViewCallbacks callbacks, CreateEnvWithOptionsFn create_env_fn)
+        : width_(width), height_(height), target_w_(width), target_h_(height),
+          callbacks_(std::move(callbacks)), create_env_fn_(create_env_fn) {}
 
-    bool initialize(int width, int height, const WebViewCallbacks &callbacks) override {
-        dispose();
-
-        width_ = std::clamp(width, 64, 4096);
-        height_ = std::clamp(height, 64, 4096);
-        callbacks_ = callbacks;
-
-        if (!load_webview2_loader()) {
-            gd_log_error("GoxWebView (Win): failed to load WebView2Loader.dll.");
-            return false;
-        }
-
-        stopping_.store(false);
-        init_done_.store(false);
-        init_ok_.store(false);
-
-        ui_thread_ = std::thread([this]() { ui_thread_main(); });
-
-        // Wait up to 3s for STA window creation (WebView2 env creation completes asynchronously on STA)
-        for (int i = 0; i < 300 && !init_done_.load(); ++i) {
-            Sleep(10);
-        }
-
-        if (!init_ok_.load()) {
-            dispose();
-            return false;
-        }
-        return true;
+    void start_async() {
+        auto self = shared_from_this();
+        std::thread([self]() { self->sta_thread_main(); }).detach();
     }
 
-    void resize(int width, int height) override {
-        width = std::clamp(width, 64, 4096);
-        height = std::clamp(height, 64, 4096);
-        enqueue_task([this, width, height]() { apply_resize_on_ui(width, height); });
+    void request_shutdown() {
+        stopping_.store(true);
+        {
+            std::lock_guard<std::mutex> lock(cb_mu_);
+            callbacks_ = {};
+        }
+        {
+            std::lock_guard<std::mutex> lock(queue_mu_);
+            tasks_.clear();
+            has_coalesced_move_ = false;
+            has_coalesced_wheel_ = false;
+        }
+        HWND h = hwnd_.load();
+        if (h) {
+            PostMessageW(h, kMsgShutdown, 0, 0);
+        }
     }
 
-    void load_url(const std::string &url) override {
-        enqueue_task([this, url]() {
-            pending_url_ = url;
-            if (webview_) {
-                std::wstring wurl = utf8_to_wide(url);
-                webview_->Navigate(wurl.c_str());
-                pending_url_.clear();
+    void enqueue_task(std::function<void(WebView2Session &)> fn) {
+        if (stopping_.load()) return;
+        {
+            std::lock_guard<std::mutex> lock(queue_mu_);
+            if (tasks_.size() >= kMaxTaskQueueSize) {
+                tasks_.pop_front();
             }
+            tasks_.push_back(std::move(fn));
+        }
+        post_single_wake();
+    }
+
+    void enqueue_pointer(PointerKind kind, float x, float y, PointerButton button, float wheel_y) {
+        if (stopping_.load()) return;
+        if (kind == PointerKind::Move) {
+            {
+                std::lock_guard<std::mutex> lock(queue_mu_);
+                coalesced_move_x_ = x;
+                coalesced_move_y_ = y;
+                coalesced_move_btn_ = button;
+                has_coalesced_move_ = true;
+            }
+            post_single_wake();
+            return;
+        }
+        if (kind == PointerKind::Wheel) {
+            {
+                std::lock_guard<std::mutex> lock(queue_mu_);
+                coalesced_wheel_x_ = x;
+                coalesced_wheel_y_pos_ = y;
+                coalesced_wheel_delta_ += wheel_y;
+                has_coalesced_wheel_ = true;
+            }
+            post_single_wake();
+            return;
+        }
+        // Button Down / Up preserve exact sequence ordering
+        enqueue_task([kind, x, y, button](WebView2Session &s) {
+            s.apply_pointer_on_ui(kind, x, y, button, 0.0f);
         });
     }
 
-    void go_back() override {
-        enqueue_task([this]() {
-            if (webview_) {
-                BOOL can = FALSE;
-                if (SUCCEEDED(webview_->get_CanGoBack(&can)) && can) {
-                    webview_->GoBack();
+    bool poll_frame_and_logs(FrameBuffer &out_frame) {
+        {
+            std::vector<std::string> errs;
+            {
+                std::lock_guard<std::mutex> lock(log_mu_);
+                if (!pending_errors_.empty()) {
+                    errs.swap(pending_errors_);
                 }
             }
-        });
-    }
-
-    void go_forward() override {
-        enqueue_task([this]() {
-            if (webview_) {
-                BOOL can = FALSE;
-                if (SUCCEEDED(webview_->get_CanGoForward(&can)) && can) {
-                    webview_->GoForward();
-                }
+            for (const auto &e : errs) {
+                gd_log_error(e);
             }
-        });
-    }
+        }
 
-    void reload() override {
-        enqueue_task([this]() {
-            if (webview_) {
-                webview_->Reload();
-            }
-        });
-    }
-
-    void eval_js(const std::string &script) override {
-        enqueue_task([this, script]() {
-            if (webview_) {
-                std::wstring ws = utf8_to_wide(script);
-                webview_->ExecuteScript(ws.c_str(), nullptr);
-            } else {
-                pending_scripts_.push_back(script);
-            }
-        });
-    }
-
-    void inject_pointer(PointerKind kind, float x, float y, PointerButton button, float wheel_y) override {
-        enqueue_task([this, kind, x, y, button, wheel_y]() {
-            apply_pointer_on_ui(kind, x, y, button, wheel_y);
-        });
-    }
-
-    void inject_key(int64_t keycode, int64_t unicode, bool pressed) override {
-        enqueue_task([this, keycode, unicode, pressed]() {
-            apply_key_on_ui(keycode, unicode, pressed);
-        });
-    }
-
-    bool poll_frame(FrameBuffer &out_frame) override {
         std::lock_guard<std::mutex> lock(frame_mu_);
         if (!frame_dirty_ || latest_frame_.width <= 0 || latest_frame_.height <= 0) {
             return false;
@@ -426,544 +510,75 @@ public:
         out_frame.width = latest_frame_.width;
         out_frame.height = latest_frame_.height;
         out_frame.rgba.swap(latest_frame_.rgba);
-        // Ensure latest_frame_ keeps capacity for next capture without reallocation
-        if (latest_frame_.rgba.size() != out_frame.rgba.size()) {
-            latest_frame_.rgba.resize(out_frame.rgba.size());
-        }
         frame_dirty_ = false;
         return true;
     }
 
-    void dispose() override {
-        stopping_.store(true);
-        if (ui_thread_.joinable()) {
-            HWND h = hwnd_.load();
-            if (h) {
-                PostMessageW(h, WM_CLOSE, 0, 0);
-            }
-            ui_thread_.join();
-        }
-        if (loader_module_) {
-            FreeLibrary(loader_module_);
-            loader_module_ = nullptr;
-            create_env_fn_ = nullptr;
-        }
-    }
-
-private:
-    bool load_webview2_loader() {
-        std::wstring dir = get_module_directory();
-        if (!dir.empty()) {
-            std::wstring full = dir + L"\\WebView2Loader.dll";
-            loader_module_ = LoadLibraryW(full.c_str());
-        }
-        if (!loader_module_) {
-            loader_module_ = LoadLibraryW(L"WebView2Loader.dll");
-        }
-        if (!loader_module_) {
-            return false;
-        }
-        create_env_fn_ = reinterpret_cast<CreateEnvWithOptionsFn>(
-            GetProcAddress(loader_module_, "CreateCoreWebView2EnvironmentWithOptions"));
-        return create_env_fn_ != nullptr;
-    }
-
-    void enqueue_task(std::function<void()> fn) {
-        if (stopping_.load()) return;
-        {
-            std::lock_guard<std::mutex> lock(queue_mu_);
-            tasks_.push_back(std::move(fn));
-        }
-        HWND h = hwnd_.load();
-        if (h) {
-            PostMessageW(h, kMsgRunQueue, 0, 0);
-        }
-    }
-
-    void drain_tasks_on_ui() {
-        std::deque<std::function<void()>> batch;
-        {
-            std::lock_guard<std::mutex> lock(queue_mu_);
-            batch.swap(tasks_);
-        }
-        for (auto &fn : batch) {
-            if (stopping_.load()) break;
-            fn();
-        }
-    }
-
-    static LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
-        auto *self = reinterpret_cast<WindowsWebView2Backend *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        if (msg == WM_NCCREATE) {
-            auto *cs = reinterpret_cast<CREATESTRUCTW *>(lparam);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
-            return DefWindowProcW(hwnd, msg, wparam, lparam);
-        }
-        if (!self) {
-            return DefWindowProcW(hwnd, msg, wparam, lparam);
-        }
-        switch (msg) {
-            case kMsgRunQueue:
-                self->drain_tasks_on_ui();
-                return 0;
-            case WM_TIMER:
-                if (wparam == kCaptureTimerId) {
-                    self->capture_frame_on_ui();
-                }
-                return 0;
-            case WM_CLOSE:
-                DestroyWindow(hwnd);
-                return 0;
-            case WM_DESTROY:
-                KillTimer(hwnd, kCaptureTimerId);
-                PostQuitMessage(0);
-                return 0;
-            default:
-                return DefWindowProcW(hwnd, msg, wparam, lparam);
-        }
-    }
-
-    void ui_thread_main() {
-        // Lock this UI thread to Per-Monitor DPI Aware V2 so Windows 125%/150%/200% desktop
-        // scaling never virtualizes or clips a 1920x1080 offscreen WebView2 host window.
-        if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
-            using SetThreadDpiAwarenessContextFn = DPI_AWARENESS_CONTEXT(WINAPI *)(DPI_AWARENESS_CONTEXT);
-            auto set_dpi_ctx = reinterpret_cast<SetThreadDpiAwarenessContextFn>(
-                GetProcAddress(user32, "SetThreadDpiAwarenessContext"));
-            if (set_dpi_ctx) {
-                set_dpi_ctx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            }
-        }
-
-        HRESULT hr_co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        bool did_co_init = SUCCEEDED(hr_co);
-
-        HINSTANCE hinst = GetModuleHandleW(nullptr);
-        WNDCLASSEXW wc = {};
-        wc.cbSize = sizeof(wc);
-        wc.lpfnWndProc = host_wnd_proc;
-        wc.hInstance = hinst;
-        wc.lpszClassName = kHostWindowClass;
-        RegisterClassExW(&wc);
-
-        // Offscreen, non-activating, taskbar-hidden window so DWM composes WebView2 continuously
-        // without stealing focus or appearing on the desktop.
-        HWND hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-            kHostWindowClass,
-            L"GoxRealmWebView2",
-            WS_POPUP | WS_VISIBLE,
-            -32000, -32000,
-            width_, height_,
-            nullptr, nullptr, hinst, this);
-
-        if (!hwnd) {
-            init_ok_.store(false);
-            init_done_.store(true);
-            if (did_co_init) CoUninitialize();
-            return;
-        }
-
-        hwnd_.store(hwnd);
-        create_capture_dib_on_ui(width_, height_);
-        init_dcomp_on_ui(hwnd);
-        start_webview2_creation_on_ui(hwnd);
-        SetTimer(hwnd, kCaptureTimerId, kCaptureIntervalMs, nullptr);
-
-        init_ok_.store(true);
-        init_done_.store(true);
-
-        MSG msg;
-        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-
-        cleanup_ui_resources();
-        hwnd_.store(nullptr);
-        if (did_co_init) {
-            CoUninitialize();
-        }
-    }
-
-    void init_dcomp_on_ui(HWND hwnd) {
-        D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-        HRESULT hr = D3D11CreateDevice(
-            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            levels, 2, D3D11_SDK_VERSION,
-            &d3d_device_, nullptr, nullptr);
-        if (FAILED(hr) || !d3d_device_) {
-            return;
-        }
-
-        IDXGIDevice *dxgi = nullptr;
-        if (FAILED(d3d_device_->QueryInterface(IID_PPV_ARGS(&dxgi))) || !dxgi) {
-            return;
-        }
-
-        hr = DCompositionCreateDevice(dxgi, IID_PPV_ARGS(&dcomp_device_));
-        dxgi->Release();
-        if (FAILED(hr) || !dcomp_device_) {
-            return;
-        }
-
-        if (SUCCEEDED(dcomp_device_->CreateTargetForHwnd(hwnd, TRUE, &dcomp_target_)) &&
-            SUCCEEDED(dcomp_device_->CreateVisual(&dcomp_visual_))) {
-            dcomp_target_->SetRoot(dcomp_visual_);
-            dcomp_device_->Commit();
-        }
-    }
-
-    void start_webview2_creation_on_ui(HWND hwnd) {
-        std::wstring user_data = get_user_data_folder();
-        auto *options = new SimpleWebView2EnvironmentOptions(
-            L"--autoplay-policy=no-user-gesture-required "
-            L"--force-device-scale-factor=1 "
-            L"--disable-features=msWebOOUI,msPdfOOUI");
-
-        auto *env_handler = new ComHandler2<
-            ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,
-            HRESULT,
-            ICoreWebView2Environment *>(
-            kIid_EnvCompleted,
-            [this, hwnd](HRESULT res, ICoreWebView2Environment *env) -> HRESULT {
-                if (FAILED(res) || !env || stopping_.load()) {
-                    gd_log_error("GoxWebView (Win): CreateCoreWebView2Environment failed.");
-                    return S_OK;
-                }
-                env_ = env;
-                env_->AddRef();
-
-                // Prefer CompositionController (direct SendMouseInput without focus hijack)
-                ICoreWebView2Environment3 *env3 = nullptr;
-                if (dcomp_visual_ && SUCCEEDED(env_->QueryInterface(kIidWebView2Env3, reinterpret_cast<void **>(&env3))) && env3) {
-                    auto *comp_handler = new ComHandler2<
-                        ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler,
-                        HRESULT,
-                        ICoreWebView2CompositionController *>(
-                        kIid_CompCtrlCompleted,
-                        [this](HRESULT hr, ICoreWebView2CompositionController *comp) -> HRESULT {
-                            if (FAILED(hr) || !comp || stopping_.load()) {
-                                // Fallback to classic controller
-                                create_classic_controller_on_ui();
-                                return S_OK;
-                            }
-                            composition_controller_ = comp;
-                            composition_controller_->AddRef();
-                            composition_controller_->put_RootVisualTarget(dcomp_visual_);
-                            if (dcomp_device_) {
-                                dcomp_device_->Commit();
-                            }
-                            ICoreWebView2Controller *ctrl = nullptr;
-                            if (SUCCEEDED(composition_controller_->QueryInterface(kIidWebView2Controller, reinterpret_cast<void **>(&ctrl))) && ctrl) {
-                                attach_controller_on_ui(ctrl);
-                                ctrl->Release();
-                            }
-                            return S_OK;
-                        });
-                    env3->CreateCoreWebView2CompositionController(hwnd, comp_handler);
-                    comp_handler->Release();
-                    env3->Release();
-                } else {
-                    create_classic_controller_on_ui();
-                }
-                return S_OK;
-            });
-
-        HRESULT hr_env = create_env_fn_(nullptr, user_data.c_str(), options, env_handler);
-        if (FAILED(hr_env)) {
-            char buf[128];
-            std::snprintf(buf, sizeof(buf),
-                          "GoxWebView (Win): CreateCoreWebView2EnvironmentWithOptions failed hr=0x%08lX",
-                          static_cast<unsigned long>(hr_env));
-            gd_log_error(buf);
-        }
-        env_handler->Release();
-        options->Release();
-    }
-
-    void create_classic_controller_on_ui() {
-        HWND hwnd = hwnd_.load();
-        if (!env_ || !hwnd || stopping_.load()) return;
-        auto *ctrl_handler = new ComHandler2<
-            ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
-            HRESULT,
-            ICoreWebView2Controller *>(
-            kIid_CtrlCompleted,
-            [this](HRESULT hr, ICoreWebView2Controller *ctrl) -> HRESULT {
-                if (SUCCEEDED(hr) && ctrl && !stopping_.load()) {
-                    attach_controller_on_ui(ctrl);
-                }
-                return S_OK;
-            });
-        env_->CreateCoreWebView2Controller(hwnd, ctrl_handler);
-        ctrl_handler->Release();
-    }
-
-    void attach_controller_on_ui(ICoreWebView2Controller *ctrl) {
-        controller_ = ctrl;
-        controller_->AddRef();
-
-        // Enforce 1:1 raw pixel rasterization regardless of Windows monitor DPI scaling
-        // (125%/150%/200%) so 1920x1080 renders at exact 1920x1080 CSS & physical resolution.
-        ICoreWebView2Controller3 *ctrl3 = nullptr;
-        if (SUCCEEDED(controller_->QueryInterface(kIidWebView2Controller3, reinterpret_cast<void **>(&ctrl3))) && ctrl3) {
-            ctrl3->put_ShouldDetectMonitorScaleChanges(FALSE);
-            ctrl3->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
-            ctrl3->put_RasterizationScale(1.0);
-            ctrl3->Release();
-        }
-
-        RECT bounds = {0, 0, width_, height_};
-        controller_->put_Bounds(bounds);
-        controller_->put_IsVisible(TRUE);
-
-        if (FAILED(controller_->get_CoreWebView2(&webview_)) || !webview_) {
-            return;
-        }
-
-        // Configure WebView2 settings + desktop User-Agent
-        ICoreWebView2Settings *settings = nullptr;
-        if (SUCCEEDED(webview_->get_Settings(&settings)) && settings) {
-            settings->put_IsScriptEnabled(TRUE);
-            settings->put_IsWebMessageEnabled(TRUE);
-            settings->put_AreDefaultScriptDialogsEnabled(FALSE);
-            settings->put_IsStatusBarEnabled(FALSE);
-            settings->put_AreDevToolsEnabled(FALSE);
-            settings->put_IsZoomControlEnabled(FALSE);
-
-            ICoreWebView2Settings2 *settings2 = nullptr;
-            if (SUCCEEDED(settings->QueryInterface(kIidWebView2Settings2, reinterpret_cast<void **>(&settings2))) && settings2) {
-                settings2->put_UserAgent(kDesktopUserAgent);
-                settings2->Release();
-            }
-            settings->Release();
-        }
-
-        // 1. NavigationStarting — block non-http(s) custom schemes (bilibili://, intent://, etc.)
-        auto *nav_start = new ComHandler2<
-            ICoreWebView2NavigationStartingEventHandler,
-            ICoreWebView2 *,
-            ICoreWebView2NavigationStartingEventArgs *>(
-            kIid_NavStarting,
-            [this](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args) -> HRESULT {
-                LPWSTR wuri = nullptr;
-                if (SUCCEEDED(args->get_Uri(&wuri)) && wuri) {
-                    std::string uri = wide_to_utf8(wuri);
-                    CoTaskMemFree(wuri);
-                    if (!is_allowed_navigation_url(uri)) {
-                        args->put_Cancel(TRUE);
-                        return S_OK;
-                    }
-                }
-                loading_ = true;
-                notify_nav_state();
-                return S_OK;
-            });
-        webview_->add_NavigationStarting(nav_start, &tok_nav_start_);
-        nav_start->Release();
-
-        // 2. SourceChanged — catches Bilibili SPA pushState & normal navigations
-        auto *src_changed = new ComHandler2<
-            ICoreWebView2SourceChangedEventHandler,
-            ICoreWebView2 *,
-            ICoreWebView2SourceChangedEventArgs *>(
-            kIid_SourceChanged,
-            [this](ICoreWebView2 *sender, ICoreWebView2SourceChangedEventArgs *) -> HRESULT {
-                LPWSTR wuri = nullptr;
-                if (SUCCEEDED(sender->get_Source(&wuri)) && wuri) {
-                    std::string uri = wide_to_utf8(wuri);
-                    CoTaskMemFree(wuri);
-                    if (callbacks_.on_url_changed) {
-                        callbacks_.on_url_changed(uri);
-                    }
-                }
-                notify_nav_state();
-                return S_OK;
-            });
-        webview_->add_SourceChanged(src_changed, &tok_src_changed_);
-        src_changed->Release();
-
-        // 3. HistoryChanged
-        auto *hist_changed = new ComHandler2<
-            ICoreWebView2HistoryChangedEventHandler,
-            ICoreWebView2 *,
-            IUnknown *>(
-            kIid_HistoryChanged,
-            [this](ICoreWebView2 *, IUnknown *) -> HRESULT {
-                notify_nav_state();
-                return S_OK;
-            });
-        webview_->add_HistoryChanged(hist_changed, &tok_hist_changed_);
-        hist_changed->Release();
-
-        // 4. NavigationCompleted
-        auto *nav_done = new ComHandler2<
-            ICoreWebView2NavigationCompletedEventHandler,
-            ICoreWebView2 *,
-            ICoreWebView2NavigationCompletedEventArgs *>(
-            kIid_NavCompleted,
-            [this](ICoreWebView2 *sender, ICoreWebView2NavigationCompletedEventArgs *) -> HRESULT {
-                loading_ = false;
-                LPWSTR wuri = nullptr;
-                if (SUCCEEDED(sender->get_Source(&wuri)) && wuri) {
-                    std::string uri = wide_to_utf8(wuri);
-                    CoTaskMemFree(wuri);
-                    if (callbacks_.on_url_changed) {
-                        callbacks_.on_url_changed(uri);
-                    }
-                }
-                notify_nav_state();
-                return S_OK;
-            });
-        webview_->add_NavigationCompleted(nav_done, &tok_nav_done_);
-        nav_done->Release();
-
-        // 5. DocumentTitleChanged
-        auto *title_changed = new ComHandler2<
-            ICoreWebView2DocumentTitleChangedEventHandler,
-            ICoreWebView2 *,
-            IUnknown *>(
-            kIid_TitleChanged,
-            [this](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
-                LPWSTR wtitle = nullptr;
-                if (SUCCEEDED(sender->get_DocumentTitle(&wtitle)) && wtitle) {
-                    std::string title = wide_to_utf8(wtitle);
-                    CoTaskMemFree(wtitle);
-                    if (callbacks_.on_title_changed) {
-                        callbacks_.on_title_changed(title);
-                    }
-                }
-                return S_OK;
-            });
-        webview_->add_DocumentTitleChanged(title_changed, &tok_title_changed_);
-        title_changed->Release();
-
-        // 6. NewWindowRequested — keep single-tab UX by redirecting target="_blank" in-place
-        auto *new_win = new ComHandler2<
-            ICoreWebView2NewWindowRequestedEventHandler,
-            ICoreWebView2 *,
-            ICoreWebView2NewWindowRequestedEventArgs *>(
-            kIid_NewWindow,
-            [this](ICoreWebView2 *sender, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
-                args->put_Handled(TRUE);
-                LPWSTR wuri = nullptr;
-                if (SUCCEEDED(args->get_Uri(&wuri)) && wuri) {
-                    std::string uri = wide_to_utf8(wuri);
-                    if (is_allowed_navigation_url(uri)) {
-                        sender->Navigate(wuri);
-                    }
-                    CoTaskMemFree(wuri);
-                }
-                return S_OK;
-            });
-        webview_->add_NewWindowRequested(new_win, &tok_new_win_);
-        new_win->Release();
-
-        // 7. WebMessageReceived — window.chrome.webview.postMessage(...)
-        auto *web_msg = new ComHandler2<
-            ICoreWebView2WebMessageReceivedEventHandler,
-            ICoreWebView2 *,
-            ICoreWebView2WebMessageReceivedEventArgs *>(
-            kIid_WebMessage,
-            [this](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
-                LPWSTR wmsg = nullptr;
-                HRESULT hr = args->TryGetWebMessageAsString(&wmsg);
-                if (FAILED(hr) || !wmsg) {
-                    hr = args->get_WebMessageAsJson(&wmsg);
-                }
-                if (SUCCEEDED(hr) && wmsg) {
-                    std::string msg = wide_to_utf8(wmsg);
-                    CoTaskMemFree(wmsg);
-                    if (callbacks_.on_web_message) {
-                        callbacks_.on_web_message(msg);
-                    }
-                }
-                return S_OK;
-            });
-        webview_->add_WebMessageReceived(web_msg, &tok_web_msg_);
-        web_msg->Release();
-
-        // Flush any queued navigation or JS calls issued before WebView2 finished initializing
-        if (!pending_url_.empty()) {
-            std::wstring wurl = utf8_to_wide(pending_url_);
-            pending_url_.clear();
+    void navigate_on_ui(const std::string &url) {
+        pending_url_ = url;
+        if (webview_) {
+            std::wstring wurl = utf8_to_wide(url);
             webview_->Navigate(wurl.c_str());
+            pending_url_.clear();
         }
-        if (!pending_scripts_.empty()) {
-            for (const auto &s : pending_scripts_) {
-                std::wstring ws = utf8_to_wide(s);
-                webview_->ExecuteScript(ws.c_str(), nullptr);
+    }
+
+    void go_back_on_ui() {
+        if (webview_) {
+            BOOL can = FALSE;
+            if (SUCCEEDED(webview_->get_CanGoBack(&can)) && can) {
+                webview_->GoBack();
             }
-            pending_scripts_.clear();
         }
     }
 
-    void notify_nav_state() {
-        if (!webview_ || !callbacks_.on_nav_state_changed) return;
-        BOOL can_back = FALSE;
-        BOOL can_fwd = FALSE;
-        webview_->get_CanGoBack(&can_back);
-        webview_->get_CanGoForward(&can_fwd);
-        callbacks_.on_nav_state_changed(can_back != FALSE, can_fwd != FALSE, loading_);
-    }
-
-    void create_capture_dib_on_ui(int width, int height) {
-        destroy_capture_dib_on_ui();
-        HDC screen_dc = GetDC(nullptr);
-        mem_dc_ = CreateCompatibleDC(screen_dc);
-        ReleaseDC(nullptr, screen_dc);
-
-        BITMAPINFO bmi = {};
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = width;
-        bmi.bmiHeader.biHeight = -height; // top-down
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-
-        dib_bitmap_ = CreateDIBSection(mem_dc_, &bmi, DIB_RGB_COLORS, &dib_bits_, nullptr, 0);
-        if (dib_bitmap_) {
-            old_bitmap_ = SelectObject(mem_dc_, dib_bitmap_);
-            dib_w_ = width;
-            dib_h_ = height;
-            prev_bgra_.clear();
-            has_prev_bgra_ = false;
+    void go_forward_on_ui() {
+        if (webview_) {
+            BOOL can = FALSE;
+            if (SUCCEEDED(webview_->get_CanGoForward(&can)) && can) {
+                webview_->GoForward();
+            }
         }
     }
 
-    void destroy_capture_dib_on_ui() {
-        if (mem_dc_ && old_bitmap_) {
-            SelectObject(mem_dc_, old_bitmap_);
-            old_bitmap_ = nullptr;
+    void reload_on_ui() {
+        if (webview_) {
+            webview_->Reload();
         }
-        if (dib_bitmap_) {
-            DeleteObject(dib_bitmap_);
-            dib_bitmap_ = nullptr;
+    }
+
+    void eval_js_on_ui(const std::string &script) {
+        if (webview_) {
+            std::wstring ws = utf8_to_wide(script);
+            webview_->ExecuteScript(ws.c_str(), nullptr);
+        } else if (pending_scripts_.size() < kMaxPendingScripts) {
+            pending_scripts_.push_back(script);
         }
-        if (mem_dc_) {
-            DeleteDC(mem_dc_);
-            mem_dc_ = nullptr;
-        }
-        dib_bits_ = nullptr;
-        dib_w_ = 0;
-        dib_h_ = 0;
     }
 
     void apply_resize_on_ui(int width, int height) {
         width_ = width;
         height_ = height;
+        target_w_.store(width);
+        target_h_.store(height);
+
         HWND hwnd = hwnd_.load();
         if (hwnd) {
-            SetWindowPos(hwnd, nullptr, -32000, -32000, width_, height_,
-                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+            if (wgc_active_.load()) {
+                SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, width_, height_,
+                             SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+            } else {
+                SetWindowPos(hwnd, nullptr, -32000, -32000, width_, height_,
+                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+            }
         }
         if (controller_) {
             RECT bounds = {0, 0, width_, height_};
             controller_->put_Bounds(bounds);
         }
-        create_capture_dib_on_ui(width_, height_);
+        if (!wgc_active_.load()) {
+            create_capture_dib_on_ui(width_, height_);
+        }
     }
 
     void apply_pointer_on_ui(PointerKind kind, float x, float y, PointerButton button, float wheel_y) {
@@ -1014,7 +629,6 @@ private:
             return;
         }
 
-        // Classic controller fallback
         HWND target = find_webview_input_hwnd(hwnd_.load());
         if (!target) return;
         LPARAM lp = MAKELPARAM(px, py);
@@ -1061,14 +675,924 @@ private:
         }
     }
 
-    void capture_frame_on_ui() {
+private:
+    void post_single_wake() {
+        HWND h = hwnd_.load();
+        if (!h) return;
+        if (!wake_posted_.exchange(true)) {
+            if (!PostMessageW(h, kMsgRunQueue, 0, 0)) {
+                wake_posted_.store(false);
+            }
+        }
+    }
+
+    void defer_error(const std::string &msg) {
+        std::lock_guard<std::mutex> lock(log_mu_);
+        if (pending_errors_.size() < 16) {
+            pending_errors_.push_back(msg);
+        }
+    }
+
+    void emit_url(const std::string &url) {
+        std::function<void(const std::string &)> fn;
+        {
+            std::lock_guard<std::mutex> lock(cb_mu_);
+            fn = callbacks_.on_url_changed;
+        }
+        if (fn && !stopping_.load()) fn(url);
+    }
+
+    void emit_title(const std::string &title) {
+        std::function<void(const std::string &)> fn;
+        {
+            std::lock_guard<std::mutex> lock(cb_mu_);
+            fn = callbacks_.on_title_changed;
+        }
+        if (fn && !stopping_.load()) fn(title);
+    }
+
+    void emit_nav(bool can_back, bool can_fwd, bool loading) {
+        std::function<void(bool, bool, bool)> fn;
+        {
+            std::lock_guard<std::mutex> lock(cb_mu_);
+            fn = callbacks_.on_nav_state_changed;
+        }
+        if (fn && !stopping_.load()) fn(can_back, can_fwd, loading);
+    }
+
+    void emit_web_message(const std::string &payload) {
+        std::function<void(const std::string &)> fn;
+        {
+            std::lock_guard<std::mutex> lock(cb_mu_);
+            fn = callbacks_.on_web_message;
+        }
+        if (fn && !stopping_.load()) fn(payload);
+    }
+
+    void drain_tasks_on_ui() {
+        // COM STA re-entrancy guard: outgoing COM calls (SendMouseInput / ExecuteScript) can pump
+        // Win32 messages via COM's message filter. Never re-enter dispatch while a COM call is active!
+        if (in_sta_dispatch_) {
+            reentrant_wake_needed_ = true;
+            return;
+        }
+        in_sta_dispatch_ = true;
+        wake_posted_.store(false);
+
+        std::deque<std::function<void(WebView2Session &)>> batch;
+        bool do_move = false;
+        float move_x = 0.0f, move_y = 0.0f;
+        PointerButton move_btn = PointerButton::None;
+
+        bool do_wheel = false;
+        float wheel_x = 0.0f, wheel_y = 0.0f, wheel_delta = 0.0f;
+
+        {
+            std::lock_guard<std::mutex> lock(queue_mu_);
+            batch.swap(tasks_);
+            if (has_coalesced_move_) {
+                do_move = true;
+                move_x = coalesced_move_x_;
+                move_y = coalesced_move_y_;
+                move_btn = coalesced_move_btn_;
+                has_coalesced_move_ = false;
+            }
+            if (has_coalesced_wheel_) {
+                do_wheel = true;
+                wheel_x = coalesced_wheel_x_;
+                wheel_y = coalesced_wheel_y_pos_;
+                wheel_delta = coalesced_wheel_delta_;
+                coalesced_wheel_delta_ = 0.0f;
+                has_coalesced_wheel_ = false;
+            }
+        }
+
+        // Flush latest coalesced pointer move first so subsequent clicks land at exact cursor position
+        if (do_move && !stopping_.load()) {
+            apply_pointer_on_ui(PointerKind::Move, move_x, move_y, move_btn, 0.0f);
+        }
+
+        for (auto &fn : batch) {
+            if (stopping_.load()) break;
+            fn(*this);
+        }
+
+        if (do_wheel && !stopping_.load() && std::fabs(wheel_delta) > 1e-4f) {
+            apply_pointer_on_ui(PointerKind::Wheel, wheel_x, wheel_y, PointerButton::None, wheel_delta);
+        }
+
+        in_sta_dispatch_ = false;
+
+        bool more_pending = reentrant_wake_needed_;
+        reentrant_wake_needed_ = false;
+        if (!more_pending) {
+            std::lock_guard<std::mutex> lock(queue_mu_);
+            more_pending = !tasks_.empty() || has_coalesced_move_ || has_coalesced_wheel_;
+        }
+        if (more_pending && !stopping_.load()) {
+            post_single_wake();
+        }
+    }
+
+    static LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+        auto *self = reinterpret_cast<WebView2Session *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_NCCREATE) {
+            auto *cs = reinterpret_cast<CREATESTRUCTW *>(lparam);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        if (!self) {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        switch (msg) {
+            case kMsgStartInit:
+                self->on_start_init_msg(hwnd);
+                return 0;
+            case kMsgRunQueue:
+                self->drain_tasks_on_ui();
+                return 0;
+            case WM_TIMER:
+                if (wparam == kFallbackCaptureTimerId && !self->stopping_.load() && !self->wgc_active_.load()) {
+                    self->capture_frame_fallback_on_ui();
+                }
+                return 0;
+            case kMsgShutdown:
+            case WM_CLOSE:
+                self->perform_shutdown_on_ui(hwnd);
+                return 0;
+            case WM_DESTROY:
+                KillTimer(hwnd, kFallbackCaptureTimerId);
+                PostQuitMessage(0);
+                return 0;
+            default:
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+    }
+
+    void sta_thread_main() {
+        if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+            using SetThreadDpiAwarenessContextFn = DPI_AWARENESS_CONTEXT(WINAPI *)(DPI_AWARENESS_CONTEXT);
+            auto set_dpi_ctx = reinterpret_cast<SetThreadDpiAwarenessContextFn>(
+                GetProcAddress(user32, "SetThreadDpiAwarenessContext"));
+            if (set_dpi_ctx) {
+                set_dpi_ctx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            }
+        }
+
+        HRESULT hr_co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        bool did_co_init = SUCCEEDED(hr_co);
+
+        if (stopping_.load()) {
+            if (did_co_init) CoUninitialize();
+            return;
+        }
+
+        HINSTANCE hinst = GetModuleHandleW(nullptr);
+        WNDCLASSEXW wc = {};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = host_wnd_proc;
+        wc.hInstance = hinst;
+        wc.lpszClassName = kHostWindowClass;
+        RegisterClassExW(&wc);
+
+        // Create hidden layered click-through tool window initially (NO WS_VISIBLE!).
+        // With LWA_ALPHA = 1 at HWND_BOTTOM, DWM continuously composes DirectComposition visuals
+        // for zero-stall Windows.Graphics.Capture while remaining 100% invisible & click-through.
+        HWND hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+            kHostWindowClass,
+            L"GoxRealmWebView2",
+            WS_POPUP,
+            0, 0,
+            width_, height_,
+            nullptr, nullptr, hinst, this);
+
+        if (!hwnd) {
+            defer_error("GoxWebView (Win): CreateWindowExW failed.");
+            if (did_co_init) CoUninitialize();
+            return;
+        }
+
+        SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA);
+        hwnd_.store(hwnd);
+
+        if (stopping_.load()) {
+            DestroyWindow(hwnd);
+            hwnd_.store(nullptr);
+            if (did_co_init) CoUninitialize();
+            return;
+        }
+
+        PostMessageW(hwnd, kMsgStartInit, 0, 0);
+
+        MSG msg;
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        cleanup_com_and_dib_on_ui();
+        hwnd_.store(nullptr);
+        if (did_co_init) {
+            CoUninitialize();
+        }
+    }
+
+    void on_start_init_msg(HWND hwnd) {
+        if (stopping_.load()) {
+            perform_shutdown_on_ui(hwnd);
+            return;
+        }
+
+        SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, width_, height_, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        init_dcomp_on_ui(hwnd);
+
+        // Launch dedicated Windows.Graphics.Capture (CreateFreeThreaded) background capture thread
+        if (try_start_wgc_capture(hwnd)) {
+            wgc_active_.store(true);
+        } else {
+            // Legacy fallback: move off-monitor and use non-reentrant PrintWindow timer
+            wgc_active_.store(false);
+            LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
+            SetWindowPos(hwnd, nullptr, -32000, -32000, width_, height_,
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            create_capture_dib_on_ui(width_, height_);
+            SetTimer(hwnd, kFallbackCaptureTimerId, kCaptureIntervalMs, nullptr);
+        }
+
+        start_webview2_creation_on_ui(hwnd);
+        drain_tasks_on_ui();
+    }
+
+    // ========================================================================
+    // Dedicated Windows.Graphics.Capture Worker Thread (zero STA / DWM stalls)
+    // ========================================================================
+
+    bool try_start_wgc_capture(HWND hwnd) {
+        const auto &procs = get_winrt_procs();
+        if (!procs.ok) return false;
+
+        // Probe borderless WGC support (IGraphicsCaptureSession3, Win10 20348+ / Win11)
+        HSTRING hs_item = nullptr;
+        static constexpr wchar_t kItemClass[] = L"Windows.Graphics.Capture.GraphicsCaptureItem";
+        if (FAILED(procs.str_create(kItemClass, static_cast<UINT32>(std::size(kItemClass) - 1), &hs_item))) {
+            return false;
+        }
+        IGraphicsCaptureItemInterop *interop = nullptr;
+        HRESULT hr = procs.ro_get_factory(hs_item, kIidWgcInterop, reinterpret_cast<void **>(&interop));
+        procs.str_delete(hs_item);
+        if (FAILED(hr) || !interop) {
+            return false;
+        }
+
+        ABI::Windows::Graphics::Capture::IGraphicsCaptureItem *probe_item = nullptr;
+        hr = interop->CreateForWindow(hwnd, kIidWgcItem, reinterpret_cast<void **>(&probe_item));
+        interop->Release();
+        if (FAILED(hr) || !probe_item) {
+            return false;
+        }
+        probe_item->Release();
+
+        auto self = shared_from_this();
+        std::thread([self, hwnd]() { self->wgc_capture_thread_main(hwnd); }).detach();
+        return true;
+    }
+
+    void wgc_capture_thread_main(HWND hwnd) {
+        const auto &procs = get_winrt_procs();
+        HRESULT hr_ro = procs.ro_init(RO_INIT_MULTITHREADED);
+        bool did_ro_init = SUCCEEDED(hr_ro);
+
+        ID3D11Device *d3d = nullptr;
+        ID3D11DeviceContext *ctx = nullptr;
+        D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+
+        IDXGIDevice *dxgi = nullptr;
+        IInspectable *insp_dev = nullptr;
+        ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice *winrt_dev = nullptr;
+        IGraphicsCaptureItemInterop *interop = nullptr;
+        ABI::Windows::Graphics::Capture::IGraphicsCaptureItem *item = nullptr;
+        ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePoolStatics2 *pool_statics = nullptr;
+        ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool *pool = nullptr;
+        ABI::Windows::Graphics::Capture::IGraphicsCaptureSession *session = nullptr;
+        ID3D11Texture2D *staging_tex = nullptr;
+        UINT staging_w = 0;
+        UINT staging_h = 0;
+        int pool_w = target_w_.load();
+        int pool_h = target_h_.load();
+
+        auto cleanup_wgc = [&]() {
+            if (staging_tex) { staging_tex->Release(); staging_tex = nullptr; }
+            if (session) {
+                ABI::Windows::Foundation::IClosable *closable = nullptr;
+                if (SUCCEEDED(session->QueryInterface(kIidWinRtClosable, reinterpret_cast<void **>(&closable))) && closable) {
+                    closable->Close();
+                    closable->Release();
+                }
+                session->Release();
+                session = nullptr;
+            }
+            if (pool) {
+                ABI::Windows::Foundation::IClosable *closable = nullptr;
+                if (SUCCEEDED(pool->QueryInterface(kIidWinRtClosable, reinterpret_cast<void **>(&closable))) && closable) {
+                    closable->Close();
+                    closable->Release();
+                }
+                pool->Release();
+                pool = nullptr;
+            }
+            if (pool_statics) { pool_statics->Release(); pool_statics = nullptr; }
+            if (item) { item->Release(); item = nullptr; }
+            if (interop) { interop->Release(); interop = nullptr; }
+            if (winrt_dev) { winrt_dev->Release(); winrt_dev = nullptr; }
+            if (insp_dev) { insp_dev->Release(); insp_dev = nullptr; }
+            if (dxgi) { dxgi->Release(); dxgi = nullptr; }
+            if (ctx) { ctx->Release(); ctx = nullptr; }
+            if (d3d) { d3d->Release(); d3d = nullptr; }
+            if (did_ro_init) { procs.ro_uninit(); }
+        };
+
+        if (FAILED(D3D11CreateDevice(
+                nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                levels, 2, D3D11_SDK_VERSION,
+                &d3d, nullptr, &ctx)) || !d3d || !ctx) {
+            cleanup_wgc();
+            return;
+        }
+
+        if (FAILED(d3d->QueryInterface(IID_PPV_ARGS(&dxgi))) || !dxgi ||
+            FAILED(procs.create_winrt_d3d(dxgi, &insp_dev)) || !insp_dev ||
+            FAILED(insp_dev->QueryInterface(kIidWinRtD3DDevice, reinterpret_cast<void **>(&winrt_dev))) || !winrt_dev) {
+            cleanup_wgc();
+            return;
+        }
+
+        HSTRING hs_item = nullptr;
+        static constexpr wchar_t kItemClass[] = L"Windows.Graphics.Capture.GraphicsCaptureItem";
+        procs.str_create(kItemClass, static_cast<UINT32>(std::size(kItemClass) - 1), &hs_item);
+        procs.ro_get_factory(hs_item, kIidWgcInterop, reinterpret_cast<void **>(&interop));
+        procs.str_delete(hs_item);
+        if (!interop || FAILED(interop->CreateForWindow(hwnd, kIidWgcItem, reinterpret_cast<void **>(&item))) || !item) {
+            cleanup_wgc();
+            return;
+        }
+
+        HSTRING hs_pool = nullptr;
+        static constexpr wchar_t kPoolClass[] = L"Windows.Graphics.Capture.Direct3D11CaptureFramePool";
+        procs.str_create(kPoolClass, static_cast<UINT32>(std::size(kPoolClass) - 1), &hs_pool);
+        procs.ro_get_factory(hs_pool, kIidWgcPoolStatics2, reinterpret_cast<void **>(&pool_statics));
+        procs.str_delete(hs_pool);
+        if (!pool_statics) {
+            cleanup_wgc();
+            return;
+        }
+
+        ABI::Windows::Graphics::SizeInt32 init_sz{pool_w, pool_h};
+        if (FAILED(pool_statics->CreateFreeThreaded(
+                winrt_dev,
+                ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized,
+                2, init_sz, &pool)) || !pool) {
+            cleanup_wgc();
+            return;
+        }
+
+        if (FAILED(pool->CreateCaptureSession(item, &session)) || !session) {
+            cleanup_wgc();
+            return;
+        }
+
+        // Disable mouse cursor & yellow capture border
+        ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2 *s2 = nullptr;
+        if (SUCCEEDED(session->QueryInterface(kIidWgcSession2, reinterpret_cast<void **>(&s2))) && s2) {
+            s2->put_IsCursorCaptureEnabled(false);
+            s2->Release();
+        }
+        ABI::Windows::Graphics::Capture::IGraphicsCaptureSession3 *s3 = nullptr;
+        if (SUCCEEDED(session->QueryInterface(kIidWgcSession3, reinterpret_cast<void **>(&s3))) && s3) {
+            s3->put_IsBorderRequired(false);
+            s3->Release();
+        }
+
+        if (FAILED(session->StartCapture())) {
+            cleanup_wgc();
+            return;
+        }
+
+        std::vector<uint8_t> rgba_scratch;
+
+        while (!stopping_.load() && IsWindow(hwnd)) {
+            const int want_w = target_w_.load();
+            const int want_h = target_h_.load();
+            if (want_w != pool_w || want_h != pool_h) {
+                pool_w = want_w;
+                pool_h = want_h;
+                ABI::Windows::Graphics::SizeInt32 new_sz{pool_w, pool_h};
+                pool->Recreate(
+                    winrt_dev,
+                    ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized,
+                    2, new_sz);
+            }
+
+            // Drain pool to keep only the single freshest frame (zero queue lag!)
+            ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame *latest = nullptr;
+            while (!stopping_.load()) {
+                ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame *next = nullptr;
+                if (FAILED(pool->TryGetNextFrame(&next)) || !next) {
+                    break;
+                }
+                if (latest) {
+                    latest->Release();
+                }
+                latest = next;
+            }
+
+            if (latest && !stopping_.load()) {
+                ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface *surf = nullptr;
+                if (SUCCEEDED(latest->get_Surface(&surf)) && surf) {
+                    IDirect3DDxgiInterfaceAccess *acc = nullptr;
+                    if (SUCCEEDED(surf->QueryInterface(kIidDxgiAccess, reinterpret_cast<void **>(&acc))) && acc) {
+                        ID3D11Texture2D *frame_tex = nullptr;
+                        if (SUCCEEDED(acc->GetInterface(kIidD3D11Texture2D, reinterpret_cast<void **>(&frame_tex))) && frame_tex) {
+                            D3D11_TEXTURE2D_DESC desc = {};
+                            frame_tex->GetDesc(&desc);
+                            if (desc.Width >= 64 && desc.Height >= 64) {
+                                if (!staging_tex || staging_w != desc.Width || staging_h != desc.Height) {
+                                    if (staging_tex) {
+                                        staging_tex->Release();
+                                        staging_tex = nullptr;
+                                    }
+                                    D3D11_TEXTURE2D_DESC sd = desc;
+                                    sd.Usage = D3D11_USAGE_STAGING;
+                                    sd.BindFlags = 0;
+                                    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                                    sd.MiscFlags = 0;
+                                    if (SUCCEEDED(d3d->CreateTexture2D(&sd, nullptr, &staging_tex))) {
+                                        staging_w = desc.Width;
+                                        staging_h = desc.Height;
+                                    }
+                                }
+
+                                if (staging_tex) {
+                                    ctx->CopyResource(staging_tex, frame_tex);
+                                    D3D11_MAPPED_SUBRESOURCE mapped = {};
+                                    if (SUCCEEDED(ctx->Map(staging_tex, 0, D3D11_MAP_READ, 0, &mapped))) {
+                                        const UINT w = staging_w;
+                                        const UINT h = staging_h;
+                                        const size_t out_bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+                                        rgba_scratch.resize(out_bytes);
+
+                                        bool non_empty = false;
+                                        for (UINT row = 0; row < h; ++row) {
+                                            const auto *src32 = reinterpret_cast<const uint32_t *>(
+                                                static_cast<const uint8_t *>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch);
+                                            auto *dst32 = reinterpret_cast<uint32_t *>(
+                                                rgba_scratch.data() + static_cast<size_t>(row) * static_cast<size_t>(w) * 4u);
+                                            for (UINT col = 0; col < w; ++col) {
+                                                const uint32_t p = src32[col];
+                                                if (p != 0) non_empty = true;
+                                                dst32[col] = ((p & 0x00FF0000u) >> 16) |
+                                                             (p & 0x0000FF00u) |
+                                                             ((p & 0x000000FFu) << 16) |
+                                                             0xFF000000u;
+                                            }
+                                        }
+                                        ctx->Unmap(staging_tex, 0);
+
+                                        if (non_empty && !stopping_.load()) {
+                                            std::lock_guard<std::mutex> lock(frame_mu_);
+                                            latest_frame_.width = static_cast<int>(w);
+                                            latest_frame_.height = static_cast<int>(h);
+                                            latest_frame_.rgba.swap(rgba_scratch);
+                                            frame_dirty_ = true;
+                                        }
+                                    }
+                                }
+                            }
+                            frame_tex->Release();
+                        }
+                        acc->Release();
+                    }
+                    surf->Release();
+                }
+                latest->Release();
+            }
+
+            // ~30-40 fps drain cadence, zero STA or main-thread work
+            Sleep(25);
+        }
+
+        cleanup_wgc();
+    }
+
+    // ========================================================================
+    // STA Teardown & WebView2 Initialization
+    // ========================================================================
+
+    void perform_shutdown_on_ui(HWND hwnd) {
+        if (shutdown_started_) return;
+        shutdown_started_ = true;
+        stopping_.store(true);
+        KillTimer(hwnd, kFallbackCaptureTimerId);
+        // Critical WebView2 teardown order: close controller & release COM BEFORE DestroyWindow(hwnd)!
+        cleanup_com_and_dib_on_ui();
+        DestroyWindow(hwnd);
+    }
+
+    void init_dcomp_on_ui(HWND hwnd) {
+        D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+        HRESULT hr = D3D11CreateDevice(
+            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            levels, 2, D3D11_SDK_VERSION,
+            &d3d_device_, nullptr, nullptr);
+        if (FAILED(hr) || !d3d_device_) {
+            return;
+        }
+
+        IDXGIDevice *dxgi = nullptr;
+        if (FAILED(d3d_device_->QueryInterface(IID_PPV_ARGS(&dxgi))) || !dxgi) {
+            return;
+        }
+
+        hr = DCompositionCreateDevice(dxgi, IID_PPV_ARGS(&dcomp_device_));
+        dxgi->Release();
+        if (FAILED(hr) || !dcomp_device_) {
+            return;
+        }
+
+        if (SUCCEEDED(dcomp_device_->CreateTargetForHwnd(hwnd, TRUE, &dcomp_target_)) &&
+            SUCCEEDED(dcomp_device_->CreateVisual(&dcomp_visual_))) {
+            dcomp_target_->SetRoot(dcomp_visual_);
+            dcomp_device_->Commit();
+        }
+    }
+
+    void start_webview2_creation_on_ui(HWND hwnd) {
+        std::wstring user_data = get_user_data_folder();
+        auto *options = new SimpleWebView2EnvironmentOptions(
+            L"--autoplay-policy=no-user-gesture-required "
+            L"--force-device-scale-factor=1 "
+            L"--disable-background-timer-throttling "
+            L"--disable-renderer-backgrounding "
+            L"--disable-backgrounding-occluded-windows "
+            L"--disable-features=msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion");
+
+        std::weak_ptr<WebView2Session> weak_self = shared_from_this();
+        auto *env_handler = new ComHandler2<
+            ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,
+            HRESULT,
+            ICoreWebView2Environment *>(
+            kIid_EnvCompleted,
+            [weak_self, hwnd](HRESULT res, ICoreWebView2Environment *env) -> HRESULT {
+                auto self = weak_self.lock();
+                if (!self || self->stopping_.load()) return S_OK;
+                if (FAILED(res) || !env) {
+                    char buf[128];
+                    std::snprintf(buf, sizeof(buf),
+                                  "GoxWebView (Win): CreateCoreWebView2Environment callback failed hr=0x%08lX",
+                                  static_cast<unsigned long>(res));
+                    self->defer_error(buf);
+                    return S_OK;
+                }
+                self->env_ = env;
+                self->env_->AddRef();
+
+                ICoreWebView2Environment3 *env3 = nullptr;
+                if (self->dcomp_visual_ &&
+                    SUCCEEDED(self->env_->QueryInterface(kIidWebView2Env3, reinterpret_cast<void **>(&env3))) && env3) {
+                    auto *comp_handler = new ComHandler2<
+                        ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler,
+                        HRESULT,
+                        ICoreWebView2CompositionController *>(
+                        kIid_CompCtrlCompleted,
+                        [weak_self](HRESULT hr, ICoreWebView2CompositionController *comp) -> HRESULT {
+                            auto s = weak_self.lock();
+                            if (!s || s->stopping_.load()) return S_OK;
+                            if (FAILED(hr) || !comp) {
+                                s->create_classic_controller_on_ui();
+                                return S_OK;
+                            }
+                            s->composition_controller_ = comp;
+                            s->composition_controller_->AddRef();
+                            s->composition_controller_->put_RootVisualTarget(s->dcomp_visual_);
+                            if (s->dcomp_device_) {
+                                s->dcomp_device_->Commit();
+                            }
+                            ICoreWebView2Controller *ctrl = nullptr;
+                            if (SUCCEEDED(s->composition_controller_->QueryInterface(
+                                    kIidWebView2Controller, reinterpret_cast<void **>(&ctrl))) && ctrl) {
+                                s->attach_controller_on_ui(ctrl);
+                                ctrl->Release();
+                            }
+                            return S_OK;
+                        });
+                    env3->CreateCoreWebView2CompositionController(hwnd, comp_handler);
+                    comp_handler->Release();
+                    env3->Release();
+                } else {
+                    self->create_classic_controller_on_ui();
+                }
+                return S_OK;
+            });
+
+        HRESULT hr_env = create_env_fn_(nullptr, user_data.c_str(), options, env_handler);
+        if (FAILED(hr_env)) {
+            char buf[128];
+            std::snprintf(buf, sizeof(buf),
+                          "GoxWebView (Win): CreateCoreWebView2EnvironmentWithOptions failed hr=0x%08lX",
+                          static_cast<unsigned long>(hr_env));
+            defer_error(buf);
+        }
+        env_handler->Release();
+        options->Release();
+    }
+
+    void create_classic_controller_on_ui() {
+        HWND hwnd = hwnd_.load();
+        if (!env_ || !hwnd || stopping_.load()) return;
+        std::weak_ptr<WebView2Session> weak_self = shared_from_this();
+        auto *ctrl_handler = new ComHandler2<
+            ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+            HRESULT,
+            ICoreWebView2Controller *>(
+            kIid_CtrlCompleted,
+            [weak_self](HRESULT hr, ICoreWebView2Controller *ctrl) -> HRESULT {
+                auto s = weak_self.lock();
+                if (s && SUCCEEDED(hr) && ctrl && !s->stopping_.load()) {
+                    s->attach_controller_on_ui(ctrl);
+                }
+                return S_OK;
+            });
+        env_->CreateCoreWebView2Controller(hwnd, ctrl_handler);
+        ctrl_handler->Release();
+    }
+
+    void attach_controller_on_ui(ICoreWebView2Controller *ctrl) {
+        if (stopping_.load()) {
+            ctrl->Close();
+            return;
+        }
+        controller_ = ctrl;
+        controller_->AddRef();
+
+        ICoreWebView2Controller3 *ctrl3 = nullptr;
+        if (SUCCEEDED(controller_->QueryInterface(kIidWebView2Controller3, reinterpret_cast<void **>(&ctrl3))) && ctrl3) {
+            ctrl3->put_ShouldDetectMonitorScaleChanges(FALSE);
+            ctrl3->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
+            ctrl3->put_RasterizationScale(1.0);
+            ctrl3->Release();
+        }
+
+        RECT bounds = {0, 0, width_, height_};
+        controller_->put_Bounds(bounds);
+        controller_->put_IsVisible(TRUE);
+
+        if (FAILED(controller_->get_CoreWebView2(&webview_)) || !webview_) {
+            return;
+        }
+
+        ICoreWebView2Settings *settings = nullptr;
+        if (SUCCEEDED(webview_->get_Settings(&settings)) && settings) {
+            settings->put_IsScriptEnabled(TRUE);
+            settings->put_IsWebMessageEnabled(TRUE);
+            settings->put_AreDefaultScriptDialogsEnabled(FALSE);
+            settings->put_IsStatusBarEnabled(FALSE);
+            settings->put_AreDevToolsEnabled(FALSE);
+            settings->put_IsZoomControlEnabled(FALSE);
+
+            ICoreWebView2Settings2 *settings2 = nullptr;
+            if (SUCCEEDED(settings->QueryInterface(kIidWebView2Settings2, reinterpret_cast<void **>(&settings2))) && settings2) {
+                settings2->put_UserAgent(kDesktopUserAgent);
+                settings2->Release();
+            }
+            settings->Release();
+        }
+
+        std::weak_ptr<WebView2Session> weak_self = shared_from_this();
+
+        auto *nav_start = new ComHandler2<
+            ICoreWebView2NavigationStartingEventHandler,
+            ICoreWebView2 *,
+            ICoreWebView2NavigationStartingEventArgs *>(
+            kIid_NavStarting,
+            [weak_self](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args) -> HRESULT {
+                auto s = weak_self.lock();
+                if (!s || s->stopping_.load()) return S_OK;
+                LPWSTR wuri = nullptr;
+                if (SUCCEEDED(args->get_Uri(&wuri)) && wuri) {
+                    std::string uri = wide_to_utf8(wuri);
+                    CoTaskMemFree(wuri);
+                    if (!is_allowed_navigation_url(uri)) {
+                        args->put_Cancel(TRUE);
+                        return S_OK;
+                    }
+                }
+                s->loading_ = true;
+                s->notify_nav_state();
+                return S_OK;
+            });
+        webview_->add_NavigationStarting(nav_start, &tok_nav_start_);
+        nav_start->Release();
+
+        auto *src_changed = new ComHandler2<
+            ICoreWebView2SourceChangedEventHandler,
+            ICoreWebView2 *,
+            ICoreWebView2SourceChangedEventArgs *>(
+            kIid_SourceChanged,
+            [weak_self](ICoreWebView2 *sender, ICoreWebView2SourceChangedEventArgs *) -> HRESULT {
+                auto s = weak_self.lock();
+                if (!s || s->stopping_.load()) return S_OK;
+                LPWSTR wuri = nullptr;
+                if (SUCCEEDED(sender->get_Source(&wuri)) && wuri) {
+                    std::string uri = wide_to_utf8(wuri);
+                    CoTaskMemFree(wuri);
+                    s->emit_url(uri);
+                }
+                s->notify_nav_state();
+                return S_OK;
+            });
+        webview_->add_SourceChanged(src_changed, &tok_src_changed_);
+        src_changed->Release();
+
+        auto *hist_changed = new ComHandler2<
+            ICoreWebView2HistoryChangedEventHandler,
+            ICoreWebView2 *,
+            IUnknown *>(
+            kIid_HistoryChanged,
+            [weak_self](ICoreWebView2 *, IUnknown *) -> HRESULT {
+                auto s = weak_self.lock();
+                if (s && !s->stopping_.load()) {
+                    s->notify_nav_state();
+                }
+                return S_OK;
+            });
+        webview_->add_HistoryChanged(hist_changed, &tok_hist_changed_);
+        hist_changed->Release();
+
+        auto *nav_done = new ComHandler2<
+            ICoreWebView2NavigationCompletedEventHandler,
+            ICoreWebView2 *,
+            ICoreWebView2NavigationCompletedEventArgs *>(
+            kIid_NavCompleted,
+            [weak_self](ICoreWebView2 *sender, ICoreWebView2NavigationCompletedEventArgs *) -> HRESULT {
+                auto s = weak_self.lock();
+                if (!s || s->stopping_.load()) return S_OK;
+                s->loading_ = false;
+                LPWSTR wuri = nullptr;
+                if (SUCCEEDED(sender->get_Source(&wuri)) && wuri) {
+                    std::string uri = wide_to_utf8(wuri);
+                    CoTaskMemFree(wuri);
+                    s->emit_url(uri);
+                }
+                s->notify_nav_state();
+                return S_OK;
+            });
+        webview_->add_NavigationCompleted(nav_done, &tok_nav_done_);
+        nav_done->Release();
+
+        auto *title_changed = new ComHandler2<
+            ICoreWebView2DocumentTitleChangedEventHandler,
+            ICoreWebView2 *,
+            IUnknown *>(
+            kIid_TitleChanged,
+            [weak_self](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
+                auto s = weak_self.lock();
+                if (!s || s->stopping_.load()) return S_OK;
+                LPWSTR wtitle = nullptr;
+                if (SUCCEEDED(sender->get_DocumentTitle(&wtitle)) && wtitle) {
+                    std::string title = wide_to_utf8(wtitle);
+                    CoTaskMemFree(wtitle);
+                    s->emit_title(title);
+                }
+                return S_OK;
+            });
+        webview_->add_DocumentTitleChanged(title_changed, &tok_title_changed_);
+        title_changed->Release();
+
+        auto *new_win = new ComHandler2<
+            ICoreWebView2NewWindowRequestedEventHandler,
+            ICoreWebView2 *,
+            ICoreWebView2NewWindowRequestedEventArgs *>(
+            kIid_NewWindow,
+            [weak_self](ICoreWebView2 *sender, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
+                auto s = weak_self.lock();
+                if (!s || s->stopping_.load()) return S_OK;
+                args->put_Handled(TRUE);
+                LPWSTR wuri = nullptr;
+                if (SUCCEEDED(args->get_Uri(&wuri)) && wuri) {
+                    std::string uri = wide_to_utf8(wuri);
+                    if (is_allowed_navigation_url(uri)) {
+                        sender->Navigate(wuri);
+                    }
+                    CoTaskMemFree(wuri);
+                }
+                return S_OK;
+            });
+        webview_->add_NewWindowRequested(new_win, &tok_new_win_);
+        new_win->Release();
+
+        auto *web_msg = new ComHandler2<
+            ICoreWebView2WebMessageReceivedEventHandler,
+            ICoreWebView2 *,
+            ICoreWebView2WebMessageReceivedEventArgs *>(
+            kIid_WebMessage,
+            [weak_self](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
+                auto s = weak_self.lock();
+                if (!s || s->stopping_.load()) return S_OK;
+                LPWSTR wmsg = nullptr;
+                HRESULT hr = args->TryGetWebMessageAsString(&wmsg);
+                if (FAILED(hr) || !wmsg) {
+                    hr = args->get_WebMessageAsJson(&wmsg);
+                }
+                if (SUCCEEDED(hr) && wmsg) {
+                    std::string msg = wide_to_utf8(wmsg);
+                    CoTaskMemFree(wmsg);
+                    s->emit_web_message(msg);
+                }
+                return S_OK;
+            });
+        webview_->add_WebMessageReceived(web_msg, &tok_web_msg_);
+        web_msg->Release();
+
+        if (!pending_url_.empty()) {
+            std::wstring wurl = utf8_to_wide(pending_url_);
+            pending_url_.clear();
+            webview_->Navigate(wurl.c_str());
+        }
+        if (!pending_scripts_.empty()) {
+            for (const auto &s : pending_scripts_) {
+                std::wstring ws = utf8_to_wide(s);
+                webview_->ExecuteScript(ws.c_str(), nullptr);
+            }
+            pending_scripts_.clear();
+        }
+    }
+
+    void notify_nav_state() {
+        if (!webview_ || stopping_.load()) return;
+        BOOL can_back = FALSE;
+        BOOL can_fwd = FALSE;
+        webview_->get_CanGoBack(&can_back);
+        webview_->get_CanGoForward(&can_fwd);
+        emit_nav(can_back != FALSE, can_fwd != FALSE, loading_);
+    }
+
+    // Legacy PrintWindow fallback (used ONLY on older Win10 without borderless WGC)
+    void create_capture_dib_on_ui(int width, int height) {
+        destroy_capture_dib_on_ui();
+        HDC screen_dc = GetDC(nullptr);
+        mem_dc_ = CreateCompatibleDC(screen_dc);
+        ReleaseDC(nullptr, screen_dc);
+
+        BITMAPINFO bmi = {};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = width;
+        bmi.bmiHeader.biHeight = -height;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        dib_bitmap_ = CreateDIBSection(mem_dc_, &bmi, DIB_RGB_COLORS, &dib_bits_, nullptr, 0);
+        if (dib_bitmap_) {
+            old_bitmap_ = SelectObject(mem_dc_, dib_bitmap_);
+            dib_w_ = width;
+            dib_h_ = height;
+            prev_bgra_.clear();
+            has_prev_bgra_ = false;
+        }
+    }
+
+    void destroy_capture_dib_on_ui() {
+        if (mem_dc_ && old_bitmap_) {
+            SelectObject(mem_dc_, old_bitmap_);
+            old_bitmap_ = nullptr;
+        }
+        if (dib_bitmap_) {
+            DeleteObject(dib_bitmap_);
+            dib_bitmap_ = nullptr;
+        }
+        if (mem_dc_) {
+            DeleteDC(mem_dc_);
+            mem_dc_ = nullptr;
+        }
+        dib_bits_ = nullptr;
+        dib_w_ = 0;
+        dib_h_ = 0;
+    }
+
+    void capture_frame_fallback_on_ui() {
+        if (in_capture_ || in_sta_dispatch_ || stopping_.load()) return;
         HWND hwnd = hwnd_.load();
         if (!hwnd || !mem_dc_ || !dib_bits_ || !webview_ || dib_w_ <= 0 || dib_h_ <= 0) {
             return;
         }
 
+        in_capture_ = true;
         BOOL ok = PrintWindow(hwnd, mem_dc_, kPwRenderFullContent);
-        if (!ok) {
+        in_capture_ = false;
+        if (!ok || stopping_.load()) {
             return;
         }
 
@@ -1077,8 +1601,6 @@ private:
         const size_t pixel_count = static_cast<size_t>(w) * static_cast<size_t>(h);
         const size_t byte_count = pixel_count * 4u;
 
-        // Dirty-frame skip: if the captured DIB matches the previous frame byte-for-byte,
-        // skip BGRA->RGBA swizzle, lock acquisition, and Godot GPU texture upload.
         if (has_prev_bgra_ && prev_bgra_.size() == byte_count &&
             std::memcmp(prev_bgra_.data(), dib_bits_, byte_count) == 0) {
             return;
@@ -1088,7 +1610,6 @@ private:
         std::memcpy(prev_bgra_.data(), dib_bits_, byte_count);
         has_prev_bgra_ = true;
 
-        // Swizzle BGRA -> RGBA off-lock on the STA thread (32-bit word loop auto-vectorizes under -O3).
         ui_rgba_scratch_.resize(byte_count);
         const auto *src32 = static_cast<const uint32_t *>(dib_bits_);
         auto *dst32 = reinterpret_cast<uint32_t *>(ui_rgba_scratch_.data());
@@ -1100,7 +1621,6 @@ private:
                        0xFF000000u;
         }
 
-        // Hold frame_mu_ only for O(1) vector swap so Godot main thread never stalls.
         {
             std::lock_guard<std::mutex> lock(frame_mu_);
             latest_frame_.width = w;
@@ -1110,7 +1630,7 @@ private:
         }
     }
 
-    void cleanup_ui_resources() {
+    void cleanup_com_and_dib_on_ui() {
         if (webview_) {
             webview_->remove_NavigationStarting(tok_nav_start_);
             webview_->remove_SourceChanged(tok_src_changed_);
@@ -1156,21 +1676,36 @@ private:
 
     int width_ = 1280;
     int height_ = 720;
-    WebViewCallbacks callbacks_;
+    std::atomic<int> target_w_{1280};
+    std::atomic<int> target_h_{720};
+    std::atomic<bool> wgc_active_{false};
 
-    HMODULE loader_module_ = nullptr;
+    std::mutex cb_mu_;
+    WebViewCallbacks callbacks_;
     CreateEnvWithOptionsFn create_env_fn_ = nullptr;
 
-    std::thread ui_thread_;
     std::atomic<bool> stopping_{false};
-    std::atomic<bool> init_done_{false};
-    std::atomic<bool> init_ok_{false};
     std::atomic<HWND> hwnd_{nullptr};
+    std::atomic<bool> wake_posted_{false};
+    bool shutdown_started_ = false;
+    bool in_capture_ = false;
+    bool in_sta_dispatch_ = false;
+    bool reentrant_wake_needed_ = false;
 
     std::mutex queue_mu_;
-    std::deque<std::function<void()>> tasks_;
+    std::deque<std::function<void(WebView2Session &)>> tasks_;
+    bool has_coalesced_move_ = false;
+    float coalesced_move_x_ = 0.0f;
+    float coalesced_move_y_ = 0.0f;
+    PointerButton coalesced_move_btn_ = PointerButton::None;
+    bool has_coalesced_wheel_ = false;
+    float coalesced_wheel_x_ = 0.0f;
+    float coalesced_wheel_y_pos_ = 0.0f;
+    float coalesced_wheel_delta_ = 0.0f;
 
-    // UI-thread-owned D3D11 / DirectComposition / WebView2 objects
+    std::mutex log_mu_;
+    std::vector<std::string> pending_errors_;
+
     ID3D11Device *d3d_device_ = nullptr;
     IDCompositionDevice *dcomp_device_ = nullptr;
     IDCompositionTarget *dcomp_target_ = nullptr;
@@ -1194,7 +1729,6 @@ private:
     std::string pending_url_;
     std::vector<std::string> pending_scripts_;
 
-    // Offscreen capture DIB & UI-thread scratch buffers (zero lock contention during swizzle)
     HDC mem_dc_ = nullptr;
     HBITMAP dib_bitmap_ = nullptr;
     HGDIOBJ old_bitmap_ = nullptr;
@@ -1205,10 +1739,94 @@ private:
     bool has_prev_bgra_ = false;
     std::vector<uint8_t> ui_rgba_scratch_;
 
-    // Shared captured frame buffer
     std::mutex frame_mu_;
     FrameBuffer latest_frame_;
     bool frame_dirty_ = false;
+};
+
+// ============================================================================
+// WindowsWebView2Backend
+// ============================================================================
+
+class WindowsWebView2Backend final : public IWebViewBackend {
+public:
+    WindowsWebView2Backend() = default;
+    ~WindowsWebView2Backend() override { dispose(); }
+
+    bool initialize(int width, int height, const WebViewCallbacks &callbacks) override {
+        dispose();
+
+        CreateEnvWithOptionsFn create_env = get_create_env_fn();
+        if (!create_env) {
+            gd_log_error("GoxWebView (Win): failed to load WebView2Loader.dll.");
+            return false;
+        }
+
+        int w = std::clamp(width, 64, 4096);
+        int h = std::clamp(height, 64, 4096);
+        session_ = std::make_shared<WebView2Session>(w, h, callbacks, create_env);
+        session_->start_async();
+        return true;
+    }
+
+    void resize(int width, int height) override {
+        if (!session_) return;
+        int w = std::clamp(width, 64, 4096);
+        int h = std::clamp(height, 64, 4096);
+        session_->enqueue_task([w, h](WebView2Session &s) { s.apply_resize_on_ui(w, h); });
+    }
+
+    void load_url(const std::string &url) override {
+        if (!session_) return;
+        session_->enqueue_task([url](WebView2Session &s) { s.navigate_on_ui(url); });
+    }
+
+    void go_back() override {
+        if (!session_) return;
+        session_->enqueue_task([](WebView2Session &s) { s.go_back_on_ui(); });
+    }
+
+    void go_forward() override {
+        if (!session_) return;
+        session_->enqueue_task([](WebView2Session &s) { s.go_forward_on_ui(); });
+    }
+
+    void reload() override {
+        if (!session_) return;
+        session_->enqueue_task([](WebView2Session &s) { s.reload_on_ui(); });
+    }
+
+    void eval_js(const std::string &script) override {
+        if (!session_) return;
+        session_->enqueue_task([script](WebView2Session &s) { s.eval_js_on_ui(script); });
+    }
+
+    void inject_pointer(PointerKind kind, float x, float y, PointerButton button, float wheel_y) override {
+        if (!session_) return;
+        session_->enqueue_pointer(kind, x, y, button, wheel_y);
+    }
+
+    void inject_key(int64_t keycode, int64_t unicode, bool pressed) override {
+        if (!session_) return;
+        session_->enqueue_task([keycode, unicode, pressed](WebView2Session &s) {
+            s.apply_key_on_ui(keycode, unicode, pressed);
+        });
+    }
+
+    bool poll_frame(FrameBuffer &out_frame) override {
+        if (!session_) return false;
+        return session_->poll_frame_and_logs(out_frame);
+    }
+
+    void dispose() override {
+        if (session_) {
+            session_->request_shutdown();
+            session_.reset();
+        }
+    }
+
+private:
+    std::shared_ptr<WebView2Session> session_;
 };
 
 } // namespace

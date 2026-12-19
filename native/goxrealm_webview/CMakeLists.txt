@@ -55,6 +55,7 @@ if(WIN32)
         dcomp
     )
     if(MINGW)
+        target_compile_options(goxrealm_webview PRIVATE -fno-devirtualize)
         target_link_libraries(goxrealm_webview PRIVATE uuid)
         target_link_options(goxrealm_webview PRIVATE
             -static

@@ -362,19 +362,10 @@ void ptrcall_dispose(void *, GDExtensionClassInstancePtr p_inst, const GDExtensi
 // GoxWebView class implementation
 // ============================================================================
 
-GoxWebView::GoxWebView(GDExtensionObjectPtr owner) : owner_(owner) {
-    if (g_api.pba_ctor) {
-        g_api.pba_ctor(&upload_pba_, nullptr);
-        upload_pba_init_ = true;
-    }
-}
+GoxWebView::GoxWebView(GDExtensionObjectPtr owner) : owner_(owner) {}
 
 GoxWebView::~GoxWebView() {
     dispose();
-    if (upload_pba_init_ && g_api.pba_dtor) {
-        g_api.pba_dtor(&upload_pba_);
-        upload_pba_init_ = false;
-    }
 }
 
 void GoxWebView::register_class() {
@@ -640,39 +631,38 @@ void GoxWebView::upload_rgba_frame(const uint8_t *rgba, int width, int height) {
     }
 
     const int64_t byte_len = static_cast<int64_t>(width) * static_cast<int64_t>(height) * 4;
-    if (!upload_pba_init_) {
-        g_api.pba_ctor(&upload_pba_, nullptr);
-        upload_pba_init_ = true;
-    }
-    if (upload_pba_size_ != byte_len) {
-        const GDExtensionConstTypePtr resize_args[1] = {&byte_len};
-        int64_t resize_ret = 0;
-        g_api.pba_resize(&upload_pba_, resize_args, &resize_ret, 1);
-        upload_pba_size_ = byte_len;
-    }
 
-    uint8_t *dst = g_api.packed_byte_array_operator_index(&upload_pba_, 0);
+    // Fresh PackedByteArray (refcount == 1) avoids an 8.3 MB Copy-on-Write duplicate of the
+    // previous frame's buffer that Image::set_data still holds inside image_obj_.
+    GdPackedByteArray pba = {};
+    g_api.pba_ctor(&pba, nullptr);
+    const GDExtensionConstTypePtr resize_args[1] = {&byte_len};
+    int64_t resize_ret = 0;
+    g_api.pba_resize(&pba, resize_args, &resize_ret, 1);
+
+    uint8_t *dst = g_api.packed_byte_array_operator_index(&pba, 0);
     if (dst) {
         std::memcpy(dst, rgba, static_cast<size_t>(byte_len));
     }
 
-    ScopedVariant v_w;
-    v_w.set_int(width);
-    ScopedVariant v_h;
-    v_h.set_int(height);
-    ScopedVariant v_mips;
-    v_mips.set_bool(false);
-    ScopedVariant v_fmt;
-    v_fmt.set_int(kImageFormatRGBA8);
-    ScopedVariant v_data;
-    v_data.set_packed_byte_array(&upload_pba_);
-
-    const GDExtensionConstVariantPtr img_args[5] = {
-        v_w.cptr(), v_h.cptr(), v_mips.cptr(), v_fmt.cptr(), v_data.cptr()
-    };
-    GDExtensionCallError call_err = {};
-
     if (!image_obj_ || tex_w_ != width || tex_h_ != height) {
+        ScopedVariant v_w;
+        v_w.set_int(width);
+        ScopedVariant v_h;
+        v_h.set_int(height);
+        ScopedVariant v_mips;
+        v_mips.set_bool(false);
+        ScopedVariant v_fmt;
+        v_fmt.set_int(kImageFormatRGBA8);
+        ScopedVariant v_data;
+        v_data.set_packed_byte_array(&pba);
+        g_api.pba_dtor(&pba);
+
+        const GDExtensionConstVariantPtr img_args[5] = {
+            v_w.cptr(), v_h.cptr(), v_mips.cptr(), v_fmt.cptr(), v_data.cptr()
+        };
+        GDExtensionCallError call_err = {};
+
         ScopedVariant new_img;
         g_api.object_method_bind_call(
             g_api.mb_image_create_from_data,
@@ -691,8 +681,8 @@ void GoxWebView::upload_rgba_frame(const uint8_t *rgba, int width, int height) {
         tex_w_ = width;
         tex_h_ = height;
 
-        const GDExtensionConstVariantPtr tex_args[1] = {image_var_.cptr()};
         if (!texture_obj_) {
+            const GDExtensionConstVariantPtr tex_args[1] = {image_var_.cptr()};
             ScopedVariant new_tex;
             g_api.object_method_bind_call(
                 g_api.mb_image_texture_create_from_image,
@@ -704,35 +694,35 @@ void GoxWebView::upload_rgba_frame(const uint8_t *rgba, int width, int height) {
             texture_var_.set_copy(new_tex.cptr());
             texture_obj_ = texture_var_.as_object();
         } else {
-            ScopedVariant dummy_ret;
-            g_api.object_method_bind_call(
+            const GDExtensionConstTypePtr ptr_tex_args[1] = {&image_obj_};
+            g_api.object_method_bind_ptrcall(
                 g_api.mb_image_texture_set_image,
                 texture_obj_,
-                tex_args,
-                1,
-                dummy_ret.ptr(),
-                &call_err);
+                ptr_tex_args,
+                nullptr);
         }
     } else {
-        ScopedVariant dummy_ret;
-        g_api.object_method_bind_call(
+        // Fast per-frame path via direct ptrcall (zero Variant boxing overhead)
+        const int64_t w64 = width;
+        const int64_t h64 = height;
+        const uint8_t mips_u8 = 0;
+        const int64_t fmt64 = kImageFormatRGBA8;
+        const GDExtensionConstTypePtr ptr_img_args[5] = {&w64, &h64, &mips_u8, &fmt64, &pba};
+
+        g_api.object_method_bind_ptrcall(
             g_api.mb_image_set_data,
             image_obj_,
-            img_args,
-            5,
-            dummy_ret.ptr(),
-            &call_err);
+            ptr_img_args,
+            nullptr);
+        g_api.pba_dtor(&pba);
 
         if (texture_obj_) {
-            const GDExtensionConstVariantPtr tex_args[1] = {image_var_.cptr()};
-            ScopedVariant dummy_ret2;
-            g_api.object_method_bind_call(
+            const GDExtensionConstTypePtr ptr_tex_args[1] = {&image_obj_};
+            g_api.object_method_bind_ptrcall(
                 g_api.mb_image_texture_update,
                 texture_obj_,
-                tex_args,
-                1,
-                dummy_ret2.ptr(),
-                &call_err);
+                ptr_tex_args,
+                nullptr);
         }
     }
 }
