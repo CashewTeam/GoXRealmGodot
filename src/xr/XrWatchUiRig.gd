@@ -499,7 +499,10 @@ func _sync_keyboard() -> void:
 
 	if host_panel != null and not _keyboard_panel.manually_positioned:
 		var offset := Vector3(0, -host_panel.get_physical_size().y * 0.5 - 0.29, 0.16)
-		_keyboard_panel.transform = host_panel.transform.translated_local(offset)
+		if _keyboard_panel.is_inside_tree() and host_panel.is_inside_tree():
+			_keyboard_panel.global_transform = host_panel.global_transform.translated_local(offset)
+		else:
+			_keyboard_panel.transform = host_panel.transform.translated_local(offset)
 		_keyboard_panel.rotate_object_local(Vector3.RIGHT, deg_to_rad(-32.0))
 	elif host_panel == null and _keyboard.target != field:
 		# Keep the chat keyboard still while the user moves their wrist.
