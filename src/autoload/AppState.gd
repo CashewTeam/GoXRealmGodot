@@ -50,6 +50,7 @@ signal dm_conversations_updated(conversations: Array, total_unread: int)
 signal dm_message_received(payload: Dictionary)
 signal dm_ack_received(payload: Dictionary)
 signal room_left(reason: String)
+signal browser_state_updated(state: Dictionary)
 
 var session_connected: bool = false
 var active_server_id: String = ""
@@ -115,6 +116,7 @@ var bot_active: bool = false
 var bot_manual_takeover: bool = false
 var bot_config: Dictionary = {}
 var bot_asr_status: Dictionary = {}
+var room_browser_state: Dictionary = {}
 
 
 static func normalize_world_type(val: Variant) -> int:
@@ -316,6 +318,7 @@ func apply_welcome(welcome: Dictionary, addr: String = "") -> void:
 
 	_ensure_local_player_in_map()
 	_sync_active_server_admin_flag()
+	apply_browser_state(welcome.get("browser", {}))
 	connected.emit(welcome)
 	players_changed.emit()
 
@@ -374,8 +377,10 @@ func _reset_room_fields() -> void:
 	room_max_players = 7
 	rtt_ms = -1
 	players.clear()
+	room_browser_state = {}
 	players_changed.emit()
 	xr_world_stats_updated.emit()
+	browser_state_updated.emit(room_browser_state)
 
 
 func clear_session(reason: String = "disconnected") -> void:
@@ -503,9 +508,18 @@ func on_ws_room_switched(ev: Dictionary) -> void:
 	_sync_active_server_admin_flag()
 	xr_mesh_chunk_count = 0
 	xr_mesh_expected_count = 0
+	apply_browser_state(ev.get("browser", {}))
 	room_switched.emit(ev)
 	players_changed.emit()
 	xr_world_stats_updated.emit()
+
+
+func apply_browser_state(state: Variant) -> void:
+	if typeof(state) == TYPE_DICTIONARY:
+		room_browser_state = (state as Dictionary).duplicate(true)
+	else:
+		room_browser_state = {}
+	browser_state_updated.emit(room_browser_state)
 
 
 func _apply_seat_assignments(seats_val: Variant) -> void:

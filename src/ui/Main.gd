@@ -12,6 +12,7 @@ const OpenXrManagerScript = preload("res://src/xr/OpenXrManager.gd")
 const BuiltInVrmRegistry = preload("res://src/avatar/BuiltInVrmRegistry.gd")
 const BuiltInDemoWorldRegistry = preload("res://src/world/BuiltInDemoWorldRegistry.gd")
 const CacheManager = preload("res://src/ui/CacheManager.gd")
+const SpatialBrowserPanelScript = preload("res://src/browser/SpatialBrowserPanel.gd")
 
 @onready var world_ctrl: WorldController = $WorldController
 
@@ -24,6 +25,7 @@ var _closing := false
 var _main_menu: MainMenuScript = null
 var _in_world_hud: Control = null
 var _quick_panel: InWorldQuickPanelScript = null
+var _browser_panel: SpatialBrowserPanelScript = null
 var _last_screen_id: int = -1
 var _last_ui_scale: float = 1.0
 var _video_settings: Dictionary = VideoSettings.default_settings()
@@ -221,9 +223,26 @@ func _build_ui() -> void:
 		if _main_menu != null:
 			await _main_menu.open_dm(peer_uuid, peer_name, server_id)
 	)
+	_quick_panel.toggle_browser_requested.connect(_toggle_browser_panel)
 	_ui_root.add_child(_quick_panel)
 	_quick_panel.bind_world(world_ctrl)
 	_quick_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	_browser_panel = SpatialBrowserPanelScript.new()
+	_browser_panel.name = "SpatialBrowserPanel"
+	add_child(_browser_panel)
+	_browser_panel.set_recenter_pose_provider(_get_browser_anchor_pose)
+	_browser_panel.open_state_changed.connect(func(is_open: bool) -> void:
+		if _quick_panel != null and _quick_panel.has_method("set_browser_open"):
+			_quick_panel.set_browser_open(is_open)
+		_sync_input_suppression()
+		if not is_open and not _is_xr_client_active():
+			_capture_world_mouse_if_ready()
+			call_deferred("_capture_world_mouse_if_ready")
+	)
+	_browser_panel.desktop_input_blocking_changed.connect(func(_b: bool) -> void:
+		_sync_input_suppression()
+	)
 
 	_main_menu = MainMenuScript.new()
 	_main_menu.bind_world(world_ctrl)
@@ -328,6 +347,13 @@ func _input(event: InputEvent) -> void:
 	var state := get_node_or_null("/root/AppState")
 	if state == null or not bool(state.session_connected):
 		return
+	if _browser_panel != null and _browser_panel.is_desktop_input_blocking() and event is InputEventKey:
+		var bk := event as InputEventKey
+		if bk.pressed and not bk.echo and bk.keycode == KEY_ESCAPE:
+			_browser_panel.release_url_focus()
+			get_viewport().set_input_as_handled()
+			return
+
 	if _quick_panel != null and _quick_panel.is_panel_open() and event is InputEventKey:
 		var qk := event as InputEventKey
 		if qk.pressed and not qk.echo:
@@ -384,6 +410,58 @@ func _toggle_quick_panel() -> void:
 	if _quick_panel == null or (_main_menu != null and _main_menu.is_menu_open()):
 		return
 	_quick_panel.toggle_panel()
+
+
+func _get_browser_anchor_pose() -> Dictionary:
+	if _is_xr_client_active() and world_ctrl != null and world_ctrl.xr_rig != null:
+		return {
+			"pos": world_ctrl.xr_rig.get_hmd_world_pos(),
+			"rot": world_ctrl.xr_rig.get_hmd_world_rot(),
+		}
+	if world_ctrl != null and world_ctrl.local_player != null:
+		var lp := world_ctrl.local_player
+		var eye_pos := lp.global_position + Vector3(0.0, lp.get_eye_height(), 0.0)
+		var look_rot := Quaternion(Vector3.UP, lp.cam_yaw)
+		if lp.camera != null and lp.camera.is_inside_tree():
+			look_rot = lp.camera.global_basis.get_rotation_quaternion()
+		return {
+			"pos": eye_pos,
+			"rot": look_rot,
+		}
+	return {"pos": Vector3(0.0, 1.55, 0.0), "rot": Quaternion.IDENTITY}
+
+
+func _toggle_browser_panel() -> void:
+	var state := get_node_or_null("/root/AppState")
+	if state == null or not bool(state.session_connected):
+		return
+	if _browser_panel == null:
+		return
+	var pose := _get_browser_anchor_pose()
+	var anchor_pos: Vector3 = pose["pos"]
+	var anchor_rot: Quaternion = pose["rot"]
+	var is_xr := _is_xr_client_active()
+	if is_xr:
+		if not _browser_panel.is_browser_open() and world_ctrl != null and world_ctrl.xr_watch_ui != null:
+			world_ctrl.xr_watch_ui.set_menu_expanded(false)
+		_browser_panel.toggle_browser(anchor_pos, anchor_rot)
+	else:
+		var will_open := not _browser_panel.is_browser_open()
+		if will_open:
+			if _quick_panel != null and _quick_panel.is_panel_open():
+				_quick_panel.close_panel()
+			_browser_panel.open_browser(anchor_pos, anchor_rot, true)
+			# Release mouse capture on open so the user can immediately click/drag the 3D browser.
+			if world_ctrl != null and world_ctrl.local_player != null:
+				world_ctrl.local_player.release_mouse()
+				call_deferred("_release_desktop_mouse_for_browser")
+		else:
+			_browser_panel.close_browser()
+
+
+func _release_desktop_mouse_for_browser() -> void:
+	if _browser_panel != null and _browser_panel.is_desktop_open() and world_ctrl != null and world_ctrl.local_player != null:
+		world_ctrl.local_player.release_mouse()
 
 
 func _bind_signals() -> void:
@@ -621,6 +699,8 @@ func _on_state_room_left(reason: String) -> void:
 	if not is_inside_tree():
 		return
 	var is_xr := _is_xr_client_active()
+	if _browser_panel != null:
+		_browser_panel.cleanup_on_room_leave()
 	if _quick_panel != null and not is_xr:
 		_quick_panel.close_panel()
 	if _in_world_hud != null:
@@ -638,6 +718,8 @@ func _on_state_disconnected(reason: String) -> void:
 	if not is_inside_tree():
 		return
 	var is_xr := _is_xr_client_active()
+	if _browser_panel != null:
+		_browser_panel.cleanup_on_room_leave()
 	if _quick_panel != null and not is_xr:
 		_quick_panel.close_panel()
 	if _in_world_hud != null:
@@ -661,6 +743,8 @@ func _capture_world_mouse_if_ready() -> void:
 		return
 	if _quick_panel != null and _quick_panel.is_panel_open():
 		return
+	if _browser_panel != null and _browser_panel.is_desktop_input_blocking():
+		return
 	if _in_world_hud != null and _in_world_hud.is_input_blocking():
 		return
 	if world_ctrl == null or world_ctrl.local_player == null:
@@ -680,7 +764,8 @@ func _sync_input_suppression(_blocked: bool = false) -> void:
 	var hud_blocks: bool = (not is_xr) and _in_world_hud != null and bool(_in_world_hud.is_input_blocking())
 	var menu_open: bool = (not is_xr) and _main_menu != null and _main_menu.is_menu_open()
 	var quick_open: bool = (not is_xr) and _quick_panel != null and _quick_panel.is_panel_open()
-	world_ctrl.local_player.user_input_suppressed = (not connected_now) or bot_taking_input or hud_blocks or menu_open or quick_open
+	var browser_blocking: bool = (not is_xr) and _browser_panel != null and _browser_panel.is_desktop_input_blocking()
+	world_ctrl.local_player.user_input_suppressed = (not connected_now) or bot_taking_input or hud_blocks or menu_open or quick_open or browser_blocking
 
 
 func _on_bot_status_updated(st: Dictionary) -> void:
@@ -947,6 +1032,9 @@ func enter_xr_mode() -> void:
 		if _main_menu != null:
 			watch_ui.mount_main_menu(_main_menu)
 			_main_menu.visible = not connected_now
+		if _browser_panel != null:
+			watch_ui.set_browser_panel(_browser_panel)
+			_browser_panel.set_xr_mode(true, world_ctrl.xr_rig, -4)
 
 		watch_ui.set_in_room(connected_now)
 		watch_ui.set_menu_expanded(false)
@@ -1006,6 +1094,8 @@ func exit_xr_mode() -> void:
 		_xr_loading.visible = false
 		_xr_loading.unmount_control()
 		_mount_desktop_banner()
+	if _browser_panel != null:
+		_browser_panel.set_xr_mode(false)
 
 	var state := get_node_or_null("/root/AppState")
 	var connected_now := state != null and bool(state.session_connected)

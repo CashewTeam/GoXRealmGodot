@@ -20,6 +20,7 @@ var _physical_size: Vector2 = Vector2(0.5, 0.5)
 
 var _viewport: SubViewport = null
 var _layer: OpenXRCompositionLayerQuad = null
+var _layer_copy_viewport: SubViewport = null
 var _mesh_instance: MeshInstance3D = null
 var _quad_mesh: QuadMesh = null
 var _material: StandardMaterial3D = null
@@ -51,6 +52,12 @@ func _ready() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_VISIBILITY_CHANGED or what == NOTIFICATION_ENTER_TREE or what == NOTIFICATION_EXIT_TREE:
 		_sync_active_state()
+	elif what == NOTIFICATION_PREDELETE:
+		if RenderingServer.frame_pre_draw.is_connected(_sync_layer_transform):
+			RenderingServer.frame_pre_draw.disconnect(_sync_layer_transform)
+		if is_instance_valid(_layer):
+			_layer.queue_free()
+			_layer = null
 
 
 func _ensure_nodes() -> void:
@@ -110,20 +117,29 @@ func _sync_active_state() -> void:
 	_collision_shape.disabled = not active
 	if not active and _is_hovered:
 		clear_hover()
-	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if active else SubViewport.UPDATE_DISABLED
 	if is_instance_valid(_layer) and is_inside_tree():
 		var output := _layer.layer_viewport
 		_layer.enable_hole_punch = active
 		if active:
-			output.canvas_cull_mask = 0xffffffff
-			output.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-		elif output.render_target_update_mode == SubViewport.UPDATE_ALWAYS:
+			_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+			if is_instance_valid(output):
+				output.canvas_cull_mask = 0xffffffff
+				output.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		elif is_instance_valid(output) and output.render_target_update_mode == SubViewport.UPDATE_ALWAYS:
+			if _layer_copy_viewport != null:
+				_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 			# Submit one transparent frame before pausing. UPDATE_ONCE would
 			# replace the dynamic OpenXR swapchain with a static one.
 			output.canvas_cull_mask = 0
 			await RenderingServer.frame_post_draw
-			if not is_visible_in_tree() and is_instance_valid(output):
+			if (not is_inside_tree() or not is_visible_in_tree()) and is_instance_valid(output):
 				output.render_target_update_mode = SubViewport.UPDATE_DISABLED
+				if is_instance_valid(_viewport) and _viewport == output:
+					_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		else:
+			_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	else:
+		_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if active else SubViewport.UPDATE_DISABLED
 
 
 func configure(pixel_size: Vector2i, physical_size: Vector2, texture_scale: float = 1.0) -> void:
@@ -140,7 +156,8 @@ func configure(pixel_size: Vector2i, physical_size: Vector2, texture_scale: floa
 	_quad_mesh.size = _physical_size
 	if _layer != null:
 		_layer.quad_size = _physical_size
-		_layer.layer_viewport.size = _viewport.size
+		if is_instance_valid(_layer_copy_viewport):
+			_layer_copy_viewport.size = _viewport.size
 	_box_shape.size = Vector3(_physical_size.x, _physical_size.y, 0.01)
 	if _layer == null:
 		_material.albedo_texture = _viewport.get_texture()
@@ -148,32 +165,42 @@ func configure(pixel_size: Vector2i, physical_size: Vector2, texture_scale: floa
 		_mounted_control.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 
-func enable_quest_layer(origin: XROrigin3D, order: int) -> void:
-	if _layer != null:
-		return
+func enable_openxr_layer(origin: XROrigin3D, order: int) -> bool:
+	_ensure_nodes()
+	if is_instance_valid(_layer):
+		_layer.sort_order = order
+		return true
+	if origin == null:
+		return false
 	var layer := OpenXRCompositionLayerQuad.new()
 	if not layer.is_natively_supported():
 		layer.free()
-		return
-	# Godot 4.7 GLES flips the XR target vertically but not the scissor
-	# rectangles. Clip controls in the regular viewport, then copy 1:1.
-	var output := SubViewport.new()
-	output.name = "LayerViewport"
-	output.disable_3d = true
-	output.size = _viewport.size
-	output.transparent_bg = true
-	output.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	add_child(output)
-	_viewport.reparent(output)
-	var surface := TextureRect.new()
-	surface.texture = _viewport.get_texture()
-	surface.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	surface.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var copy_material := CanvasItemMaterial.new()
-	copy_material.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
-	surface.material = copy_material
-	output.add_child(surface)
-	surface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		return false
+
+	# Only GLES (gl_compatibility) flips the XR swapchain vertically without
+	# flipping scissor rectangles. Forward+ Vulkan/D3D12 binds _viewport directly.
+	var needs_gles_copy := RenderingServer.get_current_rendering_method() == "gl_compatibility"
+	var layer_vp: SubViewport = _viewport
+	if needs_gles_copy:
+		var output := SubViewport.new()
+		output.name = "LayerViewport"
+		output.disable_3d = true
+		output.size = _viewport.size
+		output.transparent_bg = true
+		output.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		add_child(output)
+		_viewport.reparent(output)
+		var surface := TextureRect.new()
+		surface.texture = _viewport.get_texture()
+		surface.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		surface.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var copy_material := CanvasItemMaterial.new()
+		copy_material.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
+		surface.material = copy_material
+		output.add_child(surface)
+		surface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_layer_copy_viewport = output
+		layer_vp = output
 
 	# Keep the laser, hands and closer objects in front of the menu.
 	# The Meta passthrough layer is behind the panels at order -100.
@@ -181,20 +208,34 @@ func enable_quest_layer(origin: XROrigin3D, order: int) -> void:
 	layer.sort_order = order
 	layer.alpha_blend = true
 	layer.quad_size = _physical_size
-	layer.layer_viewport = output
+	layer.layer_viewport = layer_vp
 	_mesh_instance.visible = false
 	_material.albedo_texture = null
 	# Parent to the XR origin so hiding a panel doesn't destroy the layer's
-	# swapchain and leave stale GLES textures on Quest.
+	# swapchain and leave stale textures on Quest / OpenXR runtimes.
 	origin.add_child(layer)
 	_layer = layer
-	RenderingServer.frame_pre_draw.connect(_sync_layer_transform)
+	if not RenderingServer.frame_pre_draw.is_connected(_sync_layer_transform):
+		RenderingServer.frame_pre_draw.connect(_sync_layer_transform)
 	_sync_active_state()
+	return true
+
+
+func enable_quest_layer(origin: XROrigin3D, order: int) -> void:
+	enable_openxr_layer(origin, order)
+
+
+func get_openxr_layer() -> OpenXRCompositionLayerQuad:
+	return _layer if is_instance_valid(_layer) else null
+
+
+func is_openxr_layer_active() -> bool:
+	return is_instance_valid(_layer)
 
 
 func _sync_layer_transform() -> void:
 	# Either the panel or the player origin can move independently.
-	if is_visible_in_tree() and is_instance_valid(_layer):
+	if is_inside_tree() and is_visible_in_tree() and is_instance_valid(_layer):
 		_layer.global_transform = global_transform
 
 

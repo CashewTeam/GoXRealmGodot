@@ -497,9 +497,7 @@ func _build_xr_nodes() -> void:
 	)
 	add_child(xr_watch_ui)
 	if OS.has_feature("quest"):
-		xr_watch_ui.get_main_menu_panel().enable_quest_layer(xr_rig, -3)
-		xr_watch_ui.get_deck_panel().enable_quest_layer(xr_rig, -2)
-		xr_watch_ui.get_keyboard_panel().enable_quest_layer(xr_rig, -1)
+		xr_watch_ui.enable_openxr_layers(xr_rig)
 
 	xr_ui_pointer = XrUiPointerScript.new()
 	xr_ui_pointer.name = "XrUiPointer"
@@ -524,6 +522,8 @@ func enter_xr_mode(viewport: Viewport = null, enable_passthrough: bool = false) 
 	if idle_camera != null:
 		idle_camera.current = false
 	if xr_watch_ui != null:
+		if xr_rig != null:
+			xr_watch_ui.enable_openxr_layers(xr_rig)
 		xr_watch_ui.visible = true
 		xr_watch_ui.set_in_room(session_active)
 		xr_watch_ui.set_menu_expanded(false)

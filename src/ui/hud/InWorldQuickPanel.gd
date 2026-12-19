@@ -7,6 +7,7 @@ const AppStateScript = preload("res://src/autoload/AppState.gd")
 signal visibility_toggled(is_open: bool)
 signal open_main_menu_requested(tab_id: String)
 signal open_dm_requested(peer_uuid: String, peer_name: String, server_id: String)
+signal toggle_browser_requested()
 
 var world_ctrl: Node = null
 
@@ -25,6 +26,8 @@ var _private_code_lbl: Label = null
 var _copy_code_btn: Button = null
 var _quick_mic_btn: Button = null
 var _quick_cam_btn: Button = null
+var _quick_browser_btn: Button = null
+var _browser_open: bool = false
 var _chat_bar: PanelContainer = null
 var _chat_input: LineEdit = null
 var _chat_send_btn: Button = null
@@ -296,6 +299,14 @@ func _build_ui() -> void:
 	_quick_cam_btn.add_theme_font_size_override("font_size", 10)
 	_quick_cam_btn.pressed.connect(_on_toggle_camera_perspective)
 	th.add_child(_quick_cam_btn)
+
+	_quick_browser_btn = Button.new()
+	_quick_browser_btn.text = "浏览器"
+	_quick_browser_btn.tooltip_text = "打开/关闭房间共享浏览器"
+	_quick_browser_btn.add_theme_font_size_override("font_size", 10)
+	UiTheme.style_watch_chip(_quick_browser_btn, Color.WHITE, false)
+	_quick_browser_btn.pressed.connect(func() -> void: toggle_browser_requested.emit())
+	th.add_child(_quick_browser_btn)
 
 	var menu_btn := Button.new()
 	menu_btn.text = "主菜单"
@@ -933,6 +944,14 @@ func _bind_signals() -> void:
 	state.friends_updated.connect(func(_f: Array) -> void: _render_world_players_list())
 	state.pong_received.connect(func(_r: int) -> void: _render_topbar())
 	state.camera_mode_changed.connect(func(_m: String) -> void: refresh())
+	if state.has_signal("browser_state_updated"):
+		state.browser_state_updated.connect(func(_b: Dictionary) -> void: _render_topbar())
+
+
+func set_browser_open(open: bool) -> void:
+	_browser_open = open
+	if is_inside_tree():
+		_render_topbar()
 
 
 func _on_copy_private_code_pressed() -> void:
@@ -991,6 +1010,19 @@ func _render_topbar() -> void:
 		cam_mode = str(state.camera_mode)
 	_quick_cam_btn.text = "1P" if cam_mode == "first" else "3P"
 	UiTheme.style_watch_chip(_quick_cam_btn, UiTheme.COL_WATCH_CYAN, cam_mode == "first")
+
+	if _quick_browser_btn != null:
+		var browser_st: Variant = state.get("room_browser_state")
+		var room_active := typeof(browser_st) == TYPE_DICTIONARY and bool((browser_st as Dictionary).get("active", false)) and not str((browser_st as Dictionary).get("url", "")).strip_edges().is_empty()
+		if _browser_open:
+			_quick_browser_btn.text = "浏览器·开"
+			UiTheme.style_watch_chip(_quick_browser_btn, UiTheme.COL_WATCH_GREEN, true)
+		elif room_active:
+			_quick_browser_btn.text = "● 一起看"
+			UiTheme.style_watch_chip(_quick_browser_btn, UiTheme.COL_WATCH_CYAN, true)
+		else:
+			_quick_browser_btn.text = "浏览器"
+			UiTheme.style_watch_chip(_quick_browser_btn, Color.WHITE, false)
 
 
 func _render_world_tab() -> void:

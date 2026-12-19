@@ -47,6 +47,7 @@ var _menu_handle: XrSpatialUiPanelScript
 var _keyboard_panel: XrSpatialUiPanelScript
 var _keyboard_handle: XrSpatialUiPanelScript
 var _keyboard: QuestKeyboard
+var _browser_panel: Node = null
 
 var _pill_btn: Button = null
 var _deck_root: Control = null
@@ -426,7 +427,26 @@ func get_locomotion_mode() -> int:
 
 
 func is_ui_blocking_locomotion() -> bool:
-	return _menu_expanded or _main_menu_visible
+	return _menu_expanded or _main_menu_visible or (_keyboard_panel != null and _keyboard_panel.visible)
+
+
+func set_browser_panel(panel: Node) -> void:
+	_browser_panel = panel
+
+
+func get_browser_panel() -> Node:
+	return _browser_panel
+
+
+func enable_openxr_layers(origin: XROrigin3D) -> void:
+	_ensure_rig_nodes()
+	if origin == null:
+		return
+	_main_menu_panel.enable_openxr_layer(origin, -3)
+	_deck_panel.enable_openxr_layer(origin, -2)
+	_keyboard_panel.enable_openxr_layer(origin, -1)
+	if _browser_panel != null and is_instance_valid(_browser_panel) and _browser_panel.has_method("enable_openxr_layers"):
+		_browser_panel.enable_openxr_layers(origin, -4)
 
 
 func get_pill_panel() -> XrSpatialUiPanelScript:
@@ -460,8 +480,16 @@ func _focused_field(panel: XrSpatialUiPanelScript) -> LineEdit:
 
 
 func _sync_keyboard() -> void:
+	var host_panel: XrSpatialUiPanelScript = null
 	var field := _focused_field(_main_menu_panel)
-	var on_menu := field != null
+	if field != null:
+		host_panel = _main_menu_panel
+	if field == null and _browser_panel != null and is_instance_valid(_browser_panel) and _browser_panel.has_method("get_chrome_panel"):
+		var b_chrome: XrSpatialUiPanelScript = _browser_panel.get_chrome_panel()
+		if b_chrome != null:
+			field = _focused_field(b_chrome)
+			if field != null:
+				host_panel = b_chrome
 	if field == null:
 		field = _focused_field(_deck_panel)
 	if field == null or not field.editable or not field.is_visible_in_tree():
@@ -469,11 +497,11 @@ func _sync_keyboard() -> void:
 		_keyboard_panel.visible = false
 		return
 
-	if on_menu and not _keyboard_panel.manually_positioned:
-		var offset := Vector3(0, -_main_menu_panel.get_physical_size().y * 0.5 - 0.29, 0.16)
-		_keyboard_panel.transform = _main_menu_panel.transform.translated_local(offset)
+	if host_panel != null and not _keyboard_panel.manually_positioned:
+		var offset := Vector3(0, -host_panel.get_physical_size().y * 0.5 - 0.29, 0.16)
+		_keyboard_panel.transform = host_panel.transform.translated_local(offset)
 		_keyboard_panel.rotate_object_local(Vector3.RIGHT, deg_to_rad(-32.0))
-	elif not on_menu and _keyboard.target != field:
+	elif host_panel == null and _keyboard.target != field:
 		# Keep the chat keyboard still while the user moves their wrist.
 		_keyboard_panel.manually_positioned = false
 		var yaw := Basis(Vector3.UP, _last_hmd_rot.get_euler().y)
@@ -489,6 +517,10 @@ func get_interactive_panels() -> Array[XrSpatialUiPanelScript]:
 	for p: XrSpatialUiPanelScript in [_pill_panel, _deck_panel, _main_menu_panel, _menu_handle, _keyboard_panel, _keyboard_handle]:
 		if p.visible and (p.drag_target == null or p.drag_target.visible):
 			out.append(p)
+	if _browser_panel != null and is_instance_valid(_browser_panel) and _browser_panel.has_method("get_interactive_panels"):
+		for bp: Variant in _browser_panel.get_interactive_panels():
+			if bp is XrSpatialUiPanelScript:
+				out.append(bp as XrSpatialUiPanelScript)
 	return out
 
 

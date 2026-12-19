@@ -50,6 +50,7 @@ signal dm_message(payload: Dictionary)
 signal dm_ack(payload: Dictionary)
 signal dm_read(peer_uuid: String)
 signal room_left(reason: String)
+signal browser_state_received(state: Dictionary)
 
 var transport: BridgeTransport = null
 var joining_room := false
@@ -197,6 +198,13 @@ func _on_ws_text_received(text: String) -> void:
 			if state != null:
 				state.on_ws_room_switched(data)
 			room_switched.emit(data)
+			var sw_browser: Variant = data.get("browser", null)
+			if typeof(sw_browser) == TYPE_DICTIONARY and not (sw_browser as Dictionary).is_empty():
+				browser_state_received.emit(sw_browser as Dictionary)
+		"browser_state":
+			if state != null and state.has_method("apply_browser_state"):
+				state.apply_browser_state(data)
+			browser_state_received.emit(data)
 		"seat_updated":
 			if state != null:
 				state.on_ws_seat_updated(data)
@@ -607,6 +615,9 @@ func join_room_by_invite_code(invite_code: String, server_id: String = "") -> Di
 				_app_state().local_client_type = int(w.get("clientType", 2))
 				_app_state().active_server_id = str(w.get("serverId", server_id))
 				_app_state().apply_welcome(w, str(w.get("serverAddr", "")))
+			var wb_code: Variant = w.get("browser", null)
+			if typeof(wb_code) == TYPE_DICTIONARY and not (wb_code as Dictionary).is_empty():
+				browser_state_received.emit(wb_code as Dictionary)
 	return resp
 
 
@@ -713,6 +724,9 @@ func join_server_room(server_id: String, room_id: int, server_addr: String = "",
 				_app_state().local_client_type = int(w.get("clientType", effective_ct))
 				_app_state().active_server_id = str(w.get("serverId", server_id))
 				_app_state().apply_welcome(w, str(w.get("serverAddr", server_addr)))
+			var wb_join: Variant = w.get("browser", null)
+			if typeof(wb_join) == TYPE_DICTIONARY and not (wb_join as Dictionary).is_empty():
+				browser_state_received.emit(wb_join as Dictionary)
 	return resp
 
 
@@ -958,6 +972,9 @@ func connect_to_server(
 				_app_state().local_uuid = uuid
 				_app_state().local_client_type = int((welcome as Dictionary).get("clientType", effective_ct))
 				_app_state().apply_welcome(welcome, server_addr)
+			var wb_conn: Variant = (welcome as Dictionary).get("browser", null)
+			if typeof(wb_conn) == TYPE_DICTIONARY and not (wb_conn as Dictionary).is_empty():
+				browser_state_received.emit(wb_conn as Dictionary)
 	return resp
 
 
@@ -1041,6 +1058,10 @@ func ensure_world_asset(asset_hash: String, iv: String, size: int = 0, asset_nam
 
 func send_xr_world_sync(payload: Dictionary) -> Dictionary:
 	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/xr/world-sync", payload)
+
+
+func send_browser_control(payload: Dictionary) -> Dictionary:
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/browser/control", payload)
 
 
 func update_player_role(target_player_id: int, uuid: String, is_admin: bool) -> Dictionary:

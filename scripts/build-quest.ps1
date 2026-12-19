@@ -98,6 +98,17 @@ try {
     New-Item -ItemType Directory -Force -Path "$variant\assets" | Out-Null
     Copy-Item "$root\quest\android\GodotOpenXRVendors-LICENSE.txt" -Destination "$variant\assets"
 
+    # Ensure androidx.webkit is present for QuestBridge WebView desktop Client Hints & document-start JS.
+    $gradleFile = "$build\build.gradle"
+    $gradleContent = [IO.File]::ReadAllText($gradleFile)
+    if ($gradleContent -notmatch 'androidx\.webkit:webkit:') {
+        $needle = 'implementation "androidx.documentfile:documentfile:$versions.documentfileVersion"'
+        $replacement = "$needle`n    implementation `"androidx.webkit:webkit:1.12.1`""
+        if ($gradleContent.Contains($needle)) {
+            [IO.File]::WriteAllText($gradleFile, $gradleContent.Replace($needle, $replacement))
+        }
+    }
+
     $candidate = "$out\GoXRealm-$([guid]::NewGuid().ToString('N')).apk"
     if ($Release) {
         # A persistent daemon can keep the Godot console pipe open on Windows.

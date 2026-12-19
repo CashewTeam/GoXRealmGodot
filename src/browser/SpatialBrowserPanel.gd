@@ -1,0 +1,1061 @@
+class_name SpatialBrowserPanel
+extends Node3D
+
+## Unified 3D spatial browser host reused across Desktop, Windows OpenXR, and Android/Quest OpenXR.
+## - Desktop (non-XR):
+##   * Real 3D world-fixed panel placed at eye level facing the player, staying fixed in world space
+##     as the player walks/looks around.
+##   * True 1920x1080 (1080p) WebView rendering directly on an opaque anisotropic 3D quad right
+##     behind the HiDPI (1920x1200) transparent Chrome panel.
+##   * Desktop mouse 3D raycast interaction (hover, click, wheel, keyboard forwarding) +
+##     draggable bottom 3D handle (mouse move repositions & faces camera; scroll wheel adjusts distance)
+##     + "放到面前" recenter button.
+## - OpenXR (Windows OpenXR & Android/Quest OpenXR):
+##   * ChromeLayer (XrSpatialUiPanel -> OpenXRCompositionLayerQuad at order N)
+##   * WebContentLayer (OpenXRCompositionLayerQuad at order N - 1 sharing exact transform & cutout):
+##     - Android/Quest OpenXR: use_android_surface = true (1280x720 hardware video decode)
+##     - Windows OpenXR: layer_viewport displaying 1920x1080 TextureRect(adapter.get_texture())
+##     - Fallback: 3D QuadMesh when runtime lacks native composition quad layers.
+
+const UiTheme = preload("res://src/ui/UiTheme.gd")
+const XrSpatialUiPanelScript = preload("res://src/xr/XrSpatialUiPanel.gd")
+const XrWatchPoseSolverScript = preload("res://src/xr/XrWatchPoseSolver.gd")
+const NativeWebViewAdapterScript = preload("res://src/browser/NativeWebViewAdapter.gd")
+const BrowserSyncControllerScript = preload("res://src/browser/BrowserSyncController.gd")
+const BrowserChromeUiScript = preload("res://src/browser/BrowserChromeUi.gd")
+
+const PANEL_PIXEL_SIZE: Vector2i = Vector2i(1280, 800)
+const PANEL_TEXTURE_SCALE: float = 1.5 # Rasterizes Chrome at 1920x1200 HiDPI
+const PANEL_PHYSICAL_SIZE_XR: Vector2 = Vector2(1.44, 0.90)
+const PANEL_PHYSICAL_SIZE_DESKTOP: Vector2 = Vector2(1.92, 1.20)
+const WEB_PIXEL_SIZE_DESKTOP: Vector2i = Vector2i(1920, 1080)
+const WEB_PIXEL_SIZE_QUEST: Vector2i = Vector2i(1280, 720)
+const WEB_PIXEL_SIZE: Vector2i = WEB_PIXEL_SIZE_DESKTOP
+
+const DEFAULT_OPEN_DISTANCE_XR_M: float = 1.55
+const DEFAULT_OPEN_DISTANCE_DESKTOP_M: float = 2.35
+const DEFAULT_OPEN_HEIGHT_OFFSET_M: float = -0.02
+const DESKTOP_RAY_MAX_DIST_M: float = 24.0
+const DESKTOP_DRAG_MIN_DIST_M: float = 0.95
+const DESKTOP_DRAG_MAX_DIST_M: float = 6.50
+const DESKTOP_DRAG_WHEEL_STEP_M: float = 0.25
+
+signal open_state_changed(is_open: bool)
+signal desktop_input_blocking_changed(blocking: bool)
+
+var sync_ctrl: BrowserSyncControllerScript = BrowserSyncControllerScript.new()
+var adapter: NativeWebViewAdapterScript = null
+var chrome_ui: BrowserChromeUiScript = null
+
+var _chrome_panel: XrSpatialUiPanelScript = null
+var _drag_handle: XrSpatialUiPanelScript = null
+
+var _web_layer: OpenXRCompositionLayerQuad = null
+var _web_layer_viewport: SubViewport = null
+var _web_layer_tex_rect: TextureRect = null
+var _web_fallback_mesh: MeshInstance3D = null
+var _web_fallback_quad: QuadMesh = null
+var _web_fallback_mat: StandardMaterial3D = null
+
+var _is_open: bool = false
+var _xr_mode: bool = false
+var _android_surface_mode: bool = false
+var _android_surface_attached: bool = false
+var _openxr_origin: XROrigin3D = null
+var _openxr_chrome_order: int = -4
+var _bridge_bound: bool = false
+var _recenter_pose_provider: Callable = Callable()
+
+# Desktop 3D mouse raycast & 3D handle drag state
+var _desktop_dragging: bool = false
+var _desktop_drag_distance: float = DEFAULT_OPEN_DISTANCE_DESKTOP_M
+var _desktop_drag_local: Vector3 = Vector3.ZERO
+var _desktop_hovered_chrome: bool = false
+var _desktop_hovered_handle: bool = false
+var _desktop_left_pressed_on_chrome: bool = false
+var _desktop_last_blocking: bool = false
+
+
+static func get_target_web_pixel_size(is_android_or_quest: bool = OS.get_name() == "Android" or OS.has_feature("quest")) -> Vector2i:
+	return WEB_PIXEL_SIZE_QUEST if is_android_or_quest else WEB_PIXEL_SIZE_DESKTOP
+
+
+static func map_panel_uv_to_web_pixel(
+	uv: Vector2,
+	content_uv_rect: Rect2,
+	web_pixel_size: Vector2i = WEB_PIXEL_SIZE_DESKTOP
+) -> Dictionary:
+	var eps := 1e-5
+	var min_x := content_uv_rect.position.x
+	var min_y := content_uv_rect.position.y
+	var max_x := min_x + content_uv_rect.size.x
+	var max_y := min_y + content_uv_rect.size.y
+	var in_web := (
+		content_uv_rect.size.x > 0.0
+		and content_uv_rect.size.y > 0.0
+		and uv.x >= min_x - eps
+		and uv.x <= max_x + eps
+		and uv.y >= min_y - eps
+		and uv.y <= max_y + eps
+	)
+	var web_u := clampf((uv.x - min_x) / maxf(1e-6, content_uv_rect.size.x), 0.0, 1.0)
+	var web_v := clampf((uv.y - min_y) / maxf(1e-6, content_uv_rect.size.y), 0.0, 1.0)
+	return {
+		"in_web": in_web,
+		"web_uv": Vector2(web_u, web_v),
+		"pixel": Vector2(web_u * float(web_pixel_size.x), web_v * float(web_pixel_size.y)),
+	}
+
+
+static func map_viewport_pos_to_web_pixel(
+	vp_pos: Vector2,
+	content_rect_px: Rect2,
+	web_pixel_size: Vector2i = WEB_PIXEL_SIZE_DESKTOP
+) -> Dictionary:
+	var in_web := (
+		content_rect_px.size.x > 0.0
+		and content_rect_px.size.y > 0.0
+		and vp_pos.x >= content_rect_px.position.x
+		and vp_pos.x <= content_rect_px.position.x + content_rect_px.size.x
+		and vp_pos.y >= content_rect_px.position.y
+		and vp_pos.y <= content_rect_px.position.y + content_rect_px.size.y
+	)
+	var web_u := clampf((vp_pos.x - content_rect_px.position.x) / maxf(1.0, content_rect_px.size.x), 0.0, 1.0)
+	var web_v := clampf((vp_pos.y - content_rect_px.position.y) / maxf(1.0, content_rect_px.size.y), 0.0, 1.0)
+	return {
+		"in_web": in_web,
+		"web_uv": Vector2(web_u, web_v),
+		"pixel": Vector2(web_u * float(web_pixel_size.x), web_v * float(web_pixel_size.y)),
+	}
+
+
+static func compute_web_subquad_local_layout(
+	panel_physical_size: Vector2,
+	panel_pixel_size: Vector2i,
+	content_rect_px: Rect2
+) -> Dictionary:
+	var pw := maxf(1.0, float(panel_pixel_size.x))
+	var ph := maxf(1.0, float(panel_pixel_size.y))
+	var u_min := clampf(content_rect_px.position.x / pw, 0.0, 1.0)
+	var v_min := clampf(content_rect_px.position.y / ph, 0.0, 1.0)
+	var u_w := clampf(content_rect_px.size.x / pw, 0.001, 1.0)
+	var v_h := clampf(content_rect_px.size.y / ph, 0.001, 1.0)
+	var center_u := u_min + u_w * 0.5
+	var center_v := v_min + v_h * 0.5
+	var local_x := (center_u - 0.5) * panel_physical_size.x
+	var local_y := (0.5 - center_v) * panel_physical_size.y
+	return {
+		"local_offset": Vector3(local_x, local_y, -0.002),
+		"quad_size": Vector2(u_w * panel_physical_size.x, v_h * panel_physical_size.y),
+	}
+
+
+static func compute_world_drag_transform(
+	current_xf: Transform3D,
+	cam_origin: Vector3,
+	ray_dir: Vector3,
+	drag_distance: float,
+	drag_local: Vector3
+) -> Transform3D:
+	var dir := ray_dir.normalized() if ray_dir.length_squared() > 1e-8 else Vector3(0.0, 0.0, -1.0)
+	var anchor := cam_origin + dir * clampf(drag_distance, DESKTOP_DRAG_MIN_DIST_M, DESKTOP_DRAG_MAX_DIST_M)
+	var center := anchor - current_xf.basis * drag_local
+	var facing := Basis(XrWatchPoseSolverScript.look_at_pos_z(center, cam_origin))
+	var target := Transform3D(facing, anchor - facing * drag_local)
+	target.origin.y = clampf(target.origin.y, cam_origin.y - 0.85, cam_origin.y + 1.15)
+	return target
+
+
+func _init() -> void:
+	_ensure_nodes()
+
+
+func _ready() -> void:
+	_ensure_nodes()
+	_bind_bridge_and_state()
+	set_process(true)
+	set_process_input(true)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		if RenderingServer.frame_pre_draw.is_connected(_sync_web_layer_transform):
+			RenderingServer.frame_pre_draw.disconnect(_sync_web_layer_transform)
+		if is_instance_valid(_web_layer):
+			_web_layer.queue_free()
+			_web_layer = null
+		if adapter != null:
+			adapter.dispose()
+			adapter = null
+
+
+func _active_physical_size() -> Vector2:
+	return PANEL_PHYSICAL_SIZE_XR if _xr_mode else PANEL_PHYSICAL_SIZE_DESKTOP
+
+
+func _active_web_pixel_size() -> Vector2i:
+	return get_target_web_pixel_size(OS.get_name() == "Android" or OS.has_feature("quest"))
+
+
+func _ensure_nodes() -> void:
+	if _chrome_panel != null:
+		return
+
+	var phys_size := _active_physical_size()
+	_chrome_panel = XrSpatialUiPanelScript.new()
+	_chrome_panel.name = "BrowserChromePanel"
+	_chrome_panel.grip_repositionable = true
+	_chrome_panel.configure(PANEL_PIXEL_SIZE, phys_size, PANEL_TEXTURE_SCALE)
+	_chrome_panel.position = Vector3(0.0, 1.52, -DEFAULT_OPEN_DISTANCE_DESKTOP_M)
+	_chrome_panel.visible = false
+	add_child(_chrome_panel)
+
+	_drag_handle = _build_drag_handle(_chrome_panel, "BrowserDragHandle")
+
+	_web_fallback_quad = QuadMesh.new()
+	_web_fallback_quad.size = Vector2(phys_size.x, phys_size.y * 0.86)
+	_web_fallback_mat = StandardMaterial3D.new()
+	_web_fallback_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_web_fallback_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_web_fallback_mat.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+	_web_fallback_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_web_fallback_mat.albedo_color = Color(0.06, 0.07, 0.09, 1.0)
+	_web_fallback_mesh = MeshInstance3D.new()
+	_web_fallback_mesh.name = "WebFallbackQuad"
+	_web_fallback_mesh.mesh = _web_fallback_quad
+	_web_fallback_mesh.material_override = _web_fallback_mat
+	_web_fallback_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_web_fallback_mesh.visible = false
+	_chrome_panel.add_child(_web_fallback_mesh)
+
+	chrome_ui = BrowserChromeUiScript.new()
+	chrome_ui.name = "BrowserChromeUi"
+	chrome_ui.web_pixel_size = _active_web_pixel_size()
+	chrome_ui.set_xr_transparent_content(true)
+	chrome_ui.back_pressed.connect(_on_back_pressed)
+	chrome_ui.forward_pressed.connect(_on_forward_pressed)
+	chrome_ui.reload_pressed.connect(_on_reload_pressed)
+	chrome_ui.url_submitted.connect(_on_url_submitted)
+	chrome_ui.take_control_pressed.connect(_on_take_control_pressed)
+	chrome_ui.recenter_pressed.connect(_on_recenter_pressed)
+	chrome_ui.close_pressed.connect(close_browser)
+	chrome_ui.play_pause_pressed.connect(_on_play_pause_pressed)
+	chrome_ui.seek_requested.connect(_on_seek_requested)
+	chrome_ui.local_volume_changed.connect(_on_local_volume_changed)
+	chrome_ui.web_pointer_event.connect(_on_web_pointer_event)
+	chrome_ui.web_key_event.connect(_on_web_key_event)
+	chrome_ui.focus_state_changed.connect(func(_f: bool) -> void: _emit_desktop_blocking_if_changed())
+	chrome_ui.layout_changed.connect(_update_web_subquad_layout)
+	_chrome_panel.mount_control(chrome_ui)
+
+	sync_ctrl.room_state_changed.connect(_on_sync_room_state_changed)
+	sync_ctrl.local_media_changed.connect(_on_sync_local_media_changed)
+	sync_ctrl.local_volume_changed.connect(_on_sync_local_volume_changed)
+	_update_handle_position()
+	_update_web_subquad_layout()
+
+
+func _build_drag_handle(panel: XrSpatialUiPanelScript, handle_name: String) -> XrSpatialUiPanelScript:
+	var handle := XrSpatialUiPanelScript.new()
+	handle.name = handle_name
+	handle.configure(Vector2i(420, 84), Vector2(0.46, 0.088))
+	handle.position = Vector3(0.0, -panel.get_physical_size().y * 0.5 - 0.058, 0.006)
+	handle.drag_target = panel
+	panel.add_child(handle)
+	var area := CenterContainer.new()
+	var bar := Panel.new()
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bar.custom_minimum_size = Vector2(344, 16)
+	var style := UiTheme.make_flat_box(Color(1.0, 1.0, 1.0, 0.88), Color(0, 0, 0, 0.32), 12, 0, 0, 2)
+	style.shadow_color = Color(0, 0, 0, 0.5)
+	style.shadow_size = 6
+	bar.add_theme_stylebox_override("panel", style)
+	area.add_child(bar)
+	area.mouse_entered.connect(func() -> void: bar.custom_minimum_size = Vector2(388, 22))
+	area.mouse_exited.connect(func() -> void: bar.custom_minimum_size = Vector2(344, 16))
+	handle.mount_control(area)
+	return handle
+
+
+func _update_handle_position() -> void:
+	if _drag_handle != null and _chrome_panel != null:
+		_drag_handle.position = Vector3(0.0, -_chrome_panel.get_physical_size().y * 0.5 - 0.058, 0.006)
+
+
+func _bind_bridge_and_state() -> void:
+	if _bridge_bound or not is_inside_tree():
+		return
+	_bridge_bound = true
+	var client := get_node_or_null("/root/BridgeClient")
+	var state := get_node_or_null("/root/AppState")
+	sync_ctrl.set_send_callback(func(payload: Dictionary) -> void:
+		var c := get_node_or_null("/root/BridgeClient")
+		if c != null and c.has_method("send_browser_control"):
+			c.send_browser_control(payload)
+	)
+	if client != null and client.has_signal("browser_state_received"):
+		if not client.browser_state_received.is_connected(_on_remote_browser_state):
+			client.browser_state_received.connect(_on_remote_browser_state)
+	if state != null:
+		sync_ctrl.local_player_id = int(state.local_player_id)
+		if state.has_signal("connected") and not state.connected.is_connected(_on_session_connected):
+			state.connected.connect(_on_session_connected)
+		if state.has_signal("room_switched") and not state.room_switched.is_connected(_on_room_switched):
+			state.room_switched.connect(_on_room_switched)
+		if state.has_signal("room_left") and not state.room_left.is_connected(_on_session_left):
+			state.room_left.connect(_on_session_left)
+		if state.has_signal("disconnected") and not state.disconnected.is_connected(_on_session_left):
+			state.disconnected.connect(_on_session_left)
+		var existing: Variant = state.get("room_browser_state")
+		if typeof(existing) == TYPE_DICTIONARY and not (existing as Dictionary).is_empty():
+			_on_remote_browser_state(existing as Dictionary)
+
+
+func attach_desktop_ui_root(_ui_root: Control) -> void:
+	# Desktop browser now lives in 3D world space rather than a 2D HUD overlay;
+	# kept as a no-op API for backward compatibility with callers & tests.
+	_ensure_nodes()
+
+
+func set_recenter_pose_provider(provider: Callable) -> void:
+	_recenter_pose_provider = provider
+
+
+func get_web_pixel_size() -> Vector2i:
+	return _active_web_pixel_size()
+
+
+func set_xr_mode(enabled: bool, origin: XROrigin3D = null, chrome_order: int = -4) -> void:
+	_ensure_nodes()
+	_xr_mode = enabled
+	if origin != null:
+		_openxr_origin = origin
+	_openxr_chrome_order = chrome_order
+	_end_desktop_drag()
+
+	_chrome_panel.configure(PANEL_PIXEL_SIZE, _active_physical_size(), PANEL_TEXTURE_SCALE)
+	_update_handle_position()
+	chrome_ui.set_xr_transparent_content(true)
+	if _chrome_panel.get_mounted_control() != chrome_ui:
+		_chrome_panel.mount_control(chrome_ui)
+	if OS.has_feature("quest") and chrome_ui.get_url_line_edit() != null:
+		chrome_ui.get_url_line_edit().virtual_keyboard_enabled = false
+
+	if _xr_mode and _openxr_origin != null:
+		enable_openxr_layers(_openxr_origin, _openxr_chrome_order)
+	_update_web_subquad_layout()
+	_sync_panel_visibility()
+	_emit_desktop_blocking_if_changed()
+
+
+func enable_openxr_layers(origin: XROrigin3D, chrome_order: int = -4) -> Dictionary:
+	_ensure_nodes()
+	_openxr_origin = origin
+	_openxr_chrome_order = chrome_order
+	if origin == null:
+		return {"chrome_layer": false, "web_layer": false, "android_surface": false}
+
+	var web_px := _active_web_pixel_size()
+	var chrome_ok := _chrome_panel.enable_openxr_layer(origin, chrome_order)
+	var web_ok := false
+	if is_instance_valid(_web_layer):
+		_web_layer.sort_order = chrome_order - 1
+		web_ok = true
+	else:
+		var layer := OpenXRCompositionLayerQuad.new()
+		if layer.is_natively_supported():
+			layer.name = "BrowserWebContentLayer"
+			layer.sort_order = chrome_order - 1
+			layer.alpha_blend = false
+			var sub_layout := compute_web_subquad_local_layout(
+				_active_physical_size(),
+				PANEL_PIXEL_SIZE,
+				chrome_ui.get_content_rect_px()
+			)
+			layer.quad_size = sub_layout["quad_size"]
+
+			if OS.get_name() == "Android" or OS.has_feature("quest"):
+				layer.use_android_surface = true
+				layer.android_surface_size = web_px
+				_android_surface_mode = true
+			else:
+				_android_surface_mode = false
+				_ensure_web_layer_viewport(web_px)
+				layer.use_android_surface = false
+				layer.layer_viewport = _web_layer_viewport
+
+			origin.add_child(layer)
+			_web_layer = layer
+			web_ok = true
+			if not RenderingServer.frame_pre_draw.is_connected(_sync_web_layer_transform):
+				RenderingServer.frame_pre_draw.connect(_sync_web_layer_transform)
+		else:
+			layer.free()
+
+	_update_web_subquad_layout()
+	_sync_panel_visibility()
+	return {
+		"chrome_layer": chrome_ok,
+		"web_layer": web_ok,
+		"android_surface": _android_surface_mode and web_ok,
+	}
+
+
+func _ensure_web_layer_viewport(web_px: Vector2i) -> void:
+	if _web_layer_viewport != null:
+		_web_layer_viewport.size = web_px
+		return
+	_web_layer_viewport = SubViewport.new()
+	_web_layer_viewport.name = "BrowserWebLayerViewport"
+	_web_layer_viewport.disable_3d = true
+	_web_layer_viewport.size = web_px
+	_web_layer_viewport.transparent_bg = false
+	_web_layer_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(_web_layer_viewport)
+
+	var bg := ColorRect.new()
+	bg.color = Color(0.05, 0.06, 0.08, 1.0)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_web_layer_viewport.add_child(bg)
+
+	_web_layer_tex_rect = TextureRect.new()
+	_web_layer_tex_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_web_layer_tex_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	_web_layer_tex_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_web_layer_viewport.add_child(_web_layer_tex_rect)
+
+
+func open_browser(eye_pos: Vector3 = Vector3.ZERO, eye_rot: Quaternion = Quaternion.IDENTITY, place_in_front: bool = true) -> void:
+	_ensure_nodes()
+	_bind_bridge_and_state()
+	var state := get_node_or_null("/root/AppState")
+	if state != null:
+		sync_ctrl.local_player_id = int(state.local_player_id)
+
+	var was_open := _is_open
+	_is_open = true
+	_ensure_adapter()
+
+	if place_in_front:
+		if eye_pos != Vector3.ZERO:
+			recenter_in_world(eye_pos, eye_rot)
+		else:
+			_recenter_from_current_view()
+
+	_sync_panel_visibility()
+	var directive := sync_ctrl.on_panel_opened()
+	_refresh_chrome_controller_label()
+	chrome_ui.set_local_volume_percent(sync_ctrl.local_volume_percent)
+	_apply_sync_directive(directive)
+	if not was_open:
+		open_state_changed.emit(true)
+	_emit_desktop_blocking_if_changed()
+
+
+func close_browser() -> void:
+	if not _is_open:
+		return
+	_is_open = false
+	_end_desktop_drag()
+	_clear_desktop_hover()
+	chrome_ui.hide_volume_popup()
+	chrome_ui.clear_all_focus()
+	sync_ctrl.on_panel_closed()
+	_dispose_adapter()
+	_sync_panel_visibility()
+	open_state_changed.emit(false)
+	_emit_desktop_blocking_if_changed()
+
+
+func toggle_browser(eye_pos: Vector3 = Vector3.ZERO, eye_rot: Quaternion = Quaternion.IDENTITY) -> void:
+	if _is_open:
+		close_browser()
+	else:
+		open_browser(eye_pos, eye_rot, true)
+
+
+func cleanup_on_room_leave() -> void:
+	if _is_open:
+		_is_open = false
+		_end_desktop_drag()
+		_clear_desktop_hover()
+		chrome_ui.hide_volume_popup()
+		chrome_ui.clear_all_focus()
+		_dispose_adapter()
+		_sync_panel_visibility()
+		open_state_changed.emit(false)
+		_emit_desktop_blocking_if_changed()
+	sync_ctrl.reset_room_state()
+
+
+func is_browser_open() -> bool:
+	return _is_open
+
+
+func is_desktop_open() -> bool:
+	return _is_open and not _xr_mode
+
+
+func is_desktop_dragging() -> bool:
+	return _is_open and not _xr_mode and _desktop_dragging
+
+
+func is_desktop_input_blocking() -> bool:
+	if not _is_open or _xr_mode:
+		return false
+	return _desktop_dragging or (chrome_ui != null and chrome_ui.has_any_input_focus())
+
+
+func has_url_focus() -> bool:
+	return _is_open and chrome_ui != null and chrome_ui.is_url_focused()
+
+
+func release_url_focus() -> void:
+	if chrome_ui != null:
+		chrome_ui.clear_all_focus()
+	_emit_desktop_blocking_if_changed()
+
+
+func get_chrome_panel() -> XrSpatialUiPanelScript:
+	_ensure_nodes()
+	return _chrome_panel
+
+
+func get_drag_handle() -> XrSpatialUiPanelScript:
+	_ensure_nodes()
+	return _drag_handle
+
+
+func get_interactive_panels() -> Array[XrSpatialUiPanelScript]:
+	_ensure_nodes()
+	var out: Array[XrSpatialUiPanelScript] = []
+	if _is_open:
+		if _chrome_panel.visible:
+			out.append(_chrome_panel)
+		if _drag_handle.visible:
+			out.append(_drag_handle)
+	return out
+
+
+func recenter_in_xr(hmd_pos: Vector3, hmd_rot: Quaternion) -> void:
+	recenter_in_world(hmd_pos, hmd_rot, DEFAULT_OPEN_DISTANCE_XR_M)
+
+
+func recenter_in_world(eye_pos: Vector3, eye_rot: Quaternion, distance_m: float = -1.0) -> void:
+	_ensure_nodes()
+	var dist := distance_m if distance_m > 0.0 else (DEFAULT_OPEN_DISTANCE_XR_M if _xr_mode else DEFAULT_OPEN_DISTANCE_DESKTOP_M)
+	var fwd := eye_rot.normalized() * Vector3(0.0, 0.0, -1.0)
+	var flat_fwd := Vector3(fwd.x, 0.0, fwd.z)
+	if flat_fwd.length_squared() < 1e-6:
+		flat_fwd = Vector3(0.0, 0.0, -1.0)
+	else:
+		flat_fwd = flat_fwd.normalized()
+	var pos := Vector3(eye_pos.x, eye_pos.y + DEFAULT_OPEN_HEIGHT_OFFSET_M, eye_pos.z) + flat_fwd * dist
+	var rot := XrWatchPoseSolverScript.look_at_pos_z(pos, eye_pos)
+	if _chrome_panel.is_inside_tree():
+		_chrome_panel.global_position = pos
+		_chrome_panel.global_basis = Basis(rot)
+	else:
+		_chrome_panel.position = pos
+		_chrome_panel.quaternion = rot
+	_sync_web_layer_transform()
+
+
+func _recenter_from_current_view() -> void:
+	if _recenter_pose_provider.is_valid():
+		var pose: Variant = _recenter_pose_provider.call()
+		if typeof(pose) == TYPE_DICTIONARY:
+			var p: Vector3 = (pose as Dictionary).get("pos", Vector3.ZERO)
+			var r: Quaternion = (pose as Dictionary).get("rot", Quaternion.IDENTITY)
+			if p != Vector3.ZERO:
+				recenter_in_world(p, r)
+				return
+	var cam := _get_desktop_camera()
+	if cam != null:
+		recenter_in_world(cam.global_position, cam.global_basis.get_rotation_quaternion())
+
+
+func _get_desktop_camera() -> Camera3D:
+	if not is_inside_tree():
+		return null
+	var vp := get_viewport()
+	if vp == null:
+		return null
+	return vp.get_camera_3d()
+
+
+func _ensure_adapter() -> void:
+	if adapter != null and adapter.is_ready():
+		return
+	_dispose_adapter()
+	var web_px := _active_web_pixel_size()
+	chrome_ui.web_pixel_size = web_px
+	adapter = NativeWebViewAdapterScript.create_for_platform()
+	if not adapter.initialize(web_px.x, web_px.y):
+		adapter.dispose()
+		adapter = NativeWebViewAdapterScript.StubWebViewAdapter.new()
+		adapter.initialize(web_px.x, web_px.y)
+	adapter.url_changed.connect(_on_adapter_url_changed)
+	adapter.title_changed.connect(_on_adapter_title_changed)
+	adapter.nav_state_changed.connect(_on_adapter_nav_state_changed)
+	adapter.media_state_changed.connect(_on_adapter_media_state_changed)
+	adapter.texture_updated.connect(_on_adapter_texture_updated)
+	adapter.set_local_volume(sync_ctrl.get_local_volume_float())
+	_android_surface_attached = false
+
+	if adapter.get_backend_name() == "stub":
+		chrome_ui.set_web_surface_ready(false)
+		chrome_ui.set_placeholder_text("原生 WebView 插件未加载（当前为兼容预览模式）\n地址栏与房间同步协议正常运行中")
+	else:
+		chrome_ui.set_web_surface_ready(_android_surface_mode)
+		chrome_ui.set_placeholder_text("正在加载网页...")
+
+
+func _dispose_adapter() -> void:
+	_android_surface_attached = false
+	if adapter != null:
+		adapter.dispose()
+		adapter = null
+	if chrome_ui != null:
+		chrome_ui.set_web_texture(null)
+	if _web_layer_tex_rect != null:
+		_web_layer_tex_rect.texture = null
+	if _web_fallback_mat != null:
+		_web_fallback_mat.albedo_texture = null
+		_web_fallback_mat.albedo_color = Color(0.06, 0.07, 0.09, 1.0)
+
+
+func _sync_panel_visibility() -> void:
+	var active := _is_open
+	if _chrome_panel != null:
+		_chrome_panel.visible = active
+	if _drag_handle != null:
+		_drag_handle.visible = active
+	var use_openxr_web := _xr_mode and is_instance_valid(_web_layer)
+	if is_instance_valid(_web_layer):
+		_web_layer.visible = active and _xr_mode
+		_web_layer.enable_hole_punch = active and _xr_mode
+		if _web_layer_viewport != null:
+			_web_layer_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if (active and _xr_mode) else SubViewport.UPDATE_DISABLED
+	if _web_fallback_mesh != null:
+		_web_fallback_mesh.visible = active and (not use_openxr_web)
+	_update_web_subquad_layout()
+
+
+func _update_web_subquad_layout() -> void:
+	if chrome_ui == null:
+		return
+	var phys_size := _active_physical_size()
+	var rect := chrome_ui.get_content_rect_px()
+	var sub := compute_web_subquad_local_layout(phys_size, PANEL_PIXEL_SIZE, rect)
+	var offset: Vector3 = sub["local_offset"]
+	var qsize: Vector2 = sub["quad_size"]
+	if _web_fallback_quad != null:
+		_web_fallback_quad.size = qsize
+	if _web_fallback_mesh != null:
+		_web_fallback_mesh.position = offset
+	if is_instance_valid(_web_layer):
+		_web_layer.quad_size = qsize
+	_sync_web_layer_transform()
+
+
+func _sync_web_layer_transform() -> void:
+	if not is_instance_valid(_web_layer) or _chrome_panel == null or not _chrome_panel.is_inside_tree():
+		return
+	if not _chrome_panel.is_visible_in_tree():
+		return
+	var rect := chrome_ui.get_content_rect_px() if chrome_ui != null else Rect2(0, 56, 1280, 744)
+	var sub := compute_web_subquad_local_layout(_active_physical_size(), PANEL_PIXEL_SIZE, rect)
+	var offset: Vector3 = sub["local_offset"]
+	_web_layer.global_transform = _chrome_panel.global_transform.translated_local(offset)
+
+
+func _process(delta: float) -> void:
+	if not _is_open:
+		return
+	if adapter != null:
+		if _android_surface_mode and not _android_surface_attached and is_instance_valid(_web_layer):
+			var surface: Variant = _web_layer.get_android_surface()
+			if surface != null:
+				_android_surface_attached = adapter.attach_android_surface(surface)
+				if _android_surface_attached and chrome_ui != null:
+					chrome_ui.set_web_surface_ready(true)
+		adapter.poll_frame()
+	sync_ctrl.tick_heartbeat(delta)
+
+
+# --- Desktop 3D Mouse Raycast, Keyboard Forwarding & 3D Handle Drag ---
+
+func _input(event: InputEvent) -> void:
+	if not _is_open or _xr_mode or not is_inside_tree():
+		return
+	if DisplayServer.get_name() == "headless":
+		return
+	# When mouse is captured by player camera look, do not intercept mouse events.
+	var mouse_captured := (Input.mouse_mode == Input.MOUSE_MODE_CAPTURED)
+	if mouse_captured:
+		if _desktop_dragging:
+			_end_desktop_drag()
+		_clear_desktop_hover()
+		return
+
+	if event is InputEventKey:
+		_handle_desktop_key_event(event as InputEventKey)
+		return
+
+	if event is InputEventMouseButton or event is InputEventMouseMotion:
+		_handle_desktop_mouse_event(event)
+
+
+func _handle_desktop_key_event(ke: InputEventKey) -> void:
+	if chrome_ui == null or not chrome_ui.has_any_input_focus():
+		return
+	if ke.pressed and not ke.echo and ke.keycode == KEY_ESCAPE:
+		chrome_ui.clear_all_focus()
+		_emit_desktop_blocking_if_changed()
+		get_viewport().set_input_as_handled()
+		return
+	var vp := _chrome_panel.get_sub_viewport()
+	if vp != null:
+		vp.push_input(ke, true)
+		get_viewport().set_input_as_handled()
+
+
+func _handle_desktop_mouse_event(event: InputEvent) -> void:
+	var cam := _get_desktop_camera()
+	if cam == null:
+		return
+	var screen_pos: Vector2 = event.position
+	var ray_origin := cam.project_ray_origin(screen_pos)
+	var ray_dir := cam.project_ray_normal(screen_pos)
+
+	# 1. Active 3D handle drag
+	if _desktop_dragging:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
+				_end_desktop_drag()
+				get_viewport().set_input_as_handled()
+				return
+			elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
+				_desktop_drag_distance = clampf(_desktop_drag_distance + DESKTOP_DRAG_WHEEL_STEP_M, DESKTOP_DRAG_MIN_DIST_M, DESKTOP_DRAG_MAX_DIST_M)
+				_apply_desktop_drag_pose(cam.global_position, ray_dir)
+				get_viewport().set_input_as_handled()
+				return
+			elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
+				_desktop_drag_distance = clampf(_desktop_drag_distance - DESKTOP_DRAG_WHEEL_STEP_M, DESKTOP_DRAG_MIN_DIST_M, DESKTOP_DRAG_MAX_DIST_M)
+				_apply_desktop_drag_pose(cam.global_position, ray_dir)
+				get_viewport().set_input_as_handled()
+				return
+		elif event is InputEventMouseMotion:
+			_apply_desktop_drag_pose(cam.global_position, ray_dir)
+			get_viewport().set_input_as_handled()
+			return
+		return
+
+	# Let right-mouse-drag pass through to LocalPlayerController so user can orbit camera anytime.
+	if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_RIGHT:
+		return
+	if event is InputEventMouseMotion and ((event as InputEventMouseMotion).button_mask & MOUSE_BUTTON_MASK_RIGHT) != 0:
+		return
+
+	# 2. Check ray intersection with drag handle first, then chrome panel
+	var handle_hit := _drag_handle.intersect_ray(ray_origin, ray_dir, DESKTOP_RAY_MAX_DIST_M, false)
+	if not handle_hit.is_empty():
+		_desktop_hovered_handle = true
+		if _desktop_hovered_chrome:
+			_chrome_panel.clear_hover()
+			_desktop_hovered_chrome = false
+		_drag_handle.dispatch_pointer(handle_hit["position"], false, false, false, 0.0, false)
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+				_begin_desktop_drag(cam.global_position, handle_hit["position"])
+				get_viewport().set_input_as_handled()
+		return
+	elif _desktop_hovered_handle:
+		_drag_handle.clear_hover()
+		_desktop_hovered_handle = false
+
+	var chrome_hit := _chrome_panel.intersect_ray(ray_origin, ray_dir, DESKTOP_RAY_MAX_DIST_M, false)
+	if not chrome_hit.is_empty():
+		var vp_pos: Vector2 = chrome_hit["viewport_pos"]
+		_desktop_hovered_chrome = true
+		var vp := _chrome_panel.get_sub_viewport()
+		if vp == null:
+			return
+		if event is InputEventMouseMotion:
+			var src_mm := event as InputEventMouseMotion
+			var mm := InputEventMouseMotion.new()
+			mm.position = vp_pos
+			mm.global_position = vp_pos
+			mm.relative = src_mm.relative
+			mm.button_mask = src_mm.button_mask
+			vp.push_input(mm, true)
+		elif event is InputEventMouseButton:
+			var src_mb := event as InputEventMouseButton
+			if src_mb.button_index == MOUSE_BUTTON_LEFT:
+				_desktop_left_pressed_on_chrome = src_mb.pressed
+			var mb := InputEventMouseButton.new()
+			mb.button_index = src_mb.button_index
+			mb.pressed = src_mb.pressed
+			mb.double_click = src_mb.double_click
+			mb.factor = src_mb.factor if src_mb.factor > 0.0 else 1.0
+			mb.button_mask = src_mb.button_mask
+			mb.position = vp_pos
+			mb.global_position = vp_pos
+			vp.push_input(mb, true)
+			get_viewport().set_input_as_handled()
+			_emit_desktop_blocking_if_changed()
+		return
+
+	# Pointer is outside both panel and drag handle
+	if _desktop_left_pressed_on_chrome and event is InputEventMouseButton:
+		var rel_mb := event as InputEventMouseButton
+		if rel_mb.button_index == MOUSE_BUTTON_LEFT and not rel_mb.pressed:
+			_desktop_left_pressed_on_chrome = false
+			var vp := _chrome_panel.get_sub_viewport()
+			if vp != null:
+				var up_ev := InputEventMouseButton.new()
+				up_ev.button_index = MOUSE_BUTTON_LEFT
+				up_ev.pressed = false
+				up_ev.position = Vector2(-10.0, -10.0)
+				up_ev.global_position = Vector2(-10.0, -10.0)
+				vp.push_input(up_ev, true)
+	elif event is InputEventMouseButton:
+		var out_mb := event as InputEventMouseButton
+		if out_mb.button_index == MOUSE_BUTTON_LEFT and out_mb.pressed:
+			# Clicking outside the 3D browser releases typing focus so player can resume camera/WASD.
+			if chrome_ui != null:
+				chrome_ui.hide_volume_popup()
+				chrome_ui.clear_all_focus()
+			_emit_desktop_blocking_if_changed()
+
+	if _desktop_hovered_chrome:
+		_chrome_panel.clear_hover()
+		_desktop_hovered_chrome = false
+
+
+func _begin_desktop_drag(cam_pos: Vector3, hit_world_pos: Vector3) -> void:
+	_desktop_dragging = true
+	_chrome_panel.manually_positioned = true
+	var panel_xf := _chrome_panel.global_transform if _chrome_panel.is_inside_tree() else _chrome_panel.transform
+	_desktop_drag_local = panel_xf.affine_inverse() * hit_world_pos
+	_desktop_drag_distance = clampf(cam_pos.distance_to(hit_world_pos), DESKTOP_DRAG_MIN_DIST_M, DESKTOP_DRAG_MAX_DIST_M)
+	if chrome_ui != null:
+		chrome_ui.hide_volume_popup()
+	_emit_desktop_blocking_if_changed()
+
+
+func _apply_desktop_drag_pose(cam_pos: Vector3, ray_dir: Vector3) -> void:
+	var cur := _chrome_panel.global_transform if _chrome_panel.is_inside_tree() else _chrome_panel.transform
+	var target := compute_world_drag_transform(cur, cam_pos, ray_dir, _desktop_drag_distance, _desktop_drag_local)
+	if _chrome_panel.is_inside_tree():
+		_chrome_panel.global_transform = cur.interpolate_with(target, 0.45)
+	else:
+		_chrome_panel.transform = target
+	_sync_web_layer_transform()
+
+
+func _end_desktop_drag() -> void:
+	if not _desktop_dragging:
+		return
+	_desktop_dragging = false
+	_emit_desktop_blocking_if_changed()
+
+
+func _clear_desktop_hover() -> void:
+	if _desktop_hovered_chrome and _chrome_panel != null:
+		_chrome_panel.clear_hover()
+	_desktop_hovered_chrome = false
+	if _desktop_hovered_handle and _drag_handle != null:
+		_drag_handle.clear_hover()
+	_desktop_hovered_handle = false
+	_desktop_left_pressed_on_chrome = false
+
+
+func _emit_desktop_blocking_if_changed() -> void:
+	var now_blocking := is_desktop_input_blocking()
+	if now_blocking != _desktop_last_blocking:
+		_desktop_last_blocking = now_blocking
+		desktop_input_blocking_changed.emit(now_blocking)
+
+
+func _apply_sync_directive(directive: Dictionary) -> void:
+	if directive.is_empty() or adapter == null:
+		return
+	var target_url := str(directive.get("load_url", ""))
+	if not target_url.is_empty():
+		chrome_ui.set_url_display(target_url)
+		adapter.load_url(target_url)
+		return
+	var want_play: Variant = directive.get("set_playing", null)
+	if typeof(want_play) == TYPE_BOOL:
+		adapter.apply_media_play_state(bool(want_play))
+	var want_seek: Variant = directive.get("seek_to", null)
+	if typeof(want_seek) == TYPE_FLOAT or typeof(want_seek) == TYPE_INT:
+		adapter.apply_media_seek(float(want_seek))
+
+
+func _refresh_chrome_controller_label() -> void:
+	if chrome_ui != null:
+		chrome_ui.set_controller_status(sync_ctrl.get_controller_label(), sync_ctrl.is_local_controller())
+
+
+# --- Network / Session Callbacks ---
+
+func _on_session_connected(welcome: Dictionary) -> void:
+	var state := get_node_or_null("/root/AppState")
+	if state != null:
+		sync_ctrl.local_player_id = int(state.local_player_id)
+	var b: Variant = welcome.get("browser", null)
+	if typeof(b) == TYPE_DICTIONARY and not (b as Dictionary).is_empty():
+		_on_remote_browser_state(b as Dictionary)
+
+
+func _on_room_switched(ev: Dictionary) -> void:
+	var b: Variant = ev.get("browser", null)
+	if typeof(b) == TYPE_DICTIONARY and not (b as Dictionary).is_empty():
+		_on_remote_browser_state(b as Dictionary)
+	else:
+		sync_ctrl.reset_room_state()
+
+
+func _on_session_left(_reason: String) -> void:
+	cleanup_on_room_leave()
+
+
+func _on_remote_browser_state(state: Dictionary) -> void:
+	var app := get_node_or_null("/root/AppState")
+	if app != null:
+		sync_ctrl.local_player_id = int(app.local_player_id)
+	var directive := sync_ctrl.apply_remote_state(state)
+	_refresh_chrome_controller_label()
+	if _is_open:
+		_apply_sync_directive(directive)
+
+
+func _on_sync_room_state_changed(_state: Dictionary) -> void:
+	_refresh_chrome_controller_label()
+
+
+func _on_sync_local_media_changed(media: Dictionary) -> void:
+	if chrome_ui != null:
+		chrome_ui.set_media_state(media)
+
+
+func _on_sync_local_volume_changed(percent: int, volume01: float) -> void:
+	if chrome_ui != null:
+		chrome_ui.set_local_volume_percent(percent)
+	if adapter != null:
+		adapter.set_local_volume(volume01)
+
+
+# --- Adapter Callbacks ---
+
+func _on_adapter_url_changed(url: String) -> void:
+	if chrome_ui != null:
+		chrome_ui.set_url_display(url)
+		if adapter != null and adapter.get_backend_name() == "stub":
+			chrome_ui.set_placeholder_text("共享浏览器预览模式\n当前网址：%s" % url)
+
+
+func _on_adapter_title_changed(_title: String) -> void:
+	pass
+
+
+func _on_adapter_nav_state_changed(can_back: bool, can_fwd: bool, loading: bool) -> void:
+	if chrome_ui != null:
+		chrome_ui.set_nav_state(can_back, can_fwd, loading)
+
+
+func _on_adapter_media_state_changed(report: Dictionary) -> void:
+	var outbound := sync_ctrl.handle_local_media_report(report)
+	if not outbound.is_empty():
+		sync_ctrl.send_control(outbound)
+	elif _is_open and not sync_ctrl.is_local_controller():
+		var follow_dir := sync_ctrl.compute_follower_sync_directive()
+		if follow_dir.get("set_playing", null) != null or follow_dir.get("seek_to", null) != null:
+			_apply_sync_directive(follow_dir)
+
+
+func _on_adapter_texture_updated(tex: Texture2D) -> void:
+	if chrome_ui != null:
+		chrome_ui.set_web_texture(tex)
+	if _web_layer_tex_rect != null:
+		_web_layer_tex_rect.texture = tex
+	if _web_fallback_mat != null:
+		_web_fallback_mat.albedo_texture = tex
+		_web_fallback_mat.albedo_color = Color.WHITE if tex != null else Color(0.06, 0.07, 0.09, 1.0)
+
+
+# --- Chrome UI Action Handlers ---
+
+func _on_back_pressed() -> void:
+	if adapter != null:
+		adapter.go_back()
+
+
+func _on_forward_pressed() -> void:
+	if adapter != null:
+		adapter.go_forward()
+
+
+func _on_reload_pressed() -> void:
+	if adapter != null:
+		adapter.reload()
+
+
+func _on_url_submitted(raw_url: String) -> void:
+	var norm := BrowserSyncControllerScript.normalize_input_url(raw_url)
+	if norm.is_empty():
+		return
+	chrome_ui.set_url_display(norm)
+	if adapter != null:
+		adapter.load_url(norm)
+	# Any member navigating immediately takes control and broadcasts navigate.
+	var payload := sync_ctrl.build_navigate_payload(norm)
+	sync_ctrl.send_control(payload)
+
+
+func _on_take_control_pressed() -> void:
+	if sync_ctrl.is_local_controller():
+		return
+	sync_ctrl.send_control(sync_ctrl.build_take_control_payload())
+
+
+func _on_recenter_pressed() -> void:
+	_recenter_from_current_view()
+
+
+func _on_play_pause_pressed(want_playing: bool) -> void:
+	if bool(sync_ctrl.local_media.get("isLive", false)):
+		return
+	if adapter != null:
+		adapter.apply_media_play_state(want_playing)
+	var payload := sync_ctrl.build_play_payload() if want_playing else sync_ctrl.build_pause_payload()
+	sync_ctrl.send_control(payload)
+
+
+func _on_seek_requested(position_sec: float) -> void:
+	if bool(sync_ctrl.local_media.get("isLive", false)):
+		return
+	if adapter != null:
+		adapter.apply_media_seek(position_sec)
+	var payload := sync_ctrl.build_seek_payload(position_sec)
+	sync_ctrl.send_control(payload)
+
+
+func _on_local_volume_changed(percent: int) -> void:
+	# Strictly local: NEVER broadcast to room.
+	sync_ctrl.set_local_volume_percent(percent)
+
+
+func _on_web_pointer_event(kind: int, x_px: float, y_px: float, button: int, wheel_y: float) -> void:
+	if adapter != null:
+		adapter.inject_pointer(kind, x_px, y_px, button, wheel_y)
+
+
+func _on_web_key_event(keycode: int, unicode: int, pressed: bool) -> void:
+	if adapter != null:
+		adapter.inject_key(keycode, unicode, pressed)

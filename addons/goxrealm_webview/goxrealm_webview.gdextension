@@ -1,0 +1,18 @@
+[configuration]
+entry_symbol = "goxrealm_webview_library_init"
+compatibility_minimum = "4.8"
+reloadable = false
+
+[libraries]
+windows.debug.x86_64 = "res://addons/goxrealm_webview/bin/goxrealm_webview.windows.debug.x86_64.dll"
+windows.release.x86_64 = "res://addons/goxrealm_webview/bin/goxrealm_webview.windows.release.x86_64.dll"
+macos.debug = "res://addons/goxrealm_webview/bin/libgoxrealm_webview.macos.debug.universal.dylib"
+macos.release = "res://addons/goxrealm_webview/bin/libgoxrealm_webview.macos.release.universal.dylib"
+
+[dependencies]
+windows.debug.x86_64 = {
+	"res://addons/goxrealm_webview/bin/WebView2Loader.dll": ""
+}
+windows.release.x86_64 = {
+	"res://addons/goxrealm_webview/bin/WebView2Loader.dll": ""
+}
