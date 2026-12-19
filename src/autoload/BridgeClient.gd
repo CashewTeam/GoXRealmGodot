@@ -888,10 +888,14 @@ func register_embedded_demo_world(
 	glb_path: String,
 	cover_path: String,
 	max_players: int = 0,
-	layout_type: int = 0
+	layout_type: int = 0,
+	world_id: String = "",
+	description: String = ""
 ) -> Dictionary:
 	var payload := {
+		"worldId": world_id,
 		"name": world_name,
+		"description": description,
 		"usdzPath": usdz_path,
 		"glbPath": glb_path,
 		"coverPath": cover_path,

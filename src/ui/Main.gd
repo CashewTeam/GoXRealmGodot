@@ -580,11 +580,11 @@ static func _prepare_builtin_assets(report: Callable) -> Dictionary:
 	for spec in BuiltInVrmRegistry.BUILTIN_VRMS:
 		report.call("准备内置角色", 10 + paths.size() * 15)
 		paths[spec.sha256] = BuiltInVrmRegistry.extract_builtin_file(spec)
-	report.call("准备演示世界", 45)
-	var demo := BuiltInDemoWorldRegistry.ensure_prepared_for_server()
+	report.call("准备内置世界", 45)
+	var demos := BuiltInDemoWorldRegistry.ensure_all_prepared_for_server()
 	report.call("检查缓存", 95)
 	CacheManager.enforce_limit()
-	return {"paths": paths, "demo": demo}
+	return {"paths": paths, "demos": demos}
 
 
 func _boot_sidecar() -> void:
@@ -627,8 +627,8 @@ func _boot_sidecar() -> void:
 		)
 	await _main_menu.refresh_all()
 
-	# Read the shared manifest once before the worker reconstructs large assets.
-	BuiltInDemoWorldRegistry.load_manifest()
+	# Read all shared manifests once before the worker reconstructs large assets.
+	BuiltInDemoWorldRegistry.load_all_manifests()
 	var assets := await world_ctrl.model_loads.submit("builtin", "初始化", _prepare_builtin_assets)
 	if assets.get("cancelled", false):
 		return
@@ -638,14 +638,22 @@ func _boot_sidecar() -> void:
 	var state := get_node_or_null("/root/AppState")
 	if state != null:
 		await BuiltInVrmRegistry.ensure_registered(client, state, BuiltInVrmRegistry.DEFAULT_EXTRACT_DIR, assets.paths)
-	var demo_world: Dictionary = assets.demo
-	if bool(demo_world.get("ok", false)):
-		await client.register_embedded_demo_world(
-			str(demo_world.get("name", "春季教室 (演示)")),
-			str(demo_world.get("usdzPath", "")),
-			str(demo_world.get("glbPath", "")),
-			str(demo_world.get("coverPath", ""))
-		)
+	var demo_worlds: Array = assets.get("demos", [])
+	for demo_var in demo_worlds:
+		if typeof(demo_var) != TYPE_DICTIONARY:
+			continue
+		var demo_world: Dictionary = demo_var
+		if bool(demo_world.get("ok", false)):
+			await client.register_embedded_demo_world(
+				str(demo_world.get("name", "春季教室 (演示)")),
+				str(demo_world.get("usdzPath", "")),
+				str(demo_world.get("glbPath", "")),
+				str(demo_world.get("coverPath", "")),
+				0,
+				int(demo_world.get("defaultLayoutType", 0)),
+				str(demo_world.get("worldId", "")),
+				str(demo_world.get("description", ""))
+			)
 	# Preload saved local VRM if active profile already has one
 	if state != null:
 		var prof: Dictionary = state.get_active_profile()

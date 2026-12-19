@@ -1354,15 +1354,20 @@ func _verify_remote_world_admin(server_id: String, password: String) -> void:
 func _is_builtin_demo_room(conn: Dictionary, r: Dictionary) -> bool:
 	if bool(r.get("isBuiltInDemo", false)):
 		return true
+	var wid := str(r.get("worldId", "")).strip_edges()
+	if AppStateScript.is_builtin_demo_world_id(wid):
+		return true
 	var sid := str(conn.get("id", ""))
 	var is_emb := bool(conn.get("isEmbedded", false)) or sid == "__embedded__"
 	var raw_wt: Variant = r.get("worldType", 0)
 	var wt := 2 if (typeof(raw_wt) == TYPE_STRING and str(raw_wt).strip_edges().to_lower() in ["usd", "2"]) else int(raw_wt)
 	if is_emb and wt == 2:
 		var rname := str(r.get("name", "")).strip_edges()
-		var manifest := BuiltInDemoWorldRegistry.load_manifest()
-		var demo_name := str(manifest.get("displayName", "春季教室 (演示)")).strip_edges()
-		if rname.to_lower() == demo_name.to_lower() or rname == "春季教室 (演示)":
+		for manifest in BuiltInDemoWorldRegistry.load_all_manifests():
+			var demo_name := str(manifest.get("displayName", "")).strip_edges()
+			if not demo_name.is_empty() and rname.to_lower() == demo_name.to_lower():
+				return true
+		if rname == "春季教室 (演示)" or rname == "私人影院":
 			return true
 	return false
 
@@ -1769,11 +1774,17 @@ func _build_create_room_dialog() -> void:
 	c3_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	c3_hdr.add_child(c3_title)
 
-	var fill_demo_btn := Button.new()
-	fill_demo_btn.text = "填入内置演示 (春季教室)"
-	fill_demo_btn.add_theme_font_size_override("font_size", 11)
-	fill_demo_btn.pressed.connect(_on_fill_builtin_demo_world)
-	c3_hdr.add_child(fill_demo_btn)
+	var fill_spring_btn := Button.new()
+	fill_spring_btn.text = "填入春季教室"
+	fill_spring_btn.add_theme_font_size_override("font_size", 11)
+	fill_spring_btn.pressed.connect(func() -> void: _on_fill_builtin_demo_world(BuiltInDemoWorldRegistry.SPRING_CLASSROOM_ID, "春季教室"))
+	c3_hdr.add_child(fill_spring_btn)
+
+	var fill_cinema_btn := Button.new()
+	fill_cinema_btn.text = "填入私人影院"
+	fill_cinema_btn.add_theme_font_size_override("font_size", 11)
+	fill_cinema_btn.pressed.connect(func() -> void: _on_fill_builtin_demo_world(BuiltInDemoWorldRegistry.PRIVATE_CINEMA_ID, "私人影院"))
+	c3_hdr.add_child(fill_cinema_btn)
 
 	var usdz_lbl := Label.new()
 	usdz_lbl.text = "PICO 头显端模型 (.usdz / .bundle，供 PICO XR 客户端加载):"
@@ -2255,10 +2266,10 @@ func _on_room_glb_selected(path: String) -> void:
 	_update_usd_compat_banner()
 
 
-func _on_fill_builtin_demo_world() -> void:
-	var prep := BuiltInDemoWorldRegistry.ensure_prepared_for_server()
+func _on_fill_builtin_demo_world(world_key: String = BuiltInDemoWorldRegistry.SPRING_CLASSROOM_ID, fallback_name: String = "春季教室") -> void:
+	var prep := BuiltInDemoWorldRegistry.ensure_prepared_for_server("", world_key)
 	if not bool(prep.get("ok", false)):
-		status_feedback.emit("准备内置演示世界资源失败", true)
+		status_feedback.emit("准备内置世界资源失败", true)
 		return
 	_room_usdz_edit.text = str(prep.get("usdzPath", ""))
 	_room_glb_edit.text = str(prep.get("glbPath", ""))
@@ -2267,9 +2278,13 @@ func _on_fill_builtin_demo_world() -> void:
 	if not cov.is_empty():
 		_room_cover_edit.text = cov
 		_refresh_cover_preview(cov)
+	if int(prep.get("defaultLayoutType", 0)) == 1 and _room_layout_opt != null:
+		var lay_idx := _room_layout_opt.get_item_index(1)
+		if lay_idx >= 0:
+			_room_layout_opt.select(lay_idx)
 	var cur_name := _room_name_edit.text.strip_edges()
 	if cur_name.is_empty() or cur_name == "新房间":
-		_room_name_edit.text = "春季教室"
+		_room_name_edit.text = fallback_name
 	_update_usd_compat_banner()
 
 
@@ -2842,13 +2857,10 @@ func _build_world_management_dialogs() -> void:
 	al.text = "3D 世界模型文件:"
 	al.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	asset_hdr.add_child(al)
-	var fill_demo := Button.new()
-	fill_demo.text = "填入内置演示 (春季教室)"
-	fill_demo.add_theme_font_size_override("font_size", 11)
-	fill_demo.pressed.connect(func() -> void:
-		var prep := BuiltInDemoWorldRegistry.ensure_prepared_for_server()
+	var fill_world_asset := func(world_key: String, fallback_name: String) -> void:
+		var prep := BuiltInDemoWorldRegistry.ensure_prepared_for_server("", world_key)
 		if not bool(prep.get("ok", false)):
-			status_feedback.emit("准备内置演示资源失败", true)
+			status_feedback.emit("准备内置世界资源失败", true)
 			return
 		_world_usdz_edit.text = str(prep.get("usdzPath", ""))
 		_world_glb_edit.text = str(prep.get("glbPath", ""))
@@ -2858,11 +2870,25 @@ func _build_world_management_dialogs() -> void:
 			_world_cover_edit.text = cov
 			_world_editing_clear_cover = false
 			_refresh_world_cover_preview(cov)
+		if int(prep.get("defaultLayoutType", 0)) == 1 and _world_layout_opt != null:
+			var lay_idx := _world_layout_opt.get_item_index(1)
+			if lay_idx >= 0:
+				_world_layout_opt.select(lay_idx)
 		if _world_name_edit.text.strip_edges().is_empty():
-			_world_name_edit.text = "春季教室"
+			_world_name_edit.text = fallback_name
 		_update_world_dialog_compat()
-	)
-	asset_hdr.add_child(fill_demo)
+
+	var fill_spring := Button.new()
+	fill_spring.text = "填入春季教室"
+	fill_spring.add_theme_font_size_override("font_size", 11)
+	fill_spring.pressed.connect(func() -> void: fill_world_asset.call(BuiltInDemoWorldRegistry.SPRING_CLASSROOM_ID, "春季教室"))
+	asset_hdr.add_child(fill_spring)
+
+	var fill_cinema := Button.new()
+	fill_cinema.text = "填入私人影院"
+	fill_cinema.add_theme_font_size_override("font_size", 11)
+	fill_cinema.pressed.connect(func() -> void: fill_world_asset.call(BuiltInDemoWorldRegistry.PRIVATE_CINEMA_ID, "私人影院"))
+	asset_hdr.add_child(fill_cinema)
 
 	var u_row := HBoxContainer.new()
 	u_row.add_theme_constant_override("separation", 6)

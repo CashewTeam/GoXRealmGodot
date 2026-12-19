@@ -6,8 +6,13 @@ const WORLD_TYPE_USD: int = 2
 const BUILT_IN_XR_WORLD_ID: String = "xr_default"
 const BUILT_IN_XR_WORLD_NAME: String = "XR 世界"
 const BUILT_IN_DEMO_WORLD_ID: String = "demo_spring_classroom"
+const BUILT_IN_CINEMA_WORLD_ID: String = "demo_private_cinema"
 const ROOM_VISIBILITY_PUBLIC: String = "public"
 const ROOM_VISIBILITY_PRIVATE: String = "private"
+
+
+static func is_builtin_demo_world_id(world_id: String) -> bool:
+	return world_id == BUILT_IN_DEMO_WORLD_ID or world_id == BUILT_IN_CINEMA_WORLD_ID
 
 signal connected(welcome: Dictionary)
 signal disconnected(reason: String)
@@ -852,8 +857,8 @@ func get_effective_worlds_for_conn(conn: Dictionary) -> Array:
 		var b_xr := bool(b.get("builtIn", false)) or str(b.get("worldId", "")) == BUILT_IN_XR_WORLD_ID
 		if a_xr != b_xr:
 			return a_xr
-		var a_demo := bool(a.get("isBuiltInDemo", false)) or str(a.get("worldId", "")) == BUILT_IN_DEMO_WORLD_ID
-		var b_demo := bool(b.get("isBuiltInDemo", false)) or str(b.get("worldId", "")) == BUILT_IN_DEMO_WORLD_ID
+		var a_demo := bool(a.get("isBuiltInDemo", false)) or is_builtin_demo_world_id(str(a.get("worldId", "")))
+		var b_demo := bool(b.get("isBuiltInDemo", false)) or is_builtin_demo_world_id(str(b.get("worldId", "")))
 		if a_demo != b_demo:
 			return a_demo
 		return str(a.get("name", "")).to_lower() < str(b.get("name", "")).to_lower()

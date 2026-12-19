@@ -1155,7 +1155,7 @@ func _on_world_asset_progress(ev: Dictionary) -> void:
 
 static func _prepare_world(report: Callable, path: String, rotation: Vector3, glb_hash: String) -> Dictionary:
 	if path.is_empty():
-		path = BuiltInDemoWorldRegistry.ensure_glb_file()
+		path = BuiltInDemoWorldRegistry.ensure_glb_file_for_hash(glb_hash)
 		if path.is_empty():
 			return {"ok": false, "missing_builtin": true}
 	var scene := UsdWorldSceneScript.new()

@@ -1,36 +1,116 @@
 class_name BuiltInDemoWorldRegistry
 extends RefCounted
 
+const SPRING_CLASSROOM_ID := "spring_classroom"
+const PRIVATE_CINEMA_ID := "private_cinema"
+
 const ASSET_DIR := "res://assets/worlds/spring_classroom"
 const MANIFEST_RES_PATH := "res://assets/worlds/spring_classroom/SpringClassroom.glb.manifest.json"
 const DEFAULT_EXTRACT_DIR := "user://builtin_worlds/spring_classroom"
+const DEFAULT_EXTRACT_ROOT := "user://builtin_worlds"
 
-static var _cached_manifest: Dictionary = {}
+const BUILTIN_WORLD_SPECS := [
+	{
+		"id": SPRING_CLASSROOM_ID,
+		"worldId": "demo_spring_classroom",
+		"assetDir": "res://assets/worlds/spring_classroom",
+		"manifestFile": "SpringClassroom.glb.manifest.json",
+		"defaultDisplayName": "春季教室 (演示)",
+		"defaultDescription": "内置演示世界（支持 PICO 与 Godot 端体验）",
+		"defaultLayoutType": 0,
+	},
+	{
+		"id": PRIVATE_CINEMA_ID,
+		"worldId": "demo_private_cinema",
+		"assetDir": "res://assets/worlds/private_cinema",
+		"manifestFile": "PrivateCinema.glb.manifest.json",
+		"defaultDisplayName": "私人影院",
+		"defaultDescription": "内置私人观影影院世界（支持 7 人并排巨幕观影，兼容 PICO 与 Godot 端）",
+		"defaultLayoutType": 1,
+	},
+]
+
+static var _cached_manifests: Dictionary = {}
 
 
-static func load_manifest() -> Dictionary:
-	if not _cached_manifest.is_empty():
-		return _cached_manifest
-	if not FileAccess.file_exists(MANIFEST_RES_PATH):
+static func get_specs() -> Array:
+	return BUILTIN_WORLD_SPECS
+
+
+static func find_spec(id_or_world_id: String = SPRING_CLASSROOM_ID) -> Dictionary:
+	var key := id_or_world_id.strip_edges().to_lower()
+	if key.is_empty():
+		key = SPRING_CLASSROOM_ID
+	for spec_var in BUILTIN_WORLD_SPECS:
+		var spec: Dictionary = spec_var
+		if str(spec.get("id", "")).to_lower() == key or str(spec.get("worldId", "")).to_lower() == key:
+			return spec
+	return {}
+
+
+static func load_manifest(id_or_world_id: String = SPRING_CLASSROOM_ID) -> Dictionary:
+	var spec := find_spec(id_or_world_id)
+	if spec.is_empty():
 		return {}
-	var raw := FileAccess.get_file_as_string(MANIFEST_RES_PATH)
+	var sid := str(spec.get("id", ""))
+	if _cached_manifests.has(sid):
+		return _cached_manifests[sid] as Dictionary
+	var manifest_path := str(spec.get("assetDir", "")).path_join(str(spec.get("manifestFile", "")))
+	if not FileAccess.file_exists(manifest_path):
+		return {}
+	var raw := FileAccess.get_file_as_string(manifest_path)
 	if raw.is_empty():
 		return {}
 	var parsed: Variant = JSON.parse_string(raw)
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return {}
-	_cached_manifest = parsed as Dictionary
-	return _cached_manifest
+	var d: Dictionary = parsed as Dictionary
+	if not d.has("id") or str(d.get("id", "")).strip_edges().is_empty():
+		d["id"] = sid
+	if not d.has("worldId") or str(d.get("worldId", "")).strip_edges().is_empty():
+		d["worldId"] = str(spec.get("worldId", ""))
+	if not d.has("displayName") or str(d.get("displayName", "")).strip_edges().is_empty():
+		d["displayName"] = str(spec.get("defaultDisplayName", sid))
+	if not d.has("description") or str(d.get("description", "")).strip_edges().is_empty():
+		d["description"] = str(spec.get("defaultDescription", ""))
+	if not d.has("defaultLayoutType"):
+		d["defaultLayoutType"] = int(spec.get("defaultLayoutType", 0))
+	_cached_manifests[sid] = d
+	return d
+
+
+static func load_all_manifests() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for spec_var in BUILTIN_WORLD_SPECS:
+		var spec: Dictionary = spec_var
+		var m := load_manifest(str(spec.get("id", "")))
+		if not m.is_empty():
+			out.append(m)
+	return out
+
+
+static func find_spec_by_glb_blob_hash(blob_hash: String) -> Dictionary:
+	var norm := blob_hash.strip_edges().to_lower()
+	if norm.length() != 64:
+		return {}
+	for spec_var in BUILTIN_WORLD_SPECS:
+		var spec: Dictionary = spec_var
+		var manifest := load_manifest(str(spec.get("id", "")))
+		if manifest.is_empty():
+			continue
+		if norm == str(manifest.get("glbBlobSha256", "")).strip_edges().to_lower():
+			return spec
+	return {}
 
 
 static func is_builtin_glb_blob_hash(blob_hash: String) -> bool:
-	var norm := blob_hash.strip_edges().to_lower()
-	if norm.length() != 64:
-		return false
-	var manifest := load_manifest()
-	if manifest.is_empty():
-		return false
-	return norm == str(manifest.get("glbBlobSha256", "")).strip_edges().to_lower()
+	return not find_spec_by_glb_blob_hash(blob_hash).is_empty()
+
+
+static func _default_extract_dir_for_spec(spec: Dictionary, target_dir_uri: String = "") -> String:
+	if not target_dir_uri.is_empty():
+		return target_dir_uri
+	return DEFAULT_EXTRACT_ROOT.path_join(str(spec.get("id", SPRING_CLASSROOM_ID)))
 
 
 static func _read_marker(marker_abs: String) -> String:
@@ -118,17 +198,22 @@ static func _atomic_extract_res_file(
 	return dst_abs
 
 
-static func ensure_usdz_file(target_dir_uri: String = DEFAULT_EXTRACT_DIR) -> String:
-	var manifest := load_manifest()
+static func ensure_usdz_file(target_dir_uri: String = "", id_or_world_id: String = SPRING_CLASSROOM_ID) -> String:
+	var spec := find_spec(id_or_world_id)
+	if spec.is_empty():
+		return ""
+	var manifest := load_manifest(str(spec.get("id", "")))
 	if manifest.is_empty():
 		return ""
-	var fname := str(manifest.get("usdzFileName", "SpringClassroom.usdz"))
+	var fname := str(manifest.get("usdzFileName", ""))
+	if fname.is_empty():
+		return ""
 	var expected_size := int(manifest.get("usdzSize", 0))
 	var expected_sha := str(manifest.get("usdzPlainSha256", "")).strip_edges().to_lower()
-	var dir_abs := ProjectSettings.globalize_path(target_dir_uri)
+	var dir_abs := ProjectSettings.globalize_path(_default_extract_dir_for_spec(spec, target_dir_uri))
 	var marker_key := "%s:%d" % [expected_sha, expected_size]
 	return _atomic_extract_res_file(
-		ASSET_DIR.path_join(fname),
+		str(spec.get("assetDir", "")).path_join(fname),
 		dir_abs.path_join(fname),
 		expected_size,
 		expected_sha,
@@ -136,13 +221,18 @@ static func ensure_usdz_file(target_dir_uri: String = DEFAULT_EXTRACT_DIR) -> St
 	)
 
 
-static func ensure_cover_file(target_dir_uri: String = DEFAULT_EXTRACT_DIR) -> String:
-	var manifest := load_manifest()
+static func ensure_cover_file(target_dir_uri: String = "", id_or_world_id: String = SPRING_CLASSROOM_ID) -> String:
+	var spec := find_spec(id_or_world_id)
+	if spec.is_empty():
+		return ""
+	var manifest := load_manifest(str(spec.get("id", "")))
 	if manifest.is_empty():
 		return ""
-	var fname := str(manifest.get("coverFileName", "SpringClassroom.cover.jpg"))
-	var res_path := ASSET_DIR.path_join(fname)
-	var dir_abs := ProjectSettings.globalize_path(target_dir_uri)
+	var fname := str(manifest.get("coverFileName", ""))
+	if fname.is_empty():
+		return ""
+	var res_path := str(spec.get("assetDir", "")).path_join(fname)
+	var dir_abs := ProjectSettings.globalize_path(_default_extract_dir_for_spec(spec, target_dir_uri))
 	var usdz_sha := str(manifest.get("usdzPlainSha256", "")).strip_edges().to_lower()
 	var bytes := FileAccess.get_file_as_bytes(res_path)
 	if bytes.is_empty():
@@ -157,15 +247,21 @@ static func ensure_cover_file(target_dir_uri: String = DEFAULT_EXTRACT_DIR) -> S
 	)
 
 
-static func ensure_glb_file(target_dir_uri: String = DEFAULT_EXTRACT_DIR) -> String:
-	var manifest := load_manifest()
+static func ensure_glb_file(target_dir_uri: String = "", id_or_world_id: String = SPRING_CLASSROOM_ID) -> String:
+	var spec := find_spec(id_or_world_id)
+	if spec.is_empty():
+		return ""
+	var manifest := load_manifest(str(spec.get("id", "")))
 	if manifest.is_empty():
 		return ""
 
-	var glb_name := str(manifest.get("glbFileName", "SpringClassroom.glb"))
+	var glb_name := str(manifest.get("glbFileName", ""))
+	if glb_name.is_empty():
+		return ""
 	var expected_size := int(manifest.get("glbSize", 0))
 	var expected_sha := str(manifest.get("glbPlainSha256", "")).strip_edges().to_lower()
-	var dir_abs := ProjectSettings.globalize_path(target_dir_uri)
+	var resolved_dir_uri := _default_extract_dir_for_spec(spec, target_dir_uri)
+	var dir_abs := ProjectSettings.globalize_path(resolved_dir_uri)
 	var dst_abs := dir_abs.path_join(glb_name)
 	var marker_abs := dst_abs + ".ok"
 	var marker_key := "%s:%d" % [expected_sha, expected_size]
@@ -174,12 +270,12 @@ static func ensure_glb_file(target_dir_uri: String = DEFAULT_EXTRACT_DIR) -> Str
 	if cur_len > 0 and (expected_size <= 0 or cur_len == expected_size) and _read_marker(marker_abs) == marker_key:
 		return dst_abs
 
-	var usdz_abs := ensure_usdz_file(target_dir_uri)
+	var usdz_abs := ensure_usdz_file(resolved_dir_uri, str(spec.get("id", "")))
 	if usdz_abs.is_empty():
 		return ""
 
-	var shell_name := str(manifest.get("shellFileName", "SpringClassroom.glb.shell"))
-	var shell_res := ASSET_DIR.path_join(shell_name)
+	var shell_name := str(manifest.get("shellFileName", ""))
+	var shell_res := str(spec.get("assetDir", "")).path_join(shell_name)
 	if not FileAccess.file_exists(shell_res):
 		return ""
 	var shell_bytes := FileAccess.get_file_as_bytes(shell_res)
@@ -259,22 +355,51 @@ static func ensure_glb_file(target_dir_uri: String = DEFAULT_EXTRACT_DIR) -> Str
 	return dst_abs
 
 
-static func ensure_prepared_for_server(target_dir_uri: String = DEFAULT_EXTRACT_DIR) -> Dictionary:
-	var manifest := load_manifest()
+static func ensure_glb_file_for_hash(blob_hash: String, base_dir_uri: String = "") -> String:
+	var spec := find_spec_by_glb_blob_hash(blob_hash)
+	if spec.is_empty():
+		return ""
+	var sid := str(spec.get("id", ""))
+	var target_dir := "" if base_dir_uri.is_empty() else base_dir_uri.path_join(sid)
+	return ensure_glb_file(target_dir, sid)
+
+
+static func ensure_prepared_for_server(target_dir_uri: String = "", id_or_world_id: String = SPRING_CLASSROOM_ID) -> Dictionary:
+	var spec := find_spec(id_or_world_id)
+	if spec.is_empty():
+		return {"ok": false}
+	var sid := str(spec.get("id", ""))
+	var manifest := load_manifest(sid)
 	if manifest.is_empty():
 		return {"ok": false}
-	var usdz_path := ensure_usdz_file(target_dir_uri)
-	var cover_path := ensure_cover_file(target_dir_uri)
-	var glb_path := ensure_glb_file(target_dir_uri)
+	var resolved_dir_uri := _default_extract_dir_for_spec(spec, target_dir_uri)
+	var usdz_path := ensure_usdz_file(resolved_dir_uri, sid)
+	var cover_path := ensure_cover_file(resolved_dir_uri, sid)
+	var glb_path := ensure_glb_file(resolved_dir_uri, sid)
 	if usdz_path.is_empty() or glb_path.is_empty():
 		return {"ok": false}
 	return {
 		"ok": true,
-		"id": str(manifest.get("id", "spring_classroom")),
-		"name": str(manifest.get("displayName", "春季教室 (演示)")),
+		"id": str(manifest.get("id", sid)),
+		"worldId": str(manifest.get("worldId", str(spec.get("worldId", "")))),
+		"name": str(manifest.get("displayName", str(spec.get("defaultDisplayName", sid)))),
+		"description": str(manifest.get("description", str(spec.get("defaultDescription", "")))),
+		"defaultLayoutType": int(manifest.get("defaultLayoutType", int(spec.get("defaultLayoutType", 0)))),
 		"usdzPath": usdz_path,
 		"glbPath": glb_path,
 		"coverPath": cover_path,
 		"glbBlobSha256": str(manifest.get("glbBlobSha256", "")),
 		"usdzBlobSha256": str(manifest.get("usdzBlobSha256", "")),
 	}
+
+
+static func ensure_all_prepared_for_server(base_dir_uri: String = "") -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for spec_var in BUILTIN_WORLD_SPECS:
+		var spec: Dictionary = spec_var
+		var sid := str(spec.get("id", ""))
+		var target_dir := "" if base_dir_uri.is_empty() else base_dir_uri.path_join(sid)
+		var prep := ensure_prepared_for_server(target_dir, sid)
+		if bool(prep.get("ok", false)):
+			out.append(prep)
+	return out
