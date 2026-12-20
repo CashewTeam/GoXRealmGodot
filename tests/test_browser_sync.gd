@@ -60,6 +60,8 @@ func _run_all() -> void:
 		return
 	if not await _test_web_hand_scroll():
 		return
+	if not await _test_desktop_web_drag():
+		return
 	if not await _test_browser_overlays():
 		return
 	if not await _test_cinema_docking():
@@ -783,6 +785,68 @@ func _test_browser_room_transition() -> bool:
 	return true
 
 
+func _test_desktop_web_drag() -> bool:
+	var panel := SpatialBrowserPanelScript.new()
+	root.add_child(panel)
+	var adapter := NativeWebViewAdapterScript.StubWebViewAdapter.new()
+	adapter.initialize(1920, 1080)
+	panel.adapter = adapter
+	panel.open_browser()
+	await process_frame
+	var viewport := panel.get_chrome_panel().get_sub_viewport()
+	var events := adapter.get_pointer_log()
+	var button := InputEventMouseButton.new()
+	button.button_index = MOUSE_BUTTON_LEFT
+	button.pressed = true
+	button.position = Vector2(560, 400)
+	viewport.push_input(button, true)
+	var motion := InputEventMouseMotion.new()
+	motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+	motion.position = Vector2(562, 396)
+	viewport.push_input(motion, true)
+	if not _assert_true(events.is_empty(), "hold small movements until the drag direction is clear"):
+		return false
+	motion.position = Vector2(570, 300)
+	viewport.push_input(motion, true)
+	motion.position = Vector2(620, 330)
+	viewport.push_input(motion, true)
+	button.pressed = false
+	button.position = motion.position
+	viewport.push_input(button, true)
+	if not _assert_eq(events.size(), 2, "scrolling must not send clicks or held mouse moves"):
+		return false
+	for event in events:
+		if not _assert_eq(event.kind, NativeWebViewAdapterScript.POINTER_WHEEL, "vertical drag sends only wheel events"):
+			return false
+	if not _assert_true(events[0].wheel_y < 0 and events[1].wheel_y > 0, "vertical drag follows the cursor in both directions"):
+		return false
+	if not _assert_eq(events[0].x, events[1].x, "keep the same scroll target"):
+		return false
+
+	events.clear()
+	button.pressed = true
+	viewport.push_input(button, true)
+	button.pressed = false
+	button.position += Vector2(2, 1)
+	viewport.push_input(button, true)
+	var kinds := func(event: Dictionary) -> int: return event.kind
+	var click := [NativeWebViewAdapterScript.POINTER_DOWN, NativeWebViewAdapterScript.POINTER_UP]
+	if not _assert_eq(events.map(kinds), click, "a tap still clicks once"):
+		return false
+	events.clear()
+	button.pressed = true
+	viewport.push_input(button, true)
+	motion.position = button.position + Vector2(90, 3)
+	viewport.push_input(motion, true)
+	panel.chrome_ui.pointer_exited()
+	var drag := [NativeWebViewAdapterScript.POINTER_DOWN, NativeWebViewAdapterScript.POINTER_MOVE, NativeWebViewAdapterScript.POINTER_UP]
+	if not _assert_eq(events.map(kinds), drag, "horizontal selection releases when the pointer leaves"):
+		return false
+	panel.close_browser()
+	panel.queue_free()
+	return true
+
+
 func _test_browser_overlays() -> bool:
 	var panel := SpatialBrowserPanelScript.new()
 	root.add_child(panel)
@@ -843,6 +907,21 @@ func _test_browser_overlays() -> bool:
 		button.pressed = pressed
 		root.push_input(button, true)
 	if not _assert_true(ui._controls_shown and clicks.is_empty(), "first fullscreen click only wakes controls"):
+		return false
+	var scrolls: Array[Vector2] = []
+	ui.web_scroll_requested.connect(func(_pixel: Vector2, delta: Vector2) -> void:
+		scrolls.append(delta)
+	)
+	ui._hide_controls()
+	button.pressed = true
+	root.push_input(button, true)
+	motion.position = button.position + Vector2(0, -60)
+	motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+	root.push_input(motion, true)
+	button.pressed = false
+	button.position = motion.position
+	root.push_input(button, true)
+	if not _assert_true(ui._controls_shown and clicks.is_empty() and not scrolls.is_empty(), "dragging with hidden controls scrolls without clicking"):
 		return false
 	var escape := InputEventKey.new()
 	escape.keycode = KEY_ESCAPE

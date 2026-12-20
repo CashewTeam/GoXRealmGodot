@@ -243,6 +243,8 @@ func _exit_tree() -> void:
 
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and is_desktop_open():
+		_clear_desktop_hover()
 	if what == NOTIFICATION_PREDELETE:
 		if RenderingServer.frame_pre_draw.is_connected(_sync_web_layer_transform):
 			RenderingServer.frame_pre_draw.disconnect(_sync_web_layer_transform)
@@ -1267,6 +1269,7 @@ func _handle_desktop_mouse_button(src_mb: InputEventMouseButton, ray_screen_pos:
 		var mb := InputEventMouseButton.new()
 		mb.button_index = src_mb.button_index
 		mb.pressed = src_mb.pressed
+		mb.canceled = src_mb.canceled
 		mb.double_click = src_mb.double_click
 		mb.factor = src_mb.factor if src_mb.factor > 0.0 else 1.0
 		mb.button_mask = src_mb.button_mask
@@ -1283,6 +1286,7 @@ func _handle_desktop_mouse_button(src_mb: InputEventMouseButton, ray_screen_pos:
 		var up_ev := InputEventMouseButton.new()
 		up_ev.button_index = MOUSE_BUTTON_LEFT
 		up_ev.pressed = false
+		up_ev.canceled = true
 		up_ev.position = Vector2(-10.0, -10.0)
 		up_ev.global_position = Vector2(-10.0, -10.0)
 		_push_to_chrome_viewport(up_ev)
@@ -1325,6 +1329,7 @@ func _end_desktop_drag() -> void:
 
 
 func _clear_desktop_hover() -> void:
+	chrome_ui.cancel_web_drag()
 	_has_pending_mouse_move = false
 	_pending_mouse_rel = Vector2.ZERO
 	_last_web_move_px = Vector2(-999.0, -999.0)
@@ -1563,7 +1568,7 @@ func _on_local_volume_changed(percent: int) -> void:
 
 
 func _on_web_scroll_requested(pixel: Vector2, delta: Vector2) -> void:
-	if adapter is NativeWebViewAdapterScript.GdExtWebViewAdapter:
+	if adapter != null and not _xr_mode:
 		adapter.inject_scroll(pixel, delta)
 
 

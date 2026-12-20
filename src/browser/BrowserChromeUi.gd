@@ -21,6 +21,10 @@ const CONTROLS_FADE_SEC := 0.14
 const TOP_ENTER_PX := 16.0
 const TOP_LEAVE_PX := 40.0
 
+const DESKTOP_DRAG_THRESHOLD_PX := 12.0
+
+enum WebDrag { IDLE, PENDING, SCROLL, NATIVE }
+
 const COL_GLASS_BAR := Color(0.075, 0.082, 0.098, 0.90)
 const COL_GLASS_POPUP := Color(0.085, 0.092, 0.110, 0.94)
 const COL_GLASS_BORDER := Color(1.0, 1.0, 1.0, 0.14)
@@ -62,6 +66,10 @@ var _controls_shown := true
 var _at_top := false
 var _pointer_down := false
 var _wake_click := false
+var _desktop_mode := false
+var _web_drag := WebDrag.IDLE
+var _web_press_pixel := Vector2.ZERO
+var _web_last_pixel := Vector2.ZERO
 var _desktop_fullscreen := false
 var _fullscreen_btn: Button
 var _top_bar: PanelContainer = null
@@ -125,6 +133,7 @@ func _ready() -> void:
 
 
 func set_display_mode(desktop: bool, fullscreen: bool) -> void:
+	_desktop_mode = desktop
 	_desktop_fullscreen = fullscreen
 	_fullscreen_btn.visible = desktop
 	_fullscreen_btn.text = "退出全屏" if fullscreen else "全屏"
@@ -142,6 +151,7 @@ func set_cinema_mode(available: bool, docked: bool) -> void:
 
 
 func reset_controls() -> void:
+	cancel_web_drag()
 	_pointer_down = false
 	_at_top = false
 	_wake_click = false
@@ -152,6 +162,59 @@ func reset_controls() -> void:
 
 func pointer_exited() -> void:
 	_at_top = false
+	cancel_web_drag()
+
+
+func cancel_web_drag() -> void:
+	if _web_drag == WebDrag.IDLE:
+		return
+	_end_web_press(true)
+	_pointer_down = false
+	_wake_click = false
+	_show_controls()
+
+
+func _begin_web_press(pixel: Vector2) -> void:
+	# Delay mouse-down until the axis is known. Chromium starts selecting on the first held move.
+	_web_press_pixel = pixel
+	_web_last_pixel = pixel
+	_web_drag = WebDrag.PENDING
+
+
+func _move_web_press(pixel: Vector2) -> void:
+	if _web_drag == WebDrag.PENDING:
+		var travel := (pixel - _web_press_pixel).abs()
+		if maxf(travel.x, travel.y) < DESKTOP_DRAG_THRESHOLD_PX:
+			return
+		if travel.y >= travel.x:
+			_web_drag = WebDrag.SCROLL
+		elif _wake_click:
+			return
+		else:
+			_web_drag = WebDrag.NATIVE
+			_emit_web_left(NativeWebViewAdapterScript.POINTER_DOWN, _web_press_pixel)
+
+	if _web_drag == WebDrag.SCROLL:
+		# Anchor the wheel over the original scroll container, even if the cursor crosses another one.
+		var delta := _web_last_pixel.y - pixel.y
+		if not is_zero_approx(delta):
+			web_scroll_requested.emit(_web_press_pixel, Vector2(0.0, delta))
+	elif _web_drag == WebDrag.NATIVE:
+		_emit_web_left(NativeWebViewAdapterScript.POINTER_MOVE, pixel)
+	_web_last_pixel = pixel
+
+
+func _end_web_press(canceled: bool) -> void:
+	if _web_drag == WebDrag.PENDING and not canceled:
+		_emit_web_left(NativeWebViewAdapterScript.POINTER_DOWN, _web_press_pixel)
+		_emit_web_left(NativeWebViewAdapterScript.POINTER_UP, _web_press_pixel)
+	elif _web_drag == WebDrag.NATIVE:
+		_emit_web_left(NativeWebViewAdapterScript.POINTER_UP, _web_last_pixel)
+	_web_drag = WebDrag.IDLE
+
+
+func _emit_web_left(kind: int, pixel: Vector2) -> void:
+	web_pointer_event.emit(kind, pixel.x, pixel.y, NativeWebViewAdapterScript.BUTTON_LEFT, 0.0)
 
 
 func _show_controls() -> void:
@@ -194,6 +257,7 @@ func _input(event: InputEvent) -> void:
 			_show_controls()
 		_at_top = at_top
 		if _wake_click:
+			_move_web_press(_slot_pos_to_web_pixel(event.position, _web_slot.size))
 			get_viewport().set_input_as_handled()
 	elif event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_LEFT:
@@ -203,8 +267,13 @@ func _input(event: InputEvent) -> void:
 				if is_url_focused() and event.position.y >= _top_bar.size.y:
 					_url_edit.release_focus()
 			if _wake_click:
+				# A tap only reveals the bars, but a vertical drag can still scroll.
+				if event.pressed:
+					_begin_web_press(_slot_pos_to_web_pixel(event.position, _web_slot.size))
+				else:
+					_end_web_press(true)
+					_wake_click = false
 				get_viewport().set_input_as_handled()
-				_wake_click = event.pressed
 		_show_controls()
 	elif event is InputEventPanGesture:
 		_show_controls()
@@ -771,6 +840,9 @@ func _on_web_slot_gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		var px := _slot_pos_to_web_pixel(mm.position, slot_size)
+		if _web_drag != WebDrag.IDLE:
+			_move_web_press(px)
+			return
 		var btn := NativeWebViewAdapterScript.BUTTON_LEFT if (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0 else NativeWebViewAdapterScript.BUTTON_NONE
 		web_pointer_event.emit(NativeWebViewAdapterScript.POINTER_MOVE, px.x, px.y, btn, 0.0)
 	elif event is InputEventMouseButton:
@@ -782,7 +854,14 @@ func _on_web_slot_gui_input(event: InputEvent) -> void:
 				_url_edit.release_focus()
 			_web_slot.grab_focus()
 		var px := _slot_pos_to_web_pixel(mb.position, slot_size)
-		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+		if _desktop_mode and mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				_begin_web_press(px)
+			else:
+				if not mb.canceled and _web_drag != WebDrag.IDLE and px != _web_last_pixel:
+					_move_web_press(px)
+				_end_web_press(mb.canceled)
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			if mb.pressed:
 				web_pointer_event.emit(NativeWebViewAdapterScript.POINTER_WHEEL, px.x, px.y, NativeWebViewAdapterScript.BUTTON_NONE, maxf(1.0, mb.factor))
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:

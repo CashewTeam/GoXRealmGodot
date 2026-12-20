@@ -8,6 +8,9 @@ extends RefCounted
 
 const MEDIA_BRIDGE_JS_PATH: String = "res://src/browser/browser_media_bridge.js"
 
+# One wheel detent scrolls roughly 100 CSS pixels in WebView2.
+const WHEEL_PIXELS_PER_NOTCH := 100.0
+
 const POINTER_MOVE: int = 0
 const POINTER_DOWN: int = 1
 const POINTER_UP: int = 2
@@ -135,6 +138,10 @@ func inject_media_bridge() -> void:
 
 func inject_pointer(_kind: int, _x_px: float, _y_px: float, _button: int = BUTTON_NONE, _wheel_y: float = 0.0) -> void:
 	pass
+
+
+func inject_scroll(pixel: Vector2, delta: Vector2) -> void:
+	inject_pointer(POINTER_WHEEL, pixel.x, pixel.y, BUTTON_NONE, -delta.y / WHEEL_PIXELS_PER_NOTCH)
 
 
 func inject_key(_keycode: int, _unicode: int, _pressed: bool) -> void:
@@ -399,8 +406,10 @@ class GdExtWebViewAdapter extends NativeWebViewAdapter:
 			_native.call("inject_pointer", kind, x_px, y_px, button, wheel_y)
 
 	func inject_scroll(pixel: Vector2, delta: Vector2) -> void:
-		if is_ready() and OS.has_feature("macos"):
+		if OS.has_feature("macos") and is_ready():
 			_native.call("inject_scroll", pixel.x, pixel.y, delta.x, delta.y)
+		else:
+			super.inject_scroll(pixel, delta)
 
 	func inject_key(keycode: int, unicode: int, pressed: bool) -> void:
 		if is_ready():
