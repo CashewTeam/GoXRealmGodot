@@ -31,6 +31,7 @@ var _restore_browser_capture := false
 var _last_screen_id: int = -1
 var _last_ui_scale: float = 1.0
 var _video_settings: Dictionary = VideoSettings.default_settings()
+var _taa_progress: RefCounted
 var _saved_windowed_rect: Rect2i = Rect2i()
 var _launch_args: Dictionary = {}
 var _auto_connect_attempted: bool = false
@@ -74,29 +75,24 @@ func _ready() -> void:
 					return
 		else:
 			call_deferred("enter_xr_mode")
-	elif OS.has_feature("macos") and not bool(_launch_args.get("bot_mode", false)):
-		_prewarm_macos_taa()
 
 	if not disable_auto_boot:
 		call_deferred("_boot_sidecar")
 
 
-func _prewarm_macos_taa() -> void:
-	if DisplayServer.get_name() == "headless" or get_viewport().use_taa:
+func _show_taa_progress() -> void:
+	if _taa_progress != null or DisplayServer.get_name() == "headless":
 		return
 	if RenderingServer.get_current_rendering_driver_name() != "metal" \
-			or RenderingServer.get_current_rendering_method() != "forward_plus":
+			or RenderingServer.get_current_rendering_method() != "forward_plus" \
+			or not ClassDB.class_exists(&"GoxTaaProgress"):
 		return
-	# One 3D frame registers motion vectors with Forward+ before room meshes
-	# arrive, so their TAA pipelines compile alongside the regular variants.
-	var warmup := SubViewport.new()
-	warmup.size = Vector2i(16, 16)
-	warmup.own_world_3d = true
-	warmup.use_taa = true
-	warmup.render_target_update_mode = SubViewport.UPDATE_ONCE
-	warmup.add_child(Camera3D.new())
-	add_child(warmup)
-	RenderingServer.frame_post_draw.connect(warmup.queue_free, CONNECT_ONE_SHOT)
+	# Metal can block Godot's drawing thread. The native indicator animates
+	# independently until a frame using the new settings has been rendered.
+	_taa_progress = ClassDB.instantiate(&"GoxTaaProgress")
+	await RenderingServer.frame_post_draw
+	await get_tree().process_frame
+	_taa_progress = null
 
 
 func _configure_desktop_window(is_initial: bool) -> void:
@@ -136,6 +132,8 @@ func _on_window_changed() -> void:
 func _apply_video_settings(settings: Dictionary, persist: bool = true) -> void:
 	var previous_max_fps := int(_video_settings.get("max_fps", 0))
 	_video_settings = VideoSettings.normalize_settings(settings)
+	if OS.has_feature("macos") and _video_settings.aa_mode == "taa" and not get_viewport().use_taa:
+		_show_taa_progress()
 	if persist:
 		VideoSettings.save_settings(_video_settings)
 	if _is_quest:

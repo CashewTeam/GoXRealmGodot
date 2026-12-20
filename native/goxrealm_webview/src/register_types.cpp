@@ -1,6 +1,10 @@
 #include "gdext_api.h"
 #include "gox_webview.h"
 
+#if defined(__APPLE__)
+namespace gox { void register_taa_progress(); }
+#endif
+
 #if defined(_WIN32)
 #define GOX_EXPORT extern "C" __declspec(dllexport)
 #else
@@ -18,6 +22,9 @@ void initialize_goxrealm_webview_module(void *, GDExtensionInitializationLevel p
         return;
     }
     gox::GoxWebView::register_class();
+#if defined(__APPLE__)
+    gox::register_taa_progress();
+#endif
 }
 
 void uninitialize_goxrealm_webview_module(void *, GDExtensionInitializationLevel p_level) {
@@ -25,6 +32,10 @@ void uninitialize_goxrealm_webview_module(void *, GDExtensionInitializationLevel
         return;
     }
     if (gox::g_api.classdb_unregister_extension_class) {
+#if defined(__APPLE__)
+        gox::ScopedStringName progress("GoxTaaProgress");
+        gox::g_api.classdb_unregister_extension_class(gox::g_api.library, progress.cptr());
+#endif
         gox::ScopedStringName sn_class("GoxWebView");
         gox::g_api.classdb_unregister_extension_class(gox::g_api.library, sn_class.cptr());
     }

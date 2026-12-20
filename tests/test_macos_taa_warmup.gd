@@ -1,6 +1,6 @@
 extends SceneTree
 
-# Run without --headless. Use a fresh process so earlier draws cannot prime TAA.
+# Run without --headless in a fresh process to exercise on-demand compilation.
 const Demo = preload("res://src/world/BuiltInDemoWorldRegistry.gd")
 const Avatars = preload("res://src/avatar/BuiltInVrmRegistry.gd")
 
@@ -20,23 +20,26 @@ func _run() -> void:
 	if not OS.has_feature("macos") or DisplayServer.get_name() == "headless" \
 			or RenderingServer.get_current_rendering_driver_name() != "metal" \
 			or RenderingServer.get_current_rendering_method() != "forward_plus":
-		print("SKIP: TAA warmup requires macOS Metal Forward+")
+		print("SKIP: TAA switching requires macOS Metal Forward+")
 		quit()
 		return
 
 	var main = preload("res://src/ui/Main.tscn").instantiate()
 	main.disable_auto_boot = true
 	root.add_child(main)
-	# Exercise startup from MSAA even if the user normally starts with TAA.
-	var started_with_taa := root.use_taa
-	main._apply_video_settings({"aa_mode": "msaa_4x"}, false)
-	if started_with_taa:
-		main._prewarm_macos_taa()
+	var saved_taa: bool = main._video_settings.aa_mode == "taa"
+	if root.use_taa != saved_taa or (main._taa_progress != null) != saved_taa \
+			or not main.find_children("*", "SubViewport", false, false).is_empty():
+		printerr("FAIL: startup must enable TAA only when saved, without a warmup viewport")
+		quit(1)
+		return
 	await RenderingServer.frame_post_draw
 	await process_frame
-	if root.use_taa or root.msaa_3d != Viewport.MSAA_4X \
-			or not main.find_children("*", "SubViewport", false, false).is_empty():
-		printerr("FAIL: warmup changed the main viewport or left a SubViewport behind")
+	main._apply_video_settings({"aa_mode": "msaa_4x"}, false)
+	await RenderingServer.frame_post_draw
+	await process_frame
+	if root.use_taa or root.msaa_3d != Viewport.MSAA_4X or main._taa_progress != null:
+		printerr("FAIL: MSAA should not show a TAA indicator")
 		quit(1)
 		return
 
@@ -61,15 +64,28 @@ func _run() -> void:
 	var before := _pipeline_counts()
 	var start := Time.get_ticks_msec()
 	main._apply_video_settings({"aa_mode": "taa"}, false)
+	if main._taa_progress == null:
+		printerr("FAIL: missing progress indicator before the first TAA draw")
+		quit(1)
+		return
 	await RenderingServer.frame_post_draw
 	var elapsed := Time.get_ticks_msec() - start
 	await RenderingServer.frame_post_draw
 	var after := _pipeline_counts()
 	print("TAA first frame: ", elapsed, " ms, (surface, draw): ", before, " -> ", after)
 	await world.model_loads.shutdown()
-	if not root.use_taa or before.x == 0 or after != before:
-		printerr("FAIL: TAA did not activate with precompiled pipelines")
+	if not saved_taa and after.x <= before.x:
+		printerr("FAIL: TAA surface pipelines were already compiled before switching")
 		quit(1)
 		return
-	print("ALL macOS TAA warmup TESTS PASSED")
+	if not root.use_taa or before.x == 0 or main._taa_progress != null:
+		printerr("FAIL: TAA did not finish or the progress indicator stayed visible")
+		quit(1)
+		return
+	main._apply_video_settings({"aa_mode": "taa", "anisotropy": 2}, false)
+	if main._taa_progress != null:
+		printerr("FAIL: changing filtering while TAA is active restarted progress")
+		quit(1)
+		return
+	print("ALL macOS TAA switch TESTS PASSED")
 	quit()

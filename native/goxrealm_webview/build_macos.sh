@@ -23,6 +23,7 @@ for config in "${configs[@]}"; do
         -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 "${flags[@]}" \
         -Isrc -Ithird_party/godot_api -install_name "@rpath/$name" \
         src/gdext_api.cpp src/gox_webview.cpp src/register_types.cpp src/macos/wkwebview_backend.mm \
+        src/macos/taa_progress.mm -framework QuartzCore \
         -framework WebKit -framework AppKit -framework CoreGraphics -framework Foundation \
         -o "$stage/$name"
     codesign --force --sign - "$stage/$name"
