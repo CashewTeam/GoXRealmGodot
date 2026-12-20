@@ -682,6 +682,25 @@ func _sync_active_server_admin_flag() -> void:
 		server_connections_updated.emit(server_connections)
 
 
+func _public_host(address: String) -> String:
+	if address.begins_with("["):
+		return address.get_slice("]", 0).trim_prefix("[")
+	return address.get_slice(":", 0)
+
+
+# Connection addresses remain available for joins and asset requests.
+func display_server_message(message: String) -> String:
+	for c in server_connections:
+		if not c is Dictionary or not str(c.get("id", "")).begins_with("public-"):
+			continue
+		var address := str(c.get("addr", ""))
+		var host := _public_host(address)
+		if not host.is_empty():
+			var label := str(c.get("name", "公共服务器"))
+			message = message.replace(address, label).replace(host, label)
+	return message
+
+
 func apply_server_connections(payload: Variant) -> void:
 	var list_val: Variant = []
 	if typeof(payload) == TYPE_DICTIONARY:
@@ -703,6 +722,14 @@ func apply_server_connections(payload: Variant) -> void:
 		var c: Dictionary = c_var
 		var sid := str(c.get("id", ""))
 		var is_emb := bool(c.get("isEmbedded", false)) or sid == "__embedded__"
+		if sid.begins_with("public-"):
+			var server_name := str(c.get("name", "")).strip_edges()
+			var address := str(c.get("addr", ""))
+			var host := _public_host(address)
+			if server_name.is_empty() or (not host.is_empty() and server_name.contains(host)):
+				c["name"] = "公共服务器"
+			if not str(c.get("lastError", "")).is_empty():
+				c["lastError"] = "连接失败"
 		c["isAdmin"] = bool(c.get("isAdmin", false)) or is_emb
 		server_connections[i] = c
 		var r_val: Variant = c.get("rooms", null)

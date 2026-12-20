@@ -67,12 +67,12 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
 
     @UsedByGodot
     @Synchronized
-    fun startBridge(dataDir: String): String {
+    fun startBridge(dataDir: String, initialName: String): String {
         return try {
             Seq.setContext(requireNotNull(activity).applicationContext)
             val servers = requireNotNull(activity).assets.open("public_servers.json")
                 .bufferedReader().use { it.readText() }
-            val handshake = Questbridge.startWithPublicServers(dataDir, servers)
+            val handshake = Questbridge.startWithProfile(dataDir, servers, initialName)
             running = true
             handshake
         } catch (error: Exception) {

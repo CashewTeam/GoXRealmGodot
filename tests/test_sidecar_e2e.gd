@@ -55,6 +55,7 @@ func _run_test() -> void:
 
 	var start_res := _transport.start({
 		"config_path": cfg_path,
+		"initial_name": "初次见面 Desktop",
 		"bot_config_path": bot_cfg_path,
 	})
 	if not _assert_true(bool(start_res.get("ok", false)), "sidecar start failed: " + str(start_res)):
@@ -77,6 +78,10 @@ func _run_test() -> void:
 	# Verify GET /bridge/profiles works with X-Bridge-Token
 	var prof_resp: Dictionary = await _transport.request_json(HTTPClient.METHOD_GET, "/bridge/profiles")
 	if not _assert_true(bool(prof_resp.get("ok", false)), "GET /bridge/profiles failed: " + str(prof_resp)):
+		return
+
+	var profiles: Array = prof_resp.data.profiles
+	if not _assert_true(profiles.size() == 1 and profiles[0].name == "初次见面 Desktop", "first profile name lost"):
 		return
 
 	# Start embedded server on ephemeral-ish test port 26545

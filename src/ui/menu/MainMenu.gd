@@ -7,6 +7,8 @@ const AvatarsTabScript = preload("res://src/ui/menu/AvatarsTab.gd")
 const SocialTabScript = preload("res://src/ui/menu/SocialTab.gd")
 const SettingsTabScript = preload("res://src/ui/menu/SettingsTab.gd")
 
+signal initial_name_chosen(nickname: String)
+
 signal local_vrm_selected(bytes: PackedByteArray, file_name: String)
 signal video_settings_changed(settings: Dictionary)
 signal menu_visibility_changed(is_open: bool)
@@ -25,6 +27,7 @@ var _tabs_map: Dictionary = {}
 var _current_tab: String = "worlds"
 
 var _announcements := preload("res://src/ui/menu/AnnouncementBar.gd").new()
+var _nickname_dialog: ConfirmationDialog
 var _profile_summary_lbl: Label = null
 var _conn_summary_lbl: Label = null
 var _back_world_btn: Button = null
@@ -63,7 +66,64 @@ func has_open_modal() -> bool:
 	var w_open := _worlds_tab != null and _worlds_tab.has_open_modal()
 	var a_open := _avatars_tab != null and _avatars_tab.has_open_modal()
 	var s_open := _settings_tab != null and _settings_tab.has_open_modal()
-	return w_open or a_open or s_open or _announcements.has_open_modal()
+	return w_open or a_open or s_open or _announcements.has_open_modal() or is_instance_valid(_nickname_dialog)
+
+
+func request_initial_name() -> String:
+	var shade := ColorRect.new()
+	shade.color = Color(0, 0, 0, 0.54)
+	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(shade)
+	_profile_summary_lbl.hide()
+	_nickname_dialog = ConfirmationDialog.new()
+	_nickname_dialog.borderless = true
+	_nickname_dialog.theme = UiTheme.build_dark_theme()
+	_nickname_dialog.theme.set_constant("buttons_min_width", "AcceptDialog", 180)
+	_nickname_dialog.theme.set_constant("buttons_min_height", "AcceptDialog", 44)
+	_nickname_dialog.title = "设置昵称"
+	_nickname_dialog.ok_button_text = "确认"
+	_nickname_dialog.cancel_button_text = "使用默认昵称"
+	_nickname_dialog.exclusive = true
+	add_child(_nickname_dialog)
+
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 12)
+	_nickname_dialog.add_child(content)
+	var title := Label.new()
+	title.text = _nickname_dialog.title
+	title.add_theme_font_size_override("font_size", 22)
+	content.add_child(title)
+	var hint := Label.new()
+	hint.text = "其他玩家会看到这个昵称。稍后可在「设置 → 角色配置」中修改。"
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.custom_minimum_size.x = 360
+	hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	content.add_child(hint)
+	var field := LineEdit.new()
+	field.placeholder_text = "输入昵称"
+	field.custom_minimum_size.y = 44
+	content.add_child(field)
+	var confirm := _nickname_dialog.get_ok_button()
+	confirm.disabled = true
+	UiTheme.style_primary_button(confirm)
+	field.text_changed.connect(func(value: String) -> void:
+		confirm.disabled = value.strip_edges().is_empty()
+	)
+	field.text_submitted.connect(func(value: String) -> void:
+		if not value.strip_edges().is_empty():
+			initial_name_chosen.emit(value.strip_edges())
+	)
+	_nickname_dialog.confirmed.connect(func() -> void: initial_name_chosen.emit(field.text.strip_edges()))
+	_nickname_dialog.canceled.connect(func() -> void: initial_name_chosen.emit(""))
+	_nickname_dialog.popup_centered(Vector2i(470, 200))
+	field.grab_focus()
+	var nickname: String = await initial_name_chosen
+	_nickname_dialog.hide()
+	_nickname_dialog.queue_free()
+	_nickname_dialog = null
+	shade.queue_free()
+	_profile_summary_lbl.show()
+	return nickname
 
 
 func open_menu(tab_id: String = "") -> void:
@@ -134,7 +194,7 @@ func refresh_all() -> void:
 func set_sidecar_status(msg: String, ready: bool = true) -> void:
 	if _sidecar_status_lbl == null:
 		return
-	_sidecar_status_lbl.text = msg
+	_sidecar_status_lbl.text = _display_message(msg)
 	_sidecar_status_lbl.add_theme_color_override("font_color", UiTheme.COL_MUTED if ready else UiTheme.COL_DANGER)
 
 
@@ -354,10 +414,17 @@ func _bind_signals() -> void:
 	)
 
 
+func _display_message(msg: String) -> String:
+	if not is_inside_tree():
+		return msg
+	var state := get_node_or_null("/root/AppState")
+	return state.display_server_message(msg) if state != null else msg
+
+
 func _set_feedback(msg: String, is_err: bool = false) -> void:
 	if _status_lbl == null:
 		return
-	_status_lbl.text = msg
+	_status_lbl.text = _display_message(msg)
 	_status_lbl.add_theme_color_override("font_color", UiTheme.COL_DANGER if is_err else UiTheme.COL_STATUS_ONLINE)
 
 

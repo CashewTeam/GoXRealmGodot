@@ -1216,9 +1216,6 @@ func _add_public_server(conn: Dictionary) -> void:
 	var title := _mk_lbl("[公共] %s  ·  %s" % [conn.get("name", ""), states.get(status, "离线")])
 	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	info.add_child(title)
-	var address := _mk_lbl(str(conn.get("addr", "")))
-	address.add_theme_color_override("font_color", UiTheme.COL_MUTED)
-	info.add_child(address)
 	var notice: Variant = conn.get("announcement")
 	if online and notice is Dictionary and notice.get("enabled", false) and not str(notice.get("title", "")).strip_edges().is_empty():
 		var read := Button.new()

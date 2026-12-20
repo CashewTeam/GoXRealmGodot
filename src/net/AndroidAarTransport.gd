@@ -3,7 +3,7 @@ extends "res://src/net/GoSidecarTransport.gd"
 var _plugin: Object = null
 
 
-func start(_options: Dictionary = {}) -> Dictionary:
+func start(options: Dictionary = {}) -> Dictionary:
 	if _running:
 		return {"ok": true, "addr": _addr, "base_url": _base_url, "token": _token, "pid": -1}
 	if not Engine.has_singleton("QuestBridge"):
@@ -12,7 +12,7 @@ func start(_options: Dictionary = {}) -> Dictionary:
 		return {"ok": false, "error": missing}
 
 	_plugin = Engine.get_singleton("QuestBridge")
-	var result: Variant = JSON.parse_string(_plugin.startBridge(OS.get_user_data_dir()))
+	var result: Variant = JSON.parse_string(_plugin.startBridge(OS.get_user_data_dir(), str(options.get("initial_name", ""))))
 	var handshake: Dictionary = result if result is Dictionary else {}
 	var addr := str(handshake.get("addr", ""))
 	var token := str(handshake.get("token", ""))

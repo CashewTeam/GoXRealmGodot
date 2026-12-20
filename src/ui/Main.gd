@@ -651,6 +651,16 @@ func _boot_sidecar() -> void:
 		if FileAccess.file_exists(public_path):
 			opts["public_servers_path"] = public_path
 
+	# Resolve the first identity before the bridge starts background connections.
+	if not opts.get("start_in_bot_mode", false) and DisplayServer.get_name() != "headless":
+		var config_path := str(opts.get("config_path", "user://client_config.json"))
+		if not FileAccess.file_exists(config_path):
+			var nickname := await _main_menu.request_initial_name()
+			if _closing:
+				return
+			if not nickname.is_empty():
+				opts["initial_name"] = nickname
+
 	var start_res: Dictionary = client.start_sidecar(opts)
 	if not bool(start_res.get("ok", false)):
 		var error := str(start_res.get("error", "unknown"))

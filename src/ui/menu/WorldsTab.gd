@@ -594,6 +594,17 @@ func _get_effective_connections() -> Array:
 	return out
 
 
+func _server_label(conn: Dictionary, include_address: bool = false) -> String:
+	var sid := str(conn.get("id", ""))
+	var label := str(conn.get("name", "")).strip_edges()
+	if sid.begins_with("public-"):
+		return label if not label.is_empty() else "公共服务器"
+	var address := str(conn.get("addr", ""))
+	if label.is_empty():
+		return address if not address.is_empty() else sid
+	return "%s (%s)" % [label, address] if include_address and not address.is_empty() else label
+
+
 func _find_conn(sid: String) -> Dictionary:
 	for c_var in _get_effective_connections():
 		if typeof(c_var) == TYPE_DICTIONARY and str((c_var as Dictionary).get("id", "")) == sid:
@@ -749,7 +760,7 @@ func _render_servers() -> void:
 		top.add_child(UiTheme.make_status_dot(9, dot_col))
 
 		var name_btn := Button.new()
-		name_btn.text = ("[公共] " if sid.begins_with("public-") else "") + str(c.get("name", c.get("addr", sid)))
+		name_btn.text = ("[公共] " if sid.begins_with("public-") else "") + _server_label(c)
 		name_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		name_btn.clip_text = true
 		name_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -789,9 +800,10 @@ func _render_servers() -> void:
 			status_txt = "断线重连中..."
 		elif st_str == "error":
 			var lerr := str(c.get("lastError", "连接失败"))
-			status_txt = "错误: " + lerr
+			status_txt = "连接失败" if sid.begins_with("public-") else "错误: " + lerr
 		var prefix := "[本地] " if is_emb else ("[管理员] " if bool(c.get("isAdmin", false)) else "")
-		sub.text = "%s%s · %s" % [prefix, str(c.get("addr", "")), status_txt]
+		var address := "" if sid.begins_with("public-") else str(c.get("addr", ""))
+		sub.text = prefix + (address + " · " if not address.is_empty() else "") + status_txt
 		sub.add_theme_font_size_override("font_size", _small_font_size)
 		sub.add_theme_color_override("font_color", UiTheme.COL_MUTED)
 		sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -1025,7 +1037,7 @@ func _add_world_card(conn: Dictionary, w: Dictionary, state: Node, show_server_t
 	var meta_parts: Array[String] = []
 	if show_server_tag:
 		var srv_prefix := "[本地] " if bool(conn.get("isEmbedded", false)) else ""
-		meta_parts.append("服务器: %s%s" % [srv_prefix, str(conn.get("name", conn.get("addr", sid)))])
+		meta_parts.append("服务器: %s%s" % [srv_prefix, _server_label(conn)])
 	meta_parts.append("%d 公开房" % pub_cnt)
 	if priv_cnt > 0:
 		meta_parts.append("%d 可见私密房" % priv_cnt)
@@ -1110,7 +1122,7 @@ func _render_world_management_view(state: Node) -> void:
 			var is_emb := bool(c.get("isEmbedded", false)) or sid == "__embedded__"
 			var prefix := "[本地] " if is_emb else ("[已解锁] " if _can_manage_conn(c) else ("[需密码] " if _needs_world_admin_auth(c) else "[无权限] "))
 			var idx := _manage_srv_opt.item_count
-			_manage_srv_opt.add_item("%s%s (%s)" % [prefix, str(c.get("name", sid)), str(c.get("addr", ""))])
+			_manage_srv_opt.add_item(prefix + _server_label(c, true))
 			_manage_srv_opt.set_item_metadata(idx, sid)
 			if sid == _manage_server_id:
 				sel_idx = idx
@@ -1386,7 +1398,7 @@ func _add_room_card(conn: Dictionary, r: Dictionary, state: Node, show_server_ta
 	var meta := Label.new()
 	if show_server_tag:
 		var srv_prefix := "[本地] " if bool(conn.get("isEmbedded", false)) else ""
-		var srv_name := "%s%s" % [srv_prefix, str(conn.get("name", conn.get("addr", sid)))]
+		var srv_name := "%s%s" % [srv_prefix, _server_label(conn)]
 		meta.text = "服务器: %s  ·  玩家 %d / %d  ·  布局: %s  ·  世界: %s%s" % [srv_name, pcount, max_p, layout_txt, world_txt, hint_suffix]
 	else:
 		meta.text = "玩家 %d / %d  ·  布局: %s  ·  世界: %s%s" % [pcount, max_p, layout_txt, world_txt, hint_suffix]
@@ -1479,7 +1491,7 @@ func _join_room(conn: Dictionary, rid: int, pwd: String = "") -> void:
 		var err_str := str(resp.get("error", "join failed"))
 		if "password" in err_str.to_lower() or "密码" in err_str:
 			_pending_pwd_action = {"kind": "join", "serverId": sid, "roomId": rid, "addr": addr}
-			_pwd_prompt_lbl.text = "加入「%s」房间 #%d 需要密码：" % [str(conn.get("name", addr)), rid]
+			_pwd_prompt_lbl.text = "加入「%s」房间 #%d 需要密码：" % [_server_label(conn), rid]
 			_pwd_input_edit.text = ""
 			_pwd_dlg.popup_centered(Vector2i(360, 140))
 			return
@@ -2048,7 +2060,7 @@ func _repopulate_create_room_servers(keep_current: bool = false) -> void:
 		var is_emb := bool(c.get("isEmbedded", false)) or sid == "__embedded__"
 		var prefix := "[本地] " if is_emb else ""
 		var idx := _room_server_opt.item_count
-		_room_server_opt.add_item("%s%s (%s)" % [prefix, str(c.get("name", sid)), str(c.get("addr", ""))])
+		_room_server_opt.add_item(prefix + _server_label(c, true))
 		_room_server_opt.set_item_metadata(idx, sid)
 		if (prefer_sid == FILTER_ALL_SERVERS or prefer_sid.is_empty()) and is_emb:
 			preselect_idx = idx
@@ -2061,7 +2073,7 @@ func _repopulate_create_room_servers(keep_current: bool = false) -> void:
 		var is_emb_extra := bool(sel_conn.get("isEmbedded", false)) or extra_sid == "__embedded__"
 		var prefix_extra := "[本地] " if is_emb_extra else ""
 		var name_extra := str(sel_conn.get("name", "本地服务器" if is_emb_extra else extra_sid))
-		var addr_extra := str(sel_conn.get("addr", ""))
+		var addr_extra := "" if extra_sid.begins_with("public-") else str(sel_conn.get("addr", ""))
 		var idx := _room_server_opt.item_count
 		_room_server_opt.add_item(("%s%s (%s)" % [prefix_extra, name_extra, addr_extra]) if not addr_extra.is_empty() else ("%s%s" % [prefix_extra, name_extra]))
 		_room_server_opt.set_item_metadata(idx, extra_sid)
@@ -2715,7 +2727,7 @@ func open_invite_code_dialog(server_id: String = "") -> void:
 		var c: Dictionary = c_var
 		var sid := str(c.get("id", ""))
 		var idx := _code_srv_opt.item_count
-		_code_srv_opt.add_item("%s (%s)" % [str(c.get("name", sid)), str(c.get("addr", ""))])
+		_code_srv_opt.add_item(_server_label(c, true))
 		_code_srv_opt.set_item_metadata(idx, sid)
 		if sid == prefer:
 			sel_idx = idx
@@ -3226,6 +3238,16 @@ func _on_scan_lan_pressed() -> void:
 		return
 	var d: Variant = resp.get("data", {})
 	_lan_servers = d.get("servers", []) if typeof(d) == TYPE_DICTIONARY and typeof(d.get("servers")) == TYPE_ARRAY else []
+	var public_addresses := {}
+	for conn in _get_effective_connections():
+		if str(conn.get("id", "")).begins_with("public-"):
+			public_addresses[str(conn.get("addr", ""))] = true
+	_lan_servers = _lan_servers.filter(func(server: Variant) -> bool:
+		if not server is Dictionary:
+			return false
+		var endpoint := "%s:%d" % [server.get("host", server.get("ip", "")), int(server.get("port", 25545))]
+		return not public_addresses.has(endpoint)
+	)
 	_lan_status_lbl.text = "发现 %d 台局域网服务器" % _lan_servers.size()
 	for s_var in _lan_servers:
 		if typeof(s_var) != TYPE_DICTIONARY:

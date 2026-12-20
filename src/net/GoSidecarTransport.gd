@@ -77,6 +77,9 @@ func start(options: Dictionary = {}) -> Dictionary:
 		"-bot-config", bot_cfg_path,
 		"-exit-on-stdin-eof=true",
 	])
+	if options.has("initial_name"):
+		args.append("-initial-name")
+		args.append(str(options.initial_name))
 	if options.has("public_servers_path"):
 		args.append("-public-servers")
 		args.append(str(options["public_servers_path"]))
