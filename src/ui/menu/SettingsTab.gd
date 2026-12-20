@@ -16,6 +16,7 @@ const ABOUT_BILIBILI_AOSAKAYUKI_DISPLAY := "青坂雪"
 const ABOUT_BILIBILI_AOSAKAYUKI_URL := "https://space.bilibili.com/443962"
 const ABOUT_BILIBILI_AOSAKAYUKI_AVATAR := "res://assets/ui/avatar_aosakayuki.png"
 
+signal announcement_requested(server_id: String)
 signal video_settings_changed(settings: Dictionary)
 signal status_feedback(msg: String, is_err: bool)
 signal xr_toggle_requested()
@@ -1197,6 +1198,65 @@ func _sync_profile_and_servers() -> void:
 	_render_servers_list()
 
 
+func _add_public_server(conn: Dictionary) -> void:
+	var sid := str(conn.id)
+	var status := str(conn.get("state", "disconnected"))
+	var online := status == "connected"
+	var active := status in ["connected", "connecting", "reconnecting"]
+	var states := {"connected": "在线", "connecting": "连接中", "reconnecting": "正在重连", "error": "连接失败"}
+	var card := PanelContainer.new()
+	UiTheme.style_panel(card, UiTheme.COL_MENU_CARD, UiTheme.COL_BORDER, 8, 10, 8)
+	_srv_box.add_child(card)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	card.add_child(row)
+	var info := VBoxContainer.new()
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(info)
+	var title := _mk_lbl("[公共] %s  ·  %s" % [conn.get("name", ""), states.get(status, "离线")])
+	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	info.add_child(title)
+	var address := _mk_lbl(str(conn.get("addr", "")))
+	address.add_theme_color_override("font_color", UiTheme.COL_MUTED)
+	info.add_child(address)
+	var notice: Variant = conn.get("announcement")
+	if online and notice is Dictionary and notice.get("enabled", false) and not str(notice.get("title", "")).strip_edges().is_empty():
+		var read := Button.new()
+		read.text = "公告 · " + str(notice.title)
+		read.clip_text = true
+		read.custom_minimum_size.x = 180
+		read.pressed.connect(func() -> void: announcement_requested.emit(sid))
+		row.add_child(read)
+	var auto_connect := CheckBox.new()
+	auto_connect.text = "自动连接"
+	auto_connect.button_pressed = bool(conn.get("autoConnect", true))
+	auto_connect.toggled.connect(func(enabled: bool) -> void:
+		var client := get_node_or_null("/root/BridgeClient")
+		if client == null:
+			return
+		var result: Dictionary = await client.update_server(sid, {"autoConnect": enabled})
+		if not result.get("ok", false):
+			status_feedback.emit(str(result.get("error", "无法保存自动连接设置")), true)
+		await client.get_connections()
+	)
+	row.add_child(auto_connect)
+	var toggle := Button.new()
+	toggle.text = "断开" if active else "连接"
+	toggle.pressed.connect(func() -> void:
+		var client := get_node_or_null("/root/BridgeClient")
+		if client == null:
+			return
+		var result: Dictionary
+		if active:
+			result = await client.disconnect_server_conn(sid)
+		else:
+			result = await client.connect_server_conn(sid)
+		if not bool(result.get("ok", false)):
+			status_feedback.emit(str(result.get("error", "连接操作失败")), true)
+	)
+	row.add_child(toggle)
+
+
 func _render_servers_list() -> void:
 	if not is_inside_tree() or _srv_box == null:
 		return
@@ -1205,9 +1265,15 @@ func _render_servers_list() -> void:
 	var state := get_node_or_null("/root/AppState")
 	if state == null:
 		return
+	var has_public := false
+	for conn in state.server_connections:
+		if conn is Dictionary and str(conn.get("id", "")).begins_with("public-"):
+			_add_public_server(conn)
+			has_public = true
 	var saved: Variant = state.profile_store.get("servers", [])
 	if typeof(saved) != TYPE_ARRAY or (saved as Array).is_empty():
-		_srv_box.add_child(_mk_lbl("暂无保存的服务端。"))
+		if not has_public:
+			_srv_box.add_child(_mk_lbl("暂无保存的服务端。"))
 		return
 	for s_var in saved:
 		if typeof(s_var) != TYPE_DICTIONARY:

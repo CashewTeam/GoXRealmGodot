@@ -202,7 +202,11 @@ func _on_ws_text_received(text: String) -> void:
 			if typeof(sw_browser) == TYPE_DICTIONARY and not (sw_browser as Dictionary).is_empty():
 				browser_state_received.emit(sw_browser as Dictionary)
 		"browser_state":
-			if state != null and state.has_method("apply_browser_state"):
+			if state != null:
+				if not state.session_connected or int(data.get("roomId", -1)) != state.room_id:
+					return
+				if str(data.get("serverId", state.active_server_id)) != state.active_server_id:
+					return
 				state.apply_browser_state(data)
 			browser_state_received.emit(data)
 		"seat_updated":

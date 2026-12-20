@@ -768,7 +768,7 @@ func _render_servers() -> void:
 		top.add_child(UiTheme.make_status_dot(9, dot_col))
 
 		var name_btn := Button.new()
-		name_btn.text = str(c.get("name", c.get("addr", sid)))
+		name_btn.text = ("[公共] " if sid.begins_with("public-") else "") + str(c.get("name", c.get("addr", sid)))
 		name_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		name_btn.clip_text = true
 		name_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL

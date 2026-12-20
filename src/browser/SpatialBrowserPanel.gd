@@ -62,6 +62,8 @@ var _chrome_panel: XrSpatialUiPanelScript = null
 var _drag_handle: XrSpatialUiPanelScript = null
 var _fullscreen_layer: CanvasLayer
 var _fullscreen_surface: TextureRect
+var _browser_server_id := ""
+var _browser_room_id := -1
 var _cinema_room_id := -1
 var _cinema_docked := false
 var _cinema_auto_open_suppressed := false
@@ -226,7 +228,7 @@ func _ready() -> void:
 	_cinema_open_timer.wait_time = 0.35
 	_cinema_open_timer.timeout.connect(func() -> void:
 		if _cinema_docked and not _is_open:
-			open_browser()
+			open_browser(Vector3.ZERO, Quaternion.IDENTITY, true, false)
 	)
 	add_child(_cinema_open_timer)
 	_bind_bridge_and_state()
@@ -363,17 +365,16 @@ func _bind_bridge_and_state() -> void:
 			client.browser_state_received.connect(_on_remote_browser_state)
 	if state != null:
 		sync_ctrl.local_player_id = int(state.local_player_id)
-		if state.has_signal("connected") and not state.connected.is_connected(_on_session_connected):
-			state.connected.connect(_on_session_connected)
-		if state.has_signal("room_switched") and not state.room_switched.is_connected(_on_room_switched):
-			state.room_switched.connect(_on_room_switched)
+		if state.has_signal("connected") and not state.connected.is_connected(_on_room_entered):
+			state.connected.connect(_on_room_entered)
+		if state.has_signal("room_switched") and not state.room_switched.is_connected(_on_room_entered):
+			state.room_switched.connect(_on_room_entered)
 		if state.has_signal("room_left") and not state.room_left.is_connected(_on_session_left):
 			state.room_left.connect(_on_session_left)
 		if state.has_signal("disconnected") and not state.disconnected.is_connected(_on_session_left):
 			state.disconnected.connect(_on_session_left)
-		var existing: Variant = state.get("room_browser_state")
-		if typeof(existing) == TYPE_DICTIONARY and not (existing as Dictionary).is_empty():
-			_on_remote_browser_state(existing as Dictionary)
+		if state.session_connected:
+			_on_room_entered()
 
 
 func attach_desktop_ui_root(_ui_root: Control) -> void:
@@ -564,7 +565,12 @@ func _ensure_web_layer_viewport(web_px: Vector2i) -> void:
 	_web_layer_viewport.add_child(_web_layer_tex_rect)
 
 
-func open_browser(eye_pos: Vector3 = Vector3.ZERO, eye_rot: Quaternion = Quaternion.IDENTITY, place_in_front: bool = true) -> void:
+func open_browser(
+	eye_pos: Vector3 = Vector3.ZERO,
+	eye_rot: Quaternion = Quaternion.IDENTITY,
+	place_in_front: bool = true,
+	claim_empty_room: bool = true,
+) -> void:
 	_ensure_nodes()
 	_cinema_open_timer.stop()
 	_cinema_auto_open_suppressed = false
@@ -584,7 +590,7 @@ func open_browser(eye_pos: Vector3 = Vector3.ZERO, eye_rot: Quaternion = Quatern
 			_recenter_from_current_view()
 
 	_sync_panel_visibility()
-	var directive := sync_ctrl.on_panel_opened()
+	var directive := sync_ctrl.on_panel_opened(claim_empty_room)
 	_refresh_chrome_controller_label()
 	chrome_ui.set_local_volume_percent(sync_ctrl.local_volume_percent)
 	_apply_sync_directive(directive)
@@ -626,13 +632,14 @@ func cleanup_on_room_leave() -> void:
 		_clear_desktop_hover()
 		chrome_ui.hide_volume_popup()
 		chrome_ui.clear_all_focus()
-		_dispose_adapter()
 		_sync_panel_visibility()
 		open_state_changed.emit(false)
 		_emit_desktop_blocking_if_changed()
 	set_cinema_screen(null)
 	_cinema_auto_open_suppressed = false
-	sync_ctrl.reset_room_state()
+	_browser_room_id = -1
+	_browser_server_id = ""
+	_reset_browser_session()
 
 
 func is_browser_open() -> bool:
@@ -889,6 +896,10 @@ func _sync_web_layer_transform() -> void:
 func _dispatch_browser_control(payload: Dictionary) -> void:
 	if payload.is_empty() or not is_inside_tree():
 		return
+	if _browser_room_id < 0:
+		return
+	payload["roomId"] = _browser_room_id
+	payload["serverId"] = _browser_server_id
 	if _control_req_in_flight:
 		var act := str(payload.get("action", ""))
 		var queued_act := str(_queued_control_payload.get("action", ""))
@@ -1388,22 +1399,37 @@ func _refresh_chrome_controller_label() -> void:
 
 # --- Network / Session Callbacks ---
 
-func _on_session_connected(welcome: Dictionary) -> void:
-	var state := get_node_or_null("/root/AppState")
-	if state != null:
-		sync_ctrl.local_player_id = int(state.local_player_id)
-	var b: Variant = welcome.get("browser", null)
-	if typeof(b) == TYPE_DICTIONARY and not (b as Dictionary).is_empty():
-		_on_remote_browser_state(b as Dictionary)
-
-
-func _on_room_switched(ev: Dictionary) -> void:
-	_cinema_auto_open_suppressed = false
-	# Revisions are scoped to the room. A new cinema may have a lower revision.
+func _reset_browser_session() -> void:
+	_queued_control_payload = {}
+	_clear_desktop_hover()
+	sync_ctrl.on_panel_closed()
+	_dispose_adapter()
+	chrome_ui.clear_all_focus()
+	chrome_ui.set_url_display("")
+	chrome_ui.set_nav_state(false, false, false)
 	sync_ctrl.reset_room_state()
-	var b: Variant = ev.get("browser", null)
-	if typeof(b) == TYPE_DICTIONARY and not (b as Dictionary).is_empty():
-		_on_remote_browser_state(b as Dictionary)
+
+
+func _on_room_entered(_event: Dictionary = {}) -> void:
+	var app := get_node_or_null("/root/AppState")
+	if app == null:
+		return
+	sync_ctrl.local_player_id = int(app.local_player_id)
+	# A join may arrive via both room_switched and the HTTP response.
+	if _browser_room_id == app.room_id and _browser_server_id == app.active_server_id:
+		if not app.room_browser_state.is_empty():
+			_on_remote_browser_state(app.room_browser_state)
+		return
+	_browser_room_id = app.room_id
+	_browser_server_id = app.active_server_id
+	_cinema_auto_open_suppressed = false
+	_reset_browser_session()
+	if not app.room_browser_state.is_empty():
+		_on_remote_browser_state(app.room_browser_state)
+	if _is_open:
+		_ensure_adapter()
+		_apply_sync_directive(sync_ctrl.on_panel_opened(false))
+		_sync_panel_visibility()
 
 
 func _on_session_left(_reason: String) -> void:
@@ -1544,6 +1570,9 @@ func _on_web_scroll_requested(pixel: Vector2, delta: Vector2) -> void:
 func _on_web_pointer_event(kind: int, x_px: float, y_px: float, button: int, wheel_y: float) -> void:
 	if adapter == null:
 		return
+	# Automatic cinema entry loads the homepage locally. Share it on the first user interaction.
+	if kind == NativeWebViewAdapterScript.POINTER_DOWN and not sync_ctrl.has_active_room_session():
+		_on_take_control_pressed()
 	if kind == NativeWebViewAdapterScript.POINTER_MOVE:
 		if button == _last_web_move_btn and absf(x_px - _last_web_move_px.x) < 0.5 and absf(y_px - _last_web_move_px.y) < 0.5:
 			return

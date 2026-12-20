@@ -98,6 +98,29 @@ try {
     New-Item -ItemType Directory -Force -Path "$variant\assets" | Out-Null
     Copy-Item "$root\quest\android\GodotOpenXRVendors-LICENSE.txt" -Destination "$variant\assets"
 
+    # Only the selected Android variant receives the packaged defaults.
+    $serversPath = "$variant/assets/public_servers.json"
+    $serversText = if ($Release) {
+        if ($env:PUBLIC_SERVERS_JSON) { $env:PUBLIC_SERVERS_JSON } else { '[]' }
+    } else {
+        [IO.File]::ReadAllText("$root/quest/android/public_servers.debug.json")
+    }
+    Remove-Item Env:PUBLIC_SERVERS_JSON -ErrorAction SilentlyContinue
+    try {
+        if (!$serversText.TrimStart().StartsWith('[')) { throw 'Expected an array' }
+        foreach ($entry in (ConvertFrom-Json -InputObject $serversText -ErrorAction Stop)) {
+            $ip = $null
+            if ($entry.ip -isnot [string] -or ![Net.IPAddress]::TryParse($entry.ip, [ref]$ip) -or
+                $entry.port -isnot [long] -or $entry.port -lt 1 -or $entry.port -gt 65535 -or
+                $entry.password -isnot [string] -or ($null -ne $entry.name -and $entry.name -isnot [string])) {
+                throw 'Invalid entry'
+            }
+        }
+    } catch {
+        throw 'Invalid public server configuration. Expected an array with ip, numeric port and string password.'
+    }
+    [IO.File]::WriteAllText($serversPath, $serversText, [Text.UTF8Encoding]::new($false))
+
     # Ensure androidx.webkit is present for QuestBridge WebView desktop Client Hints & document-start JS.
     $gradleFile = "$build\build.gradle"
     $gradleContent = [IO.File]::ReadAllText($gradleFile)
@@ -167,7 +190,7 @@ try {
     }
     $zip = [IO.Compression.ZipFile]::OpenRead($candidate)
     try {
-        foreach ($file in @('lib/arm64-v8a/libgojni.so', 'lib/arm64-v8a/libgodot_android.so',
+        foreach ($file in @('assets/public_servers.json', 'lib/arm64-v8a/libgojni.so', 'lib/arm64-v8a/libgodot_android.so',
                            'lib/arm64-v8a/libgodotopenxrvendors.so', 'assets/addons/godotopenxrvendors/plugin.gdextension',
                            'lib/arm64-v8a/libopenxr_loader.so', 'assets/src/net/AndroidAarTransport.gdc',
                            'assets/openxr_action_map.tres.remap', 'assets/assets/vrm/AvatarSample_A.vrm',
@@ -180,6 +203,7 @@ try {
     Move-Item -LiteralPath $candidate -Destination $apk -Force
     Write-Host "Built $apk"
 } finally {
+    if ($serversPath) { Remove-Item -LiteralPath $serversPath -Force -ErrorAction SilentlyContinue }
     $env:GRADLE_OPTS = $oldGradleOpts
     $env:JAVA_HOME = $oldJava
     $env:PATH = $oldPath

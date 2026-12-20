@@ -77,6 +77,9 @@ func start(options: Dictionary = {}) -> Dictionary:
 		"-bot-config", bot_cfg_path,
 		"-exit-on-stdin-eof=true",
 	])
+	if options.has("public_servers_path"):
+		args.append("-public-servers")
+		args.append(str(options["public_servers_path"]))
 	var edition: String = str(options.get("edition", "")).strip_edges()
 	if not edition.is_empty():
 		args.append("-edition")

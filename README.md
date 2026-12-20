@@ -112,6 +112,21 @@ xattr -dr com.apple.quarantine "/Applications/GoXRealm.app"
 
 Quest 的 `versionName` 取标签去掉开头的 v，未填标签时使用 `build-运行序号`。`quest_version_code` 留空时取本工作流的运行序号加 4，手动指定时须高于已分发版本。该值只修改 CI 副本。
 
+### Quest 公共服务器和公告
+
+在 Godot 仓库添加一个 Actions Secret `PUBLIC_SERVERS_JSON`，粘贴与 PICO 端相同的完整 JSON 数组。仅 Quest Release 使用，留空或填 `[]` 不预置服务器。更改后需重新构建 APK。构建所选的 `server_ref` 必须包含支持 `StartWithPublicServers` 的新版 Go 桥接库。
+
+```json
+[
+  {"name":"公共一服","ip":"203.0.113.10","port":25545,"password":""},
+  {"name":"公共二服","ip":"203.0.113.11","port":25545,"password":"示例连接密码"}
+]
+```
+
+示例 IP 仅用于说明，请替换成真实地址。无密码时保留空字符串，端口填数字。启动时默认自动连接。可在设置的服务器列表中逐台关闭自动连接，本机记住选择。关闭后停止重试，已建立的连接保持在线，仍可手动断开或重连。手动断开在本次运行中生效，同地址的个人配置优先。公共配置不会写入个人收藏。安装包内的连接密码可被提取，请勿使用管理员密码或复用其他账号密码。
+
+Quest 和 Windows Debug 共用 [局域网配置](quest/android/public_servers.debug.json)，默认连接 `192.168.2.132:25545`，密码为空。Windows 执行 `./scripts/build-windows-debug.ps1 -Godot <Godot控制台路径>`，打开 `dist/GoXRealm-Debug/GoXRealm-Debug.exe`，同目录的 `public_servers.debug.json` 可修改后重启生效。桌面 Release 不注入公共服务器。在「世界」或「设置 → 服务器连接管理」查看公共服的连接状态、断开或重新连接。已连接服务器的公告在菜单顶栏每 6 秒轮换，可在标题按钮上左右滑动，点击标题查看正文。
+
 ### macOS 桌面版
 
 构建时安装 Godot 4.8-stable 和对应的 macOS 导出模板、Go 1.27.3 以及 Xcode Command Line Tools。将 `VRMLanServer` 与本仓库放在同一父目录，在本仓库根目录执行

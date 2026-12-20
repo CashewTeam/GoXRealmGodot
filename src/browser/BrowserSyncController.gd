@@ -531,16 +531,16 @@ func send_control(payload: Dictionary) -> void:
 		_send_callback.call(payload)
 
 
-func on_panel_opened() -> Dictionary:
+func on_panel_opened(claim_empty_room: bool = true) -> Dictionary:
 	is_panel_open = true
 	_heartbeat_accum = 0.0
 	if has_active_room_session():
 		# Sync immediately to existing room browser state (do not steal control unless user acts).
 		return apply_remote_state(room_state, now_unix_msec(), true)
-	# First-open-takes-control: open default page and claim control.
+	# Recreating a panel on room entry must not overwrite the server snapshot.
 	var start_url := DEFAULT_URL
-	var nav := build_navigate_payload(start_url)
-	send_control(nav)
+	if claim_empty_room:
+		send_control(build_navigate_payload(start_url))
 	return {
 		"state_changed": false,
 		"load_url": start_url,

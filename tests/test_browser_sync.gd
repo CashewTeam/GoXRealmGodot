@@ -66,6 +66,8 @@ func _run_all() -> void:
 		return
 	if not await _test_chrome_ui_and_spatial_panel_smoke():
 		return
+	if not _test_browser_room_transition():
+		return
 	print("ALL BrowserSync & SpatialBrowserPanel TESTS PASSED")
 	quit(0)
 
@@ -747,6 +749,37 @@ func _test_web_hand_scroll() -> bool:
 		return false
 	panel.queue_free()
 	await process_frame
+	return true
+
+
+func _test_browser_room_transition() -> bool:
+	var app := root.get_node("AppState")
+	var bridge := root.get_node("BridgeClient")
+	var panel := SpatialBrowserPanelScript.new()
+	root.add_child(panel)
+	var original := {"roomId": 0, "revision": 20, "active": true, "url": "https://example.org/old"}
+	app.apply_welcome({"serverId": "a", "playerId": 1, "room": {"roomId": 0}, "browser": original})
+	panel.open_browser()
+	var previous := panel.adapter
+	panel.sync_ctrl.set_local_volume_percent(30)
+	panel._queued_control_payload = {"action": "play", "url": original.url}
+	app.on_ws_room_switched({"room": {"roomId": 4}})
+	if not _assert_true(previous != panel.adapter and panel._queued_control_payload.is_empty(), "discard old view and pending controls"):
+		return false
+	if not _assert_eq(panel.adapter.get_current_url(), BrowserSyncControllerScript.DEFAULT_URL, "empty room starts on local homepage"):
+		return false
+	bridge._on_ws_text_received(JSON.stringify({"type": "browser_state", "data": original}))
+	if not _assert_true(app.room_browser_state.is_empty() and panel.sync_ctrl.room_state.is_empty(), "late room state ignored"):
+		return false
+	var target := {"roomId": 4, "revision": 1, "active": true, "url": "https://example.org/new"}
+	app.apply_welcome({"serverId": "b", "playerId": 2, "room": {"roomId": 4}, "browser": target})
+	bridge._on_ws_text_received(JSON.stringify({"type": "browser_state", "data": {"serverId": "a", "roomId": 4, "revision": 22, "active": true, "url": original.url}}))
+	if not _assert_eq(panel.adapter.get_current_url(), target.url, "same room number on a different server uses its own snapshot"):
+		return false
+	if not _assert_eq(panel.sync_ctrl.local_volume_percent, 30, "local volume survives room switch"):
+		return false
+	app.on_ws_room_left()
+	panel.queue_free()
 	return true
 
 

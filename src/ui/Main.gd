@@ -644,6 +644,13 @@ func _boot_sidecar() -> void:
 		opts["auto_password"] = str(_launch_args.get("password", ""))
 		opts["auto_room"] = int(_launch_args.get("room_id", 0))
 
+	if OS.has_feature("windows") and OS.is_debug_build() and not opts.get("start_in_bot_mode", false):
+		var public_path := OS.get_executable_path().get_base_dir().path_join("public_servers.debug.json")
+		if OS.has_feature("editor"):
+			public_path = ProjectSettings.globalize_path("res://quest/android/public_servers.debug.json")
+		if FileAccess.file_exists(public_path):
+			opts["public_servers_path"] = public_path
+
 	var start_res: Dictionary = client.start_sidecar(opts)
 	if not bool(start_res.get("ok", false)):
 		var error := str(start_res.get("error", "unknown"))

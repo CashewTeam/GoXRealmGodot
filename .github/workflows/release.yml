@@ -151,6 +151,7 @@ jobs:
       - name: Sign and verify Quest release
         if: matrix.target == 'quest'
         env:
+          PUBLIC_SERVERS_JSON: ${{ secrets.PUBLIC_SERVERS_JSON }}
           SIGN_KEYSTORE_BASE64: ${{ secrets.SIGN_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}

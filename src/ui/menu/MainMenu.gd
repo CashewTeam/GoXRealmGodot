@@ -24,6 +24,7 @@ var _tab_buttons: Dictionary = {}
 var _tabs_map: Dictionary = {}
 var _current_tab: String = "worlds"
 
+var _announcements := preload("res://src/ui/menu/AnnouncementBar.gd").new()
 var _profile_summary_lbl: Label = null
 var _conn_summary_lbl: Label = null
 var _back_world_btn: Button = null
@@ -62,7 +63,7 @@ func has_open_modal() -> bool:
 	var w_open := _worlds_tab != null and _worlds_tab.has_open_modal()
 	var a_open := _avatars_tab != null and _avatars_tab.has_open_modal()
 	var s_open := _settings_tab != null and _settings_tab.has_open_modal()
-	return w_open or a_open or s_open
+	return w_open or a_open or s_open or _announcements.has_open_modal()
 
 
 func open_menu(tab_id: String = "") -> void:
@@ -204,9 +205,8 @@ func _build_ui() -> void:
 		th.add_child(btn)
 		_tab_buttons[tid] = btn
 
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	th.add_child(spacer)
+	_announcements.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	th.add_child(_announcements)
 
 	var summary_col := VBoxContainer.new()
 	summary_col.add_theme_constant_override("separation", 1)
@@ -214,12 +214,17 @@ func _build_ui() -> void:
 	th.add_child(summary_col)
 
 	_profile_summary_lbl = Label.new()
+	_profile_summary_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_profile_summary_lbl.clip_text = true
+	summary_col.custom_minimum_size.x = 165 if OS.has_feature("quest") else 145
 	_profile_summary_lbl.text = "玩家: --"
 	_profile_summary_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_profile_summary_lbl.add_theme_font_size_override("font_size", 15 if OS.has_feature("quest") else 12)
 	summary_col.add_child(_profile_summary_lbl)
 
 	_conn_summary_lbl = Label.new()
+	_conn_summary_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_conn_summary_lbl.clip_text = true
 	_conn_summary_lbl.text = "已连接 0 台服务端"
 	_conn_summary_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_conn_summary_lbl.add_theme_font_size_override("font_size", 14 if OS.has_feature("quest") else 10)
@@ -299,6 +304,7 @@ func _build_ui() -> void:
 	_settings_tab.xr_passthrough_toggled.connect(func(enabled: bool) -> void:
 		xr_passthrough_toggled.emit(enabled)
 	)
+	_settings_tab.announcement_requested.connect(_announcements.open_for_server)
 	_settings_tab.status_feedback.connect(_set_feedback)
 	body_stack.add_child(_settings_tab)
 	_tabs_map["settings"] = _settings_tab
@@ -333,6 +339,8 @@ func _bind_signals() -> void:
 	if state == null:
 		return
 	state.profiles_updated.connect(func(_s: Dictionary) -> void: _refresh_topbar_summary())
+	_announcements.update_connections(state.server_connections)
+	state.server_connections_updated.connect(_announcements.update_connections)
 	state.server_connections_updated.connect(func(_c: Array) -> void: _refresh_topbar_summary())
 	state.dm_conversations_updated.connect(func(_c: Array, _u: int) -> void: _refresh_topbar_summary())
 	state.connected.connect(func(_w: Dictionary) -> void: _refresh_topbar_summary())
