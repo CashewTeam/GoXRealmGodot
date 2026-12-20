@@ -99,7 +99,8 @@ try {
     Copy-Item "$root\quest\android\GodotOpenXRVendors-LICENSE.txt" -Destination "$variant\assets"
 
     # Only the selected Android variant receives the packaged defaults.
-    $serversPath = "$variant/assets/public_servers.json"
+    $serversPath = "$variant/java/com/cashewteam/goxrealm/PackagedServers.kt"
+    New-Item -ItemType Directory -Force (Split-Path $serversPath) | Out-Null
     & "$PSScriptRoot/write-public-servers.ps1" -Destination $serversPath -DebugServers:(!$Release)
 
     # Ensure androidx.webkit is present for QuestBridge WebView desktop Client Hints & document-start JS.
@@ -171,7 +172,8 @@ try {
     }
     $zip = [IO.Compression.ZipFile]::OpenRead($candidate)
     try {
-        foreach ($file in @('assets/public_servers.json', 'lib/arm64-v8a/libgojni.so', 'lib/arm64-v8a/libgodot_android.so',
+        if ($zip.GetEntry('assets/public_servers.json')) { throw 'Unexpected plaintext public server list in APK.' }
+        foreach ($file in @('lib/arm64-v8a/libgojni.so', 'lib/arm64-v8a/libgodot_android.so',
                            'lib/arm64-v8a/libgodotopenxrvendors.so', 'assets/addons/godotopenxrvendors/plugin.gdextension',
                            'lib/arm64-v8a/libopenxr_loader.so', 'assets/src/net/AndroidAarTransport.gdc',
                            'assets/openxr_action_map.tres.remap', 'assets/assets/vrm/AvatarSample_A.vrm',

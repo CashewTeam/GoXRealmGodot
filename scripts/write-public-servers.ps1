@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$Destination,
+    [string]$ServerRoot,
     [switch]$DebugServers
 )
 
@@ -43,4 +44,11 @@ try {
     throw 'Invalid public server configuration. Expected an array with ip, numeric port and string password.'
 }
 
-[IO.File]::WriteAllText($Destination, $serversText, [Text.UTF8Encoding]::new($false))
+$target = if ($ServerRoot) { (Resolve-Path "$ServerRoot/src/client/cmd/bridge").Path } else { 'quest' }
+try {
+    $env:PUBLIC_SERVERS_JSON = $serversText
+    go run "$PSScriptRoot/pack-servers.go" ([IO.Path]::GetFullPath($Destination)) $target
+    if ($LASTEXITCODE) { throw 'Failed to encrypt public servers.' }
+} finally {
+    Remove-Item Env:PUBLIC_SERVERS_JSON -ErrorAction SilentlyContinue
+}

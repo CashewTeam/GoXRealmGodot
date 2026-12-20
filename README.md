@@ -126,9 +126,11 @@ Windows、macOS 和 Quest 正式包共用 Godot 仓库的 Actions Secret `PUBLIC
 
 字段 `ip` 可填写 IPv4、IPv6 或域名（如 `play.example.com`），请勿填写协议前缀、路径或端口。无密码时保留空字符串，端口填数字。启动时默认自动连接。可在设置的服务器列表中逐台关闭自动连接，本机记住选择。关闭后停止重试，已建立的连接保持在线，仍可手动断开或重连。手动断开在本次运行中生效，同地址的个人配置优先。公共配置不会写入个人收藏。安装包内的连接密码可被提取，请勿使用管理员密码或复用其他账号密码。
 
-本地构建正式包时可设置同名环境变量 `PUBLIC_SERVERS_JSON`。Windows 将配置写入 `bin/public_servers.json`，macOS 在签名前写入 `GoXRealm.app/Contents/Resources/public_servers.json`。本地 macOS 构建如需预置服务器，请安装 PowerShell 7（`pwsh`）用于校验配置。桌面 Bot 模式不加载预置服务器。
+本地构建时可设置同名环境变量 `PUBLIC_SERVERS_JSON`。打包脚本使用 Go 生成随机密钥，以 AES-256-GCM 加密配置。Windows 和 macOS 将密文编入 `vrm-bridge`，Quest 将密文编入 APK。客户端启动时在内存中解密。密钥随客户端分发，仍需使用独立的公共连接密码。桌面 Bot 模式不加载预置服务器。
 
-Quest 和 Windows Debug 共用 [局域网配置](quest/android/public_servers.debug.json)，默认连接 `192.168.2.132:25545`，密码为空。Windows 执行 `./scripts/build-windows-debug.ps1 -Godot <Godot控制台路径>`，打开 `dist/GoXRealm-Debug/GoXRealm-Debug.exe`，同目录的 `public_servers.debug.json` 可修改后重启生效。
+桌面构建的 `server_ref` 必须包含支持 `serverListKey` 和 `serverListData` 的新版桥接程序。本地 macOS 构建如需预置服务器，请安装 PowerShell 7（`pwsh`）用于校验配置。覆盖升级旧版 Windows 客户端时，请移除旧的 `bin/public_servers.json`，新版不会读取该文件。
+
+Quest 和 Windows Debug 共用 [局域网配置](quest/android/public_servers.debug.json)，默认连接 `192.168.2.132:25545`，密码为空。修改后需重新打包。Windows 执行 `./scripts/build-windows-debug.ps1 -Godot <Godot控制台路径>`，打开 `dist/GoXRealm-Debug/GoXRealm-Debug.exe`。
 
 在「世界」或「设置 → 服务器连接管理」查看公共服的连接状态、断开或重新连接。已连接服务器的公告在菜单顶栏每 6 秒轮换，可在标题按钮上左右滑动，点击标题查看正文。
 

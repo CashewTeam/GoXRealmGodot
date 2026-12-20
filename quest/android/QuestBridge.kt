@@ -35,6 +35,10 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import go.Seq
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import org.godotengine.godot.Godot
 import org.godotengine.godot.plugin.GodotPlugin
 import org.godotengine.godot.plugin.SignalInfo
@@ -70,8 +74,11 @@ class QuestBridge(godot: Godot) : GodotPlugin(godot) {
     fun startBridge(dataDir: String, initialName: String): String {
         return try {
             Seq.setContext(requireNotNull(activity).applicationContext)
-            val servers = requireNotNull(activity).assets.open("public_servers.json")
-                .bufferedReader().use { it.readText() }
+            val key = Base64.getDecoder().decode(SERVER_LIST_KEY)
+            val data = Base64.getDecoder().decode(SERVER_LIST_DATA)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, data, 0, 12))
+            val servers = cipher.doFinal(data, 12, data.size - 12).decodeToString()
             val handshake = Questbridge.startWithProfile(dataDir, servers, initialName)
             running = true
             handshake
