@@ -1,7 +1,7 @@
 class_name OscVmcCodec
 extends RefCounted
 
-const PROTOCOL_VERSION: int = 1
+const PROTOCOL_VERSION: int = 2
 const BINARY_HEADER_SIZE: int = 12
 const TRANSFORM_PAYLOAD_SIZE: int = 28
 
