@@ -1,6 +1,7 @@
 class_name AvatarsTab
 extends MarginContainer
 
+const UploadProgressPanel = preload("res://src/ui/menu/UploadProgressPanel.gd")
 const UiTheme = preload("res://src/ui/UiTheme.gd")
 const BuiltInVrmRegistry = preload("res://src/avatar/BuiltInVrmRegistry.gd")
 const VrmThumbnailExtractor = preload("res://src/avatar/VrmThumbnailExtractor.gd")
@@ -32,6 +33,7 @@ var _wear_btn: Button = null
 var _ren_btn: Button = null
 var _rel_btn: Button = null
 var _del_btn: Button = null
+var _upload_panel := UploadProgressPanel.new()
 var _feedback_lbl: Label = null
 
 var _vrm_add_fd: FileDialog = null
@@ -261,6 +263,8 @@ func _build_ui() -> void:
 	_models_box.add_theme_constant_override("separation", 8)
 	_models_scroll.add_child(_models_box)
 
+	lv.add_child(_upload_panel)
+
 	# --- Bottom Action Row ---
 	var act_row := HFlowContainer.new()
 	act_row.add_theme_constant_override("h_separation", 6)
@@ -325,6 +329,10 @@ func _bind_signals() -> void:
 	var state := get_node_or_null("/root/AppState")
 	if state == null:
 		return
+	var client := get_node_or_null("/root/BridgeClient")
+	if client != null:
+		client.avatar_upload_progress.connect(_upload_panel.render)
+		_upload_panel.render(client.avatar_upload_status)
 	state.profiles_updated.connect(func(_s: Dictionary) -> void: _render_models())
 	state.local_avatar_changed.connect(func(_h: String) -> void: _render_models())
 
@@ -744,6 +752,9 @@ func _wear_model_by_id(model_id: String) -> void:
 		return
 	var state := get_node_or_null("/root/AppState")
 	var in_room := state != null and bool(state.session_connected)
+	if client.avatar_upload_active:
+		status_feedback.emit("角色正在上传，请先取消或等待完成", false)
+		return
 	_wear_request += 1
 	var request := _wear_request
 	_feedback_lbl.text = "正在准备角色…"
@@ -765,6 +776,9 @@ func _wear_model_by_id(model_id: String) -> void:
 				return
 		status_feedback.emit(_feedback_lbl.text, false)
 	else:
+		if "已取消上传" in str(res.get("error", "")):
+			_feedback_lbl.text = "已取消上传"
+			return
 		_feedback_lbl.text = "穿戴模型失败 " + str(res.get("error", ""))
 		status_feedback.emit(_feedback_lbl.text, true)
 

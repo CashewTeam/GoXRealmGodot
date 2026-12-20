@@ -1,6 +1,7 @@
 class_name WorldsTab
 extends MarginContainer
 
+const UploadProgressPanel = preload("res://src/ui/menu/UploadProgressPanel.gd")
 const UiTheme = preload("res://src/ui/UiTheme.gd")
 const AppStateScript = preload("res://src/autoload/AppState.gd")
 const BuiltInDemoWorldRegistry = preload("res://src/world/BuiltInDemoWorldRegistry.gd")
@@ -38,9 +39,7 @@ var _refresh_rooms_btn: Button = null
 var _create_room_btn: Button = null
 var _manage_srv_bar: HBoxContainer = null
 var _manage_srv_opt: OptionButton = null
-var _upload_prog_panel: PanelContainer = null
-var _upload_prog_lbl: Label = null
-var _upload_prog_bar: ProgressBar = null
+var _upload_prog_panel := UploadProgressPanel.new()
 var _rooms_box: VBoxContainer = null
 
 var _selected_server_id: String = FILTER_ALL_SERVERS
@@ -363,24 +362,7 @@ func _build_ui() -> void:
 	)
 	_manage_srv_bar.add_child(_manage_srv_opt)
 
-	# Upload progress panel (remote admin world upload)
-	_upload_prog_panel = PanelContainer.new()
-	_upload_prog_panel.visible = false
-	UiTheme.style_panel(_upload_prog_panel, Color(0.10, 0.24, 0.32, 0.85), UiTheme.COL_ACCENT, 8, 10, 7)
 	rv.add_child(_upload_prog_panel)
-	var upv := VBoxContainer.new()
-	upv.add_theme_constant_override("separation", 4)
-	_upload_prog_panel.add_child(upv)
-	_upload_prog_lbl = Label.new()
-	_upload_prog_lbl.text = "正在上传世界资源..."
-	_upload_prog_lbl.add_theme_font_size_override("font_size", 11)
-	_upload_prog_lbl.add_theme_color_override("font_color", Color("#9bf3ff"))
-	upv.add_child(_upload_prog_lbl)
-	_upload_prog_bar = ProgressBar.new()
-	_upload_prog_bar.min_value = 0.0
-	_upload_prog_bar.max_value = 100.0
-	_upload_prog_bar.custom_minimum_size = Vector2(0, 10)
-	upv.add_child(_upload_prog_bar)
 
 	rv.add_child(HSeparator.new())
 
@@ -515,9 +497,8 @@ func _bind_signals() -> void:
 		_render_servers()
 		_render_rooms()
 	)
-	state.world_upload_progress_updated.connect(func(ev: Dictionary) -> void:
-		_render_upload_progress(ev)
-	)
+	state.world_upload_progress_updated.connect(_upload_prog_panel.render)
+	_upload_prog_panel.render(state.world_upload_progress)
 	state.embedded_status_updated.connect(func(_st: Dictionary) -> void:
 		_render_embedded_status()
 		if _room_dlg != null and _room_dlg.visible:
@@ -838,32 +819,6 @@ func open_world_management(server_id: String = "") -> void:
 		_manage_server_id = _selected_server_id
 	_view_mode = "world_manage"
 	_render_rooms()
-
-
-func _render_upload_progress(ev: Dictionary) -> void:
-	if _upload_prog_panel == null:
-		return
-	var stage := str(ev.get("stage", "")).strip_edges()
-	var fname := str(ev.get("fileName", "")).strip_edges()
-	if stage.is_empty() and fname.is_empty():
-		_upload_prog_panel.visible = false
-		return
-	var sent := int(ev.get("sentBytes", 0))
-	var total := int(ev.get("totalBytes", 0))
-	var pct := float(ev.get("progress", 0.0)) * 100.0
-	if total > 0 and pct <= 0.0:
-		pct = clampf(float(sent) * 100.0 / float(total), 0.0, 100.0)
-	var stage_lbl := "准备上传"
-	match stage:
-		"asset":
-			stage_lbl = "上传主模型"
-		"glb":
-			stage_lbl = "上传配套 GLB"
-		"cover":
-			stage_lbl = "上传封面图"
-	_upload_prog_lbl.text = "%s · %s (%.0f%%)" % [stage_lbl, fname, pct]
-	_upload_prog_bar.value = clampf(pct, 2.0, 100.0)
-	_upload_prog_panel.visible = true
 
 
 func _can_manage_conn(c: Dictionary) -> bool:
@@ -3176,6 +3131,9 @@ func _on_world_dialog_confirmed() -> void:
 	else:
 		resp = await client.create_server_world(_world_editing_server_id, payload)
 	if not bool(resp.get("ok", false)):
+		if "已取消上传" in str(resp.get("error", "")):
+			status_feedback.emit("已取消上传", false)
+			return
 		status_feedback.emit("%s世界失败: %s" % ["保存" if is_edit else "添加", str(resp.get("error", ""))], true)
 		return
 	await client.get_server_rooms(_world_editing_server_id)

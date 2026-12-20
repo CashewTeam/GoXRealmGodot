@@ -1,6 +1,10 @@
 class_name BridgeTransport
 extends Node
 
+const DEFAULT_HTTP_TIMEOUT_SEC := 15.0
+const ASSET_DOWNLOAD_TIMEOUT_SEC := 600.0
+const ASSET_UPLOAD_TIMEOUT_SEC := 600.0
+
 signal transport_ready(base_url: String, token: String, pid: int)
 signal transport_error(message: String)
 signal ws_connected()
@@ -41,7 +45,8 @@ func request_json(
 	_method: HTTPClient.Method,
 	_path: String,
 	_body_data: Variant = null,
-	_extra_headers: PackedStringArray = PackedStringArray()
+	_extra_headers: PackedStringArray = PackedStringArray(),
+	_timeout_sec: float = DEFAULT_HTTP_TIMEOUT_SEC
 ) -> Dictionary:
 	return {"ok": false, "status": 0, "data": null, "raw_body": PackedByteArray(), "error": "not implemented"}
 
@@ -51,7 +56,8 @@ func request_raw(
 	_path: String,
 	_raw_body: PackedByteArray = PackedByteArray(),
 	_content_type: String = "application/octet-stream",
-	_extra_headers: PackedStringArray = PackedStringArray()
+	_extra_headers: PackedStringArray = PackedStringArray(),
+	_timeout_sec: float = DEFAULT_HTTP_TIMEOUT_SEC
 ) -> Dictionary:
 	return {"ok": false, "status": 0, "body": PackedByteArray(), "error": "not implemented"}
 

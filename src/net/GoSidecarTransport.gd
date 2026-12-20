@@ -317,7 +317,8 @@ func request_json(
 	method: HTTPClient.Method,
 	path: String,
 	body_data: Variant = null,
-	extra_headers: PackedStringArray = PackedStringArray()
+	extra_headers: PackedStringArray = PackedStringArray(),
+	timeout_sec: float = DEFAULT_HTTP_TIMEOUT_SEC
 ) -> Dictionary:
 	var raw := PackedByteArray()
 	var content_type := ""
@@ -325,7 +326,7 @@ func request_json(
 		raw = JSON.stringify(body_data).to_utf8_buffer()
 		content_type = "application/json"
 
-	var resp := await request_raw(method, path, raw, content_type, extra_headers)
+	var resp := await request_raw(method, path, raw, content_type, extra_headers, timeout_sec)
 	var raw_body: PackedByteArray = resp.get("body", PackedByteArray())
 	var text_body := raw_body.get_string_from_utf8()
 	var parsed: Variant = null
@@ -351,7 +352,8 @@ func request_raw(
 	path: String,
 	raw_body: PackedByteArray = PackedByteArray(),
 	content_type: String = "application/octet-stream",
-	extra_headers: PackedStringArray = PackedStringArray()
+	extra_headers: PackedStringArray = PackedStringArray(),
+	timeout_sec: float = DEFAULT_HTTP_TIMEOUT_SEC
 ) -> Dictionary:
 	if not _running or _base_url.is_empty():
 		return {"ok": false, "status": 0, "body": PackedByteArray(), "error": "sidecar transport not running"}
@@ -373,7 +375,7 @@ func request_raw(
 	# Thread::wait_to_finish() on the main thread when timeout fires, freezing UI.
 	req.use_threads = false
 	req.download_chunk_size = WS_BUFFER_BYTES
-	req.timeout = 15.0
+	req.timeout = timeout_sec
 	add_child(req)
 	var start_err := req.request_raw(url, headers, method, raw_body)
 	if start_err != OK:

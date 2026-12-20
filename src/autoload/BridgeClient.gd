@@ -43,6 +43,7 @@ signal bot_asr_rms(ev: Dictionary)
 signal server_connections_updated(connections: Array)
 signal server_rooms_updated(server_id: String, rooms: Array)
 signal server_worlds_updated(server_id: String, worlds: Array)
+signal avatar_upload_progress(ev: Dictionary)
 signal world_upload_progress(ev: Dictionary)
 signal friends_updated(friends: Array)
 signal presence_updated(presence: Dictionary)
@@ -54,6 +55,9 @@ signal browser_state_received(state: Dictionary)
 
 var transport: BridgeTransport = null
 var joining_room := false
+var avatar_upload_active := false
+var avatar_upload_status: Dictionary = {}
+var _world_upload_active := false
 var avatar_fetches := 0
 var player_id: int = 0
 
@@ -311,7 +315,13 @@ func _on_ws_text_received(text: String) -> void:
 			if state != null:
 				state.apply_server_worlds(wsid, warr)
 			server_worlds_updated.emit(wsid, warr)
+		"avatar_upload_progress":
+			if avatar_upload_active:
+				avatar_upload_status = data
+				avatar_upload_progress.emit(data)
 		"world_upload_progress":
+			if not _world_upload_active:
+				return
 			if state != null:
 				state.apply_world_upload_progress(data)
 			world_upload_progress.emit(data)
@@ -480,7 +490,11 @@ func select_model(model_id: String, wear_now: bool = false) -> Dictionary:
 	var path := "/bridge/models/" + model_id.uri_encode() + "/select"
 	if wear_now:
 		path += "?wear=1"
-	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, path)
+	var resp: Dictionary
+	if wear_now:
+		resp = await _request_avatar_upload(path)
+	else:
+		resp = await ensure_transport().request_json(HTTPClient.METHOD_POST, path)
 	if bool(resp.get("ok", false)) and _app_state() != null:
 		var data: Variant = resp.get("data")
 		_app_state().apply_profile_store(data)
@@ -562,26 +576,34 @@ func get_server_worlds(server_id: String) -> Dictionary:
 
 func create_server_world(server_id: String, payload: Dictionary) -> Dictionary:
 	var path := "/bridge/servers/%s/worlds" % server_id.uri_encode()
-	var resp := await ensure_transport().request_json(HTTPClient.METHOD_POST, path, payload)
-	if _app_state() != null:
-		_app_state().apply_world_upload_progress({})
-		if bool(resp.get("ok", false)):
-			var d: Variant = resp.get("data")
-			if typeof(d) == TYPE_DICTIONARY and (d as Dictionary).has("worlds"):
-				_app_state().apply_server_worlds(str((d as Dictionary).get("serverId", server_id)), (d as Dictionary).get("worlds", []))
-	return resp
+	return await _save_server_world(server_id, HTTPClient.METHOD_POST, path, payload)
 
 
 func update_server_world(server_id: String, world_id: String, payload: Dictionary) -> Dictionary:
 	var path := "/bridge/servers/%s/worlds/%s" % [server_id.uri_encode(), world_id.uri_encode()]
-	var resp := await ensure_transport().request_json(HTTPClient.METHOD_PUT, path, payload)
-	if _app_state() != null:
-		_app_state().apply_world_upload_progress({})
-		if bool(resp.get("ok", false)):
-			var d: Variant = resp.get("data")
-			if typeof(d) == TYPE_DICTIONARY and (d as Dictionary).has("worlds"):
-				_app_state().apply_server_worlds(str((d as Dictionary).get("serverId", server_id)), (d as Dictionary).get("worlds", []))
+	return await _save_server_world(server_id, HTTPClient.METHOD_PUT, path, payload)
+
+
+func _save_server_world(server_id: String, method: HTTPClient.Method, path: String, payload: Dictionary) -> Dictionary:
+	if _world_upload_active:
+		return {"ok": false, "error": "已有世界正在上传"}
+	_world_upload_active = true
+	var resp := await ensure_transport().request_json(
+		method, path, payload, PackedStringArray(), BridgeTransport.ASSET_UPLOAD_TIMEOUT_SEC
+	)
+	_world_upload_active = false
+	var state := _app_state()
+	if state != null:
+		state.apply_world_upload_progress({})
+		var data: Variant = resp.get("data")
+		if resp.get("ok", false) and data is Dictionary and data.has("worlds"):
+			state.apply_server_worlds(str(data.get("serverId", server_id)), data.get("worlds", []))
 	return resp
+
+
+func cancel_upload(server_id: String, stage: String) -> Dictionary:
+	var path := "/bridge/uploads/cancel?serverId=%s&stage=%s" % [server_id.uri_encode(), stage.uri_encode()]
+	return await ensure_transport().request_json(HTTPClient.METHOD_POST, path)
 
 
 func delete_server_world(server_id: String, world_id: String) -> Dictionary:
@@ -1082,26 +1104,51 @@ func update_player_role(target_player_id: int, uuid: String, is_admin: bool) -> 
 
 # --- Avatars ---
 
+func _request_avatar_upload(path: String, data: PackedByteArray = PackedByteArray()) -> Dictionary:
+	if avatar_upload_active:
+		return {"ok": false, "error": "已有角色正在上传"}
+	avatar_upload_active = true
+	var resp: Dictionary
+	if data.is_empty():
+		resp = await ensure_transport().request_json(
+			HTTPClient.METHOD_POST, path, null, PackedStringArray(), BridgeTransport.ASSET_UPLOAD_TIMEOUT_SEC
+		)
+	else:
+		var raw := await ensure_transport().request_raw(
+			HTTPClient.METHOD_POST, path, data, "application/octet-stream",
+			PackedStringArray(), BridgeTransport.ASSET_UPLOAD_TIMEOUT_SEC
+		)
+		var body: PackedByteArray = raw.get("body", PackedByteArray())
+		var parsed: Variant = null if body.is_empty() else JSON.parse_string(body.get_string_from_utf8())
+		resp = {"ok": raw.get("ok", false), "status": raw.get("status", 0), "data": parsed, "error": raw.get("error", "")}
+		if parsed is Dictionary and parsed.has("error"):
+			resp["error"] = parsed["error"]
+	avatar_upload_active = false
+	avatar_upload_status = {}
+	avatar_upload_progress.emit({})
+	return resp
+
+
 func upload_avatar(data: PackedByteArray, file_name: String) -> Dictionary:
 	var path := "/bridge/avatar/upload?name=" + file_name.uri_encode()
-	var raw_resp := await ensure_transport().request_raw(HTTPClient.METHOD_POST, path, data, "application/octet-stream")
-	var parsed: Variant = JSON.parse_string(raw_resp.get("body", PackedByteArray()).get_string_from_utf8())
-	var out := {"ok": bool(raw_resp.get("ok", false)), "status": int(raw_resp.get("status", 0)), "data": parsed, "error": str(raw_resp.get("error", ""))}
-	if bool(out["ok"]) and _app_state() != null and typeof(parsed) == TYPE_DICTIONARY:
-		var h := str(parsed.get("hash", ""))
-		if not h.is_empty():
-			_app_state().avatar_bytes_cache[h] = data
-	return out
+	var resp := await _request_avatar_upload(path, data)
+	if resp.get("ok", false) and _app_state() != null and resp.get("data") is Dictionary:
+		var hash_value := str(resp["data"].get("hash", ""))
+		if not hash_value.is_empty():
+			_app_state().avatar_bytes_cache[hash_value] = data
+	return resp
 
 
 func restore_saved_avatar() -> Dictionary:
-	return await ensure_transport().request_json(HTTPClient.METHOD_POST, "/bridge/avatar/restore")
+	return await _request_avatar_upload("/bridge/avatar/restore")
 
 
-func _request_avatar_data(path: String) -> Dictionary:
+func _request_avatar_data(path: String, timeout_sec: float) -> Dictionary:
 	avatar_fetches += 1
 	avatar_fetch_changed.emit()
-	var response := await ensure_transport().request_raw(HTTPClient.METHOD_GET, path, PackedByteArray(), "")
+	var response := await ensure_transport().request_raw(
+		HTTPClient.METHOD_GET, path, PackedByteArray(), "", PackedStringArray(), timeout_sec
+	)
 	avatar_fetches -= 1
 	avatar_fetch_changed.emit()
 	return response
@@ -1113,7 +1160,7 @@ func fetch_local_plain_avatar(plain_hash: String) -> Dictionary:
 	if state != null and state.avatar_bytes_cache.has(cache_key):
 		return {"ok": true, "status": 200, "body": state.avatar_bytes_cache[cache_key], "error": ""}
 	var path := "/bridge/avatar/local/" + plain_hash.uri_encode()
-	var resp := await _request_avatar_data(path)
+	var resp := await _request_avatar_data(path, BridgeTransport.DEFAULT_HTTP_TIMEOUT_SEC)
 	if bool(resp.get("ok", false)) and state != null:
 		state.avatar_bytes_cache[cache_key] = resp["body"]
 	return resp
@@ -1192,7 +1239,7 @@ func fetch_avatar(avatar_hash: String, encrypted: bool = false, iv: String = "")
 		query_parts.append("iv=" + iv.uri_encode())
 	if not query_parts.is_empty():
 		path += "?" + "&".join(query_parts)
-	var resp := await _request_avatar_data(path)
+	var resp := await _request_avatar_data(path, BridgeTransport.ASSET_DOWNLOAD_TIMEOUT_SEC)
 	if bool(resp.get("ok", false)) and state != null:
 		state.avatar_bytes_cache[cache_key] = resp["body"]
 	return resp
