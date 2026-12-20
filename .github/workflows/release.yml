@@ -135,11 +135,14 @@ jobs:
           mkdir ../packages
       - name: Export Windows desktop with WebView2 and bridge
         if: matrix.target == 'windows'
+        env:
+          PUBLIC_SERVERS_JSON: ${{ secrets.PUBLIC_SERVERS_JSON }}
         run: ./.github/scripts/windows.ps1
       - name: Export universal macOS app
         if: matrix.target == 'macos'
         env:
           VRMLAN_SERVER_DIR: ${{ github.workspace }}/server
+          PUBLIC_SERVERS_JSON: ${{ secrets.PUBLIC_SERVERS_JSON }}
         run: |
           bash scripts/build-macos.sh
           cp dist/GoXRealm-macOS.zip "$OUTPUT/GoXRealm-Godot-$TAG-macos-universal.zip"

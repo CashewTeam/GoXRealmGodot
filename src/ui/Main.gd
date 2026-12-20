@@ -624,6 +624,19 @@ static func _prepare_builtin_assets(report: Callable) -> Dictionary:
 	return {"paths": paths, "demos": demos}
 
 
+static func _desktop_public_servers_path() -> String:
+	var exe_dir := OS.get_executable_path().get_base_dir()
+	if OS.has_feature("windows"):
+		if OS.has_feature("editor"):
+			return ProjectSettings.globalize_path("res://quest/android/public_servers.debug.json")
+		if OS.is_debug_build():
+			return exe_dir.path_join("public_servers.debug.json")
+		return exe_dir.path_join("bin/public_servers.json")
+	if OS.has_feature("macos") and not OS.is_debug_build():
+		return exe_dir.get_base_dir().path_join("Resources/public_servers.json")
+	return ""
+
+
 func _boot_sidecar() -> void:
 	var client := get_node_or_null("/root/BridgeClient")
 	if client == null:
@@ -644,11 +657,9 @@ func _boot_sidecar() -> void:
 		opts["auto_password"] = str(_launch_args.get("password", ""))
 		opts["auto_room"] = int(_launch_args.get("room_id", 0))
 
-	if OS.has_feature("windows") and OS.is_debug_build() and not opts.get("start_in_bot_mode", false):
-		var public_path := OS.get_executable_path().get_base_dir().path_join("public_servers.debug.json")
-		if OS.has_feature("editor"):
-			public_path = ProjectSettings.globalize_path("res://quest/android/public_servers.debug.json")
-		if FileAccess.file_exists(public_path):
+	if not _is_quest and not opts.get("start_in_bot_mode", false):
+		var public_path := _desktop_public_servers_path()
+		if not public_path.is_empty() and FileAccess.file_exists(public_path):
 			opts["public_servers_path"] = public_path
 
 	# Resolve the first identity before the bridge starts background connections.

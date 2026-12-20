@@ -100,33 +100,7 @@ try {
 
     # Only the selected Android variant receives the packaged defaults.
     $serversPath = "$variant/assets/public_servers.json"
-    $serversText = if ($Release) {
-        if ($env:PUBLIC_SERVERS_JSON) { $env:PUBLIC_SERVERS_JSON } else { '[]' }
-    } else {
-        [IO.File]::ReadAllText("$root/quest/android/public_servers.debug.json")
-    }
-    Remove-Item Env:PUBLIC_SERVERS_JSON -ErrorAction SilentlyContinue
-    try {
-        if (!$serversText.TrimStart().StartsWith('[')) { throw 'Expected an array' }
-        foreach ($entry in (ConvertFrom-Json -InputObject $serversText -ErrorAction Stop)) {
-            $ip = $null
-            if ($entry.ip -isnot [string]) { throw 'Invalid host' }
-            $serverHost = $entry.ip.Trim().ToLowerInvariant()
-            # Match the Go public server parser without performing DNS lookups.
-            $isDomain = $serverHost.Length -le 253 -and
-                $serverHost -cmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$'
-            $isIp = [Net.IPAddress]::TryParse($serverHost, [ref]$ip) -and
-                ($serverHost -ceq $ip.ToString() -or $serverHost -cmatch '^[0-9a-f:.]*:[0-9a-f:.]*$')
-            if ((!$isIp -and !$isDomain) -or
-                $entry.port -isnot [long] -or $entry.port -lt 1 -or $entry.port -gt 65535 -or
-                $entry.password -isnot [string] -or ($null -ne $entry.name -and $entry.name -isnot [string])) {
-                throw 'Invalid entry'
-            }
-        }
-    } catch {
-        throw 'Invalid public server configuration. Expected an array with ip, numeric port and string password.'
-    }
-    [IO.File]::WriteAllText($serversPath, $serversText, [Text.UTF8Encoding]::new($false))
+    & "$PSScriptRoot/write-public-servers.ps1" -Destination $serversPath -DebugServers:(!$Release)
 
     # Ensure androidx.webkit is present for QuestBridge WebView desktop Client Hints & document-start JS.
     $gradleFile = "$build\build.gradle"
