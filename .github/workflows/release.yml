@@ -1,0 +1,188 @@
+name: Release Godot
+on:
+  workflow_dispatch:
+    inputs:
+      windows:
+        description: '构建 Windows x64'
+        type: boolean
+        default: true
+      macos:
+        description: '构建 macOS Universal'
+        type: boolean
+        default: true
+      quest:
+        description: '构建 Quest ARM64（正式签名）'
+        type: boolean
+        default: true
+      tag:
+        description: 'Release tag（可选，如 v1.2.0，留空仅构建）'
+        type: string
+        default: ''
+      server_ref:
+        description: 'GoXRealm 桥接源码的分支、标签或提交 SHA'
+        type: string
+        required: true
+        default: main
+      quest_version_code:
+        description: 'Quest versionCode，留空使用工作流运行序号 + 4'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      platforms: ${{ steps.platforms.outputs.selected }}
+      server_sha: ${{ steps.server.outputs.commit }}
+    steps:
+      - name: Select platforms
+        id: platforms
+        shell: python
+        env:
+          INPUTS: ${{ toJSON(inputs) }}
+        run: |
+          import json
+          import os
+
+          inputs = json.loads(os.environ["INPUTS"])
+          selected = [key for key in ("windows", "macos", "quest") if inputs[key]]
+          if not selected:
+              raise SystemExit("请至少选择一个构建平台")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("selected=" + json.dumps(selected), file=output)
+
+      - name: Validate version
+        if: inputs.tag != ''
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$ || "$TAG" == *..* || "$TAG" == *. ]]; then
+            echo "::error::Expected v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
+            echo "::error::Tag $TAG already exists"
+            exit 1
+          fi
+
+      - name: Check signing configuration
+        if: inputs.quest
+        env:
+          READY: ${{ secrets.SIGN_KEYSTORE_BASE64 != '' && secrets.KEYSTORE_PASSWORD != '' && secrets.KEY_ALIAS != '' && secrets.KEY_PASSWORD != '' }}
+        run: |
+          if [[ "$READY" != true ]]; then
+            echo "::error::Configure Quest signing secrets or uncheck Quest"
+            exit 1
+          fi
+      - name: Resolve one bridge revision for all platforms
+        uses: actions/checkout@v6
+        id: server
+        with:
+          repository: CashewTeam/GoXRealm
+          ref: ${{ inputs.server_ref }}
+          token: ${{ secrets.SERVER_READ_TOKEN || github.token }}
+          persist-credentials: false
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.prepare.outputs.platforms) }}
+    runs-on: ${{ matrix.target == 'macos' && 'macos-15' || 'windows-latest' }}
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag || format('build-{0}', github.run_number) }}
+      OUTPUT: ${{ github.workspace }}/packages
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: client
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: CashewTeam/GoXRealm
+          path: server
+          ref: ${{ needs.prepare.outputs.server_sha }}
+          token: ${{ secrets.SERVER_READ_TOKEN || github.token }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v5
+        if: matrix.target == 'quest'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Godot 4.8 and export template
+        run: |
+          python .github/scripts/install_godot.py ${{ matrix.target }}
+          mkdir ../packages
+      - name: Export Windows desktop with WebView2 and bridge
+        if: matrix.target == 'windows'
+        run: ./.github/scripts/windows.ps1
+      - name: Export universal macOS app
+        if: matrix.target == 'macos'
+        env:
+          VRMLAN_SERVER_DIR: ${{ github.workspace }}/server
+        run: |
+          bash scripts/build-macos.sh
+          cp dist/GoXRealm-macOS.zip "$OUTPUT/GoXRealm-Godot-$TAG-macos-universal.zip"
+      - name: Build Quest bridge and prepare Android SDK
+        if: matrix.target == 'quest'
+        env:
+          VERSION_CODE: ${{ inputs.quest_version_code }}
+        run: ./.github/scripts/prepare-quest.ps1
+      - name: Sign and verify Quest release
+        if: matrix.target == 'quest'
+        env:
+          SIGN_KEYSTORE_BASE64: ${{ secrets.SIGN_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./.github/scripts/sign-quest.ps1
+      - uses: actions/upload-artifact@v6
+        with:
+          name: package-${{ matrix.target }}
+          path: packages/*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [prepare, build]
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: packages
+      - name: Publish GitHub Release
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SERVER_SHA: ${{ needs.prepare.outputs.server_sha }}
+        run: |
+          sha256sum * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --notes "GoXRealm bridge: $SERVER_SHA" --title "$TAG" --generate-notes ./*

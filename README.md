@@ -88,6 +88,30 @@ xattr -dr com.apple.quarantine "/Applications/GoXRealm.app"
 
 ## 从源码构建与运行
 
+### 手动发布 GitHub Release
+
+将 [发布工作流](.github/workflows/release.yml) 推送到默认分支后，在 **Actions → Release Godot → Run workflow** 选择可信分支和至少一个平台。推送代码和标签不会启动发布。
+
+- `Release tag` 留空时仅构建，在运行页下载 Artifacts。填写新标签（如 `v1.2.0`）后，所有选中平台构建成功时自动发布正式 Release，附带 SHA256SUMS.txt。已有标签不会被覆盖。
+- `server_ref` 指定 [GoXRealm](https://github.com/CashewTeam/GoXRealm) 的分支、标签或提交 SHA。默认使用 `main`，所有平台使用同一次解析的提交。建议先推送配套的服务端改动，正式发布时填入该提交 SHA。私有仓库需添加仅具有该仓库 Contents 读取权限的 `SERVER_READ_TOKEN`。
+- Windows x64、macOS 通用版和 Quest ARM64 默认全选，可单独勾选。Windows 包含 WebView2 加载器和 Go 桥接程序，macOS 沿用本地临时签名，未经 Apple 公证。取消勾选 Quest 可跳过签名配置。
+- 在 **Settings → Secrets and variables → Actions** 配置下列仓库机密。Quest 开启时缺少任一签名项都会停止发布。只在可信代码上运行签名流程。
+
+| Secret | 内容 |
+| --- | --- |
+| `SIGN_KEYSTORE_BASE64` | Quest 原正式签名 JKS 的 Base64 文本，保留原签名才能覆盖升级 |
+| `KEYSTORE_PASSWORD` | 密钥库密码 |
+| `KEY_ALIAS` | 密钥别名 |
+| `KEY_PASSWORD` | 私钥密码，即使与密钥库密码相同也需填写 |
+
+可用 PowerShell 将密钥库编码到剪贴板，不要将密钥库或编码内容提交到 Git。
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\secure\release.keystore")) | Set-Clipboard
+```
+
+Quest 的 `versionName` 取标签去掉开头的 v，未填标签时使用 `build-运行序号`。`quest_version_code` 留空时取本工作流的运行序号加 4，手动指定时须高于已分发版本。该值只修改 CI 副本。
+
 ### macOS 桌面版
 
 构建时安装 Godot 4.8-stable 和对应的 macOS 导出模板、Go 1.27.3 以及 Xcode Command Line Tools。将 `VRMLanServer` 与本仓库放在同一父目录，在本仓库根目录执行
