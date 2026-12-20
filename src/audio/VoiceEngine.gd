@@ -6,6 +6,7 @@ const OscVmcCodec = preload("res://src/avatar/OscVmcCodec.gd")
 const VOICE_SAMPLE_RATE: int = 16000
 const VOICE_FRAME_SAMPLES: int = 320 # 20ms at 16kHz
 const VOICE_FRAME_BYTES: int = 640
+const MAX_CAPTURE_AGE_MS := 80
 const DEFAULT_VAD_THRESHOLD: float = 0.018
 const VAD_HANGOVER_FRAMES: int = 13 # ~260ms hangover
 const JITTER_PREBUFFER_FRAMES: int = 2 # 40ms jitter buffer
@@ -486,9 +487,17 @@ func _process(_delta: float) -> void:
 	if mic_active and _capture_effect != null:
 		var avail := _capture_effect.get_frames_available()
 		if avail > 0:
+			var mix_rate := AudioServer.get_mix_rate()
+			var max_frames := int(mix_rate * MAX_CAPTURE_AGE_MS / 1000.0)
+			# A stalled render thread must not replay stale speech in a burst.
+			if avail > max_frames:
+				_capture_effect.get_buffer(avail - max_frames)
+				_capture_buf.clear()
+				_resample_read_pos = 0.0
+				avail = max_frames
 			var captured := _capture_effect.get_buffer(avail)
 			if not captured.is_empty():
-				push_capture_frames(captured, AudioServer.get_mix_rate())
+				push_capture_frames(captured, mix_rate)
 
 	if loopback_test:
 		_drain_loopback()
