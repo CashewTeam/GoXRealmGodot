@@ -50,7 +50,7 @@ const STANDARD_RESOLUTIONS := [
 static func default_settings() -> Dictionary:
 	var settings := DEFAULT_SETTINGS.duplicate(true)
 	if OS.has_feature("quest"):
-		settings["max_fps"] = 90
+		settings["max_fps"] = 72
 	return settings
 
 
