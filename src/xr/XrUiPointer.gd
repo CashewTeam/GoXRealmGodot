@@ -37,7 +37,6 @@ const GRIP_DRAG_RELEASE: float = 0.55
 const GRIP_DRAG_MIN_DIST_M: float = 0.75
 const GRIP_DRAG_MAX_DIST_M: float = 2.50
 const RETICLE_SURFACE_OFFSET_M: float = 0.003
-const MAX_RAY_LENGTH_M: float = 4.0
 const IDLE_RAY_LENGTH_M: float = 1.2
 const SCROLL_SPEED_MULTIPLIER: float = 18.0
 
@@ -206,7 +205,7 @@ func _raycast_panels(origin: Vector3, forward: Vector3, active_panels: Array) ->
 	for item: Variant in active_panels:
 		if item is XrSpatialUiPanelScript:
 			var panel := item as XrSpatialUiPanelScript
-			var hit := panel.intersect_ray(origin, forward, MAX_RAY_LENGTH_M, false)
+			var hit := panel.intersect_ray(origin, forward, panel.pointer_range_m, false)
 			if not hit.is_empty():
 				var d := float(hit.get("distance", INF))
 				if d < best_dist:
@@ -378,7 +377,7 @@ func update_from_tracking(frame: Dictionary, panels: Array, dt: float) -> Dictio
 		var held := input_mode == _drag_input and pressed
 		if _drag_input == "grip":
 			held = input_mode == "controller" and grip_value >= GRIP_DRAG_RELEASE
-		if not held or _grip_drag_panel not in active_panels:
+		if not held or _grip_drag_panel not in active_panels or not _grip_drag_panel.manually_positioned:
 			_grip_drag_panel = null
 			_grip_drag_side = ""
 		else:

@@ -5,6 +5,7 @@ extends Node3D
 ## with a dedicated Area3D collider on collision_layer = 1 << 15.
 
 const UI_COLLISION_LAYER: int = 1 << 15
+const DEFAULT_POINTER_RANGE_M := 4.0
 const CLICK_DRAG_DEADZONE_PX: float = 14.0
 const HAND_SCROLL_DEADZONE_PX: float = 24.0
 const HAND_SCROLL_PIXELS_PER_NOTCH: float = 28.0
@@ -15,6 +16,7 @@ const MIN_FLICK_SPEED := 260.0 # Logical panel pixels per second.
 signal hand_scroll_released(velocity_y: float)
 
 var grip_repositionable: bool = false
+var pointer_range_m := DEFAULT_POINTER_RANGE_M
 var drag_target: XrSpatialUiPanel = null
 ## A touch surface handles its own pinch drags instead of emulated mouse wheels.
 var hand_touch_control: Control = null
@@ -311,7 +313,7 @@ func world_point_to_viewport(world_pt: Vector3) -> Vector2:
 func intersect_ray(
 	ray_origin: Vector3,
 	ray_dir: Vector3,
-	max_distance: float = 4.0,
+	max_distance: float = DEFAULT_POINTER_RANGE_M,
 	allow_backface: bool = false
 ) -> Dictionary:
 	_ensure_nodes()

@@ -488,7 +488,8 @@ func _sync_keyboard() -> void:
 		var b_chrome: XrSpatialUiPanelScript = _browser_panel.get_chrome_panel()
 		if b_chrome != null:
 			field = _focused_field(b_chrome)
-			if field != null:
+			# The cinema screen is across the room. Use the nearby typing position.
+			if field != null and not (_browser_panel.has_method("is_cinema_docked") and _browser_panel.is_cinema_docked()):
 				host_panel = b_chrome
 	if field == null:
 		field = _focused_field(_deck_panel)
@@ -505,7 +506,7 @@ func _sync_keyboard() -> void:
 			_keyboard_panel.transform = host_panel.transform.translated_local(offset)
 		_keyboard_panel.rotate_object_local(Vector3.RIGHT, deg_to_rad(-32.0))
 	elif host_panel == null and _keyboard.target != field:
-		# Keep the chat keyboard still while the user moves their wrist.
+		# Keep the keyboard still after placing it in front of the user.
 		_keyboard_panel.manually_positioned = false
 		var yaw := Basis(Vector3.UP, _last_hmd_rot.get_euler().y)
 		_keyboard_panel.global_position = _last_hmd_pos + yaw * Vector3(0, -0.42, -0.94)

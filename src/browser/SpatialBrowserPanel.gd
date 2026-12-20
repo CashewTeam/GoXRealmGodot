@@ -6,7 +6,8 @@ extends Node3D
 ##   * Real 3D world-fixed panel placed at eye level facing the player, staying fixed in world space
 ##     as the player walks/looks around.
 ##   * True 1920x1080 (1080p) WebView rendering directly on an opaque anisotropic 3D quad right
-##     behind the HiDPI (1920x1200) transparent Chrome panel.
+##     behind the HiDPI (1920x1080) transparent Chrome panel.
+##   * Windowed fullscreen reuses the same WebView and control viewport on a 2D canvas.
 ##   * Desktop mouse 3D raycast interaction (hover, click, wheel, keyboard forwarding) +
 ##     draggable bottom 3D handle (mouse move repositions & faces camera; scroll wheel adjusts distance)
 ##     + "放到面前" recenter button.
@@ -24,10 +25,10 @@ const NativeWebViewAdapterScript = preload("res://src/browser/NativeWebViewAdapt
 const BrowserSyncControllerScript = preload("res://src/browser/BrowserSyncController.gd")
 const BrowserChromeUiScript = preload("res://src/browser/BrowserChromeUi.gd")
 
-const PANEL_PIXEL_SIZE: Vector2i = Vector2i(1280, 800)
-const PANEL_TEXTURE_SCALE: float = 1.5 # Rasterizes Chrome at 1920x1200 HiDPI
-const PANEL_PHYSICAL_SIZE_XR: Vector2 = Vector2(1.44, 0.90)
-const PANEL_PHYSICAL_SIZE_DESKTOP: Vector2 = Vector2(1.92, 1.20)
+const PANEL_PIXEL_SIZE: Vector2i = Vector2i(1280, 720)
+const PANEL_TEXTURE_SCALE: float = 1.5
+const PANEL_PHYSICAL_SIZE_XR: Vector2 = Vector2(1.44, 0.81)
+const PANEL_PHYSICAL_SIZE_DESKTOP: Vector2 = Vector2(1.92, 1.08)
 const WEB_PIXEL_SIZE_DESKTOP: Vector2i = Vector2i(1920, 1080)
 const WEB_PIXEL_SIZE_QUEST: Vector2i = Vector2i(1280, 720)
 const WEB_PIXEL_SIZE: Vector2i = WEB_PIXEL_SIZE_DESKTOP
@@ -42,12 +43,15 @@ const DESKTOP_DRAG_WHEEL_STEP_M: float = 0.25
 const DESKTOP_PAN_METERS_PER_PIXEL := 0.003
 const DESKTOP_MIN_SCALE := 0.5
 const DESKTOP_MAX_SCALE := 2.5
+const CINEMA_SCREEN_OFFSET_M := 0.015
+const CINEMA_POINTER_RANGE_M := 14.0
 # WKWebView schedules snapshots itself, so collect finished frames on every tick.
 static var _poll_frame_interval_sec := 0.0 if OS.has_feature("macos") else 1.0 / 33.0
 const MAX_ANDROID_SURFACE_ATTEMPTS: int = 12
 
 signal open_state_changed(is_open: bool)
 signal desktop_input_blocking_changed(blocking: bool)
+signal desktop_fullscreen_changed(enabled: bool)
 signal crosshair_hover_changed(target: String) # "" | "browser" | "handle"
 
 var sync_ctrl: BrowserSyncControllerScript = BrowserSyncControllerScript.new()
@@ -56,6 +60,14 @@ var chrome_ui: BrowserChromeUiScript = null
 
 var _chrome_panel: XrSpatialUiPanelScript = null
 var _drag_handle: XrSpatialUiPanelScript = null
+var _fullscreen_layer: CanvasLayer
+var _fullscreen_surface: TextureRect
+var _cinema_room_id := -1
+var _cinema_docked := false
+var _cinema_auto_open_suppressed := false
+var _cinema_pose := Transform3D.IDENTITY
+var _cinema_size := Vector2.ZERO
+var _cinema_open_timer: Timer
 
 var _web_layer: OpenXRCompositionLayerQuad = null
 var _web_layer_viewport: SubViewport = null
@@ -208,6 +220,15 @@ func _init() -> void:
 
 func _ready() -> void:
 	_ensure_nodes()
+	chrome_ui.set_display_mode(not _xr_mode, false)
+	_cinema_open_timer = Timer.new()
+	_cinema_open_timer.one_shot = true
+	_cinema_open_timer.wait_time = 0.35
+	_cinema_open_timer.timeout.connect(func() -> void:
+		if _cinema_docked and not _is_open:
+			open_browser()
+	)
+	add_child(_cinema_open_timer)
 	_bind_bridge_and_state()
 	set_process(true)
 	set_process_input(true)
@@ -232,6 +253,8 @@ func _notification(what: int) -> void:
 
 
 func _active_physical_size() -> Vector2:
+	if _cinema_docked:
+		return _cinema_size
 	return PANEL_PHYSICAL_SIZE_XR if _xr_mode else PANEL_PHYSICAL_SIZE_DESKTOP * _desktop_scale
 
 
@@ -256,7 +279,7 @@ func _ensure_nodes() -> void:
 	_drag_handle = _build_drag_handle(_chrome_panel, "BrowserDragHandle")
 
 	_web_fallback_quad = QuadMesh.new()
-	_web_fallback_quad.size = Vector2(phys_size.x, phys_size.y * 0.86)
+	_web_fallback_quad.size = phys_size
 	_web_fallback_mat = StandardMaterial3D.new()
 	_web_fallback_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_web_fallback_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
@@ -281,6 +304,8 @@ func _ensure_nodes() -> void:
 	chrome_ui.url_submitted.connect(_on_url_submitted)
 	chrome_ui.take_control_pressed.connect(_on_take_control_pressed)
 	chrome_ui.recenter_pressed.connect(_on_recenter_pressed)
+	chrome_ui.cinema_dock_pressed.connect(_toggle_cinema_dock)
+	chrome_ui.fullscreen_pressed.connect(func() -> void: set_desktop_fullscreen(not is_desktop_fullscreen()))
 	chrome_ui.close_pressed.connect(close_browser)
 	chrome_ui.play_pause_pressed.connect(_on_play_pause_pressed)
 	chrome_ui.seek_requested.connect(_on_seek_requested)
@@ -361,12 +386,67 @@ func set_recenter_pose_provider(provider: Callable) -> void:
 	_recenter_pose_provider = provider
 
 
+func is_cinema_docked() -> bool:
+	return _cinema_docked
+
+
+func set_cinema_screen(screen: MeshInstance3D, room_id: int = -1) -> void:
+	if screen == null:
+		if _cinema_room_id == -1:
+			return
+		_cinema_open_timer.stop()
+		_cinema_room_id = -1
+		_apply_cinema_dock(false)
+		return
+
+	# Follow the actual GLB surface, including the room's YXZ rotation.
+	var bounds := screen.get_aabb()
+	var scale_m := screen.global_basis.get_scale().abs()
+	_cinema_size = Vector2(bounds.size.x * scale_m.x, bounds.size.y * scale_m.y)
+	var facing := screen.global_basis.orthonormalized()
+	_cinema_pose = Transform3D(facing, screen.to_global(bounds.get_center()) + facing.z * CINEMA_SCREEN_OFFSET_M)
+	var entering := room_id != _cinema_room_id
+	_cinema_room_id = room_id
+	if entering or _cinema_docked:
+		_apply_cinema_dock(true)
+	# Only schedule on entry. World refreshes must respect a manual close or pop-out.
+	if entering and not _is_open and not _cinema_auto_open_suppressed:
+		_cinema_open_timer.start()
+
+
+func _toggle_cinema_dock() -> void:
+	if _cinema_room_id != -1 and not is_desktop_fullscreen():
+		_apply_cinema_dock(not _cinema_docked)
+
+
+func _apply_cinema_dock(docked: bool) -> void:
+	var was_docked := _cinema_docked
+	_cinema_docked = docked
+	chrome_ui.set_cinema_mode(_cinema_room_id != -1, docked)
+	if not docked and not was_docked:
+		return
+	_end_desktop_drag()
+	_clear_desktop_hover()
+	_chrome_panel.grip_repositionable = not docked
+	_chrome_panel.manually_positioned = false
+	_chrome_panel.pointer_range_m = CINEMA_POINTER_RANGE_M if docked else XrSpatialUiPanelScript.DEFAULT_POINTER_RANGE_M
+	_chrome_panel.configure(PANEL_PIXEL_SIZE, _active_physical_size(), PANEL_TEXTURE_SCALE)
+	_update_handle_position()
+	if docked:
+		_chrome_panel.global_transform = _cinema_pose
+	elif _is_open:
+		_recenter_from_current_view()
+	_sync_panel_visibility()
+
+
 func get_web_pixel_size() -> Vector2i:
 	return _active_web_pixel_size()
 
 
 func set_xr_mode(enabled: bool, origin: XROrigin3D = null, chrome_order: int = -4) -> void:
 	_ensure_nodes()
+	if enabled:
+		set_desktop_fullscreen(false)
 	_xr_mode = enabled
 	if origin != null:
 		_openxr_origin = origin
@@ -377,7 +457,9 @@ func set_xr_mode(enabled: bool, origin: XROrigin3D = null, chrome_order: int = -
 
 	_chrome_panel.configure(PANEL_PIXEL_SIZE, _active_physical_size(), PANEL_TEXTURE_SCALE)
 	_update_handle_position()
-	chrome_ui.set_xr_transparent_content(true)
+	chrome_ui.set_xr_transparent_content(not is_desktop_fullscreen())
+	if chrome_ui.is_node_ready():
+		chrome_ui.set_display_mode(not enabled, is_desktop_fullscreen())
 	if _chrome_panel.get_mounted_control() != chrome_ui:
 		_chrome_panel.mount_control(chrome_ui)
 	if OS.has_feature("quest") and chrome_ui.get_url_line_edit() != null:
@@ -484,6 +566,8 @@ func _ensure_web_layer_viewport(web_px: Vector2i) -> void:
 
 func open_browser(eye_pos: Vector3 = Vector3.ZERO, eye_rot: Quaternion = Quaternion.IDENTITY, place_in_front: bool = true) -> void:
 	_ensure_nodes()
+	_cinema_open_timer.stop()
+	_cinema_auto_open_suppressed = false
 	_bind_bridge_and_state()
 	var state := get_node_or_null("/root/AppState")
 	if state != null:
@@ -493,7 +577,7 @@ func open_browser(eye_pos: Vector3 = Vector3.ZERO, eye_rot: Quaternion = Quatern
 	_is_open = true
 	_ensure_adapter()
 
-	if place_in_front:
+	if place_in_front and not _cinema_docked:
 		if eye_pos != Vector3.ZERO:
 			recenter_in_world(eye_pos, eye_rot)
 		else:
@@ -505,6 +589,7 @@ func open_browser(eye_pos: Vector3 = Vector3.ZERO, eye_rot: Quaternion = Quatern
 	chrome_ui.set_local_volume_percent(sync_ctrl.local_volume_percent)
 	_apply_sync_directive(directive)
 	if not was_open:
+		chrome_ui.reset_controls()
 		open_state_changed.emit(true)
 	_emit_desktop_blocking_if_changed()
 
@@ -512,7 +597,9 @@ func open_browser(eye_pos: Vector3 = Vector3.ZERO, eye_rot: Quaternion = Quatern
 func close_browser() -> void:
 	if not _is_open:
 		return
+	_cinema_auto_open_suppressed = true
 	_is_open = false
+	set_desktop_fullscreen(false)
 	_end_desktop_drag()
 	_clear_desktop_hover()
 	chrome_ui.hide_volume_popup()
@@ -534,6 +621,7 @@ func toggle_browser(eye_pos: Vector3 = Vector3.ZERO, eye_rot: Quaternion = Quate
 func cleanup_on_room_leave() -> void:
 	if _is_open:
 		_is_open = false
+		set_desktop_fullscreen(false)
 		_end_desktop_drag()
 		_clear_desktop_hover()
 		chrome_ui.hide_volume_popup()
@@ -542,6 +630,8 @@ func cleanup_on_room_leave() -> void:
 		_sync_panel_visibility()
 		open_state_changed.emit(false)
 		_emit_desktop_blocking_if_changed()
+	set_cinema_screen(null)
+	_cinema_auto_open_suppressed = false
 	sync_ctrl.reset_room_state()
 
 
@@ -553,6 +643,48 @@ func is_desktop_open() -> bool:
 	return _is_open and not _xr_mode
 
 
+func is_desktop_fullscreen() -> bool:
+	return _fullscreen_layer != null and _fullscreen_layer.visible
+
+
+func _build_fullscreen_layer() -> void:
+	_fullscreen_layer = CanvasLayer.new()
+	_fullscreen_layer.name = "BrowserFullscreen"
+	_fullscreen_layer.layer = 100
+	add_child(_fullscreen_layer)
+	var background := ColorRect.new()
+	background.color = Color.BLACK
+	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_fullscreen_layer.add_child(background)
+	var fit := AspectRatioContainer.new()
+	fit.ratio = float(PANEL_PIXEL_SIZE.x) / PANEL_PIXEL_SIZE.y
+	fit.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	background.add_child(fit)
+	_fullscreen_surface = TextureRect.new()
+	_fullscreen_surface.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_fullscreen_surface.texture = _chrome_panel.get_sub_viewport().get_texture()
+	fit.add_child(_fullscreen_surface)
+
+
+func set_desktop_fullscreen(enabled: bool) -> void:
+	if enabled == is_desktop_fullscreen() or (enabled and not is_desktop_open()):
+		return
+	_end_desktop_drag()
+	_clear_desktop_hover()
+	chrome_ui.clear_all_focus()
+	_clear_web_text_input_focus()
+	if _fullscreen_layer == null:
+		_build_fullscreen_layer()
+	_fullscreen_layer.visible = enabled
+	chrome_ui.set_display_mode(true, enabled)
+	chrome_ui.set_xr_transparent_content(not enabled)
+	if adapter != null:
+		adapter.set_windowed_playback(enabled)
+	_sync_panel_visibility()
+	_emit_desktop_blocking_if_changed()
+	desktop_fullscreen_changed.emit(enabled)
+
+
 func is_desktop_dragging() -> bool:
 	return _is_open and not _xr_mode and _desktop_dragging
 
@@ -560,6 +692,8 @@ func is_desktop_dragging() -> bool:
 func is_desktop_input_blocking() -> bool:
 	if not _is_open or _xr_mode:
 		return false
+	if is_desktop_fullscreen():
+		return true
 	if _is_mouse_captured():
 		return (chrome_ui != null and chrome_ui.is_url_focused()) or _web_text_input_focused
 	return _desktop_dragging or (chrome_ui != null and chrome_ui.has_any_input_focus()) or _web_text_input_focused
@@ -606,6 +740,8 @@ func recenter_in_xr(hmd_pos: Vector3, hmd_rot: Quaternion) -> void:
 
 
 func recenter_in_world(eye_pos: Vector3, eye_rot: Quaternion, distance_m: float = -1.0) -> void:
+	if _cinema_docked:
+		return
 	_ensure_nodes()
 	var dist := distance_m if distance_m > 0.0 else (DEFAULT_OPEN_DISTANCE_XR_M if _xr_mode else DEFAULT_OPEN_DISTANCE_DESKTOP_M)
 	var fwd := eye_rot.normalized() * Vector3(0.0, 0.0, -1.0)
@@ -702,11 +838,14 @@ func _dispose_adapter() -> void:
 
 
 func _sync_panel_visibility() -> void:
-	var active := _is_open
+	var active := _is_open and not is_desktop_fullscreen()
 	if _chrome_panel != null:
 		_chrome_panel.visible = active
+		if is_desktop_fullscreen():
+			# Keep drawing the shared controls even though the spatial mesh is hidden.
+			_chrome_panel.get_sub_viewport().render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	if _drag_handle != null:
-		_drag_handle.visible = active
+		_drag_handle.visible = active and not _cinema_docked
 	var use_openxr_web := _xr_mode and is_instance_valid(_web_layer)
 	var chrome_has_xr_layer := _chrome_panel != null and _chrome_panel.is_openxr_layer_active()
 	if is_instance_valid(_web_layer):
@@ -741,7 +880,7 @@ func _sync_web_layer_transform() -> void:
 		return
 	if not _chrome_panel.is_visible_in_tree():
 		return
-	var rect := chrome_ui.get_content_rect_px() if chrome_ui != null else Rect2(0, 56, 1280, 744)
+	var rect := chrome_ui.get_content_rect_px() if chrome_ui != null else Rect2(Vector2.ZERO, PANEL_PIXEL_SIZE)
 	var sub := compute_web_subquad_local_layout(_active_physical_size(), PANEL_PIXEL_SIZE, rect)
 	var offset: Vector3 = sub["local_offset"]
 	_web_layer.global_transform = _chrome_panel.global_transform.translated_local(offset)
@@ -776,7 +915,7 @@ func _run_browser_control_loop(initial_payload: Dictionary) -> void:
 func _process(delta: float) -> void:
 	if not _is_open:
 		return
-	if not _xr_mode:
+	if not _xr_mode and not is_desktop_fullscreen():
 		var mouse_captured := _is_mouse_captured()
 		if mouse_captured != _last_mouse_captured:
 			_last_mouse_captured = mouse_captured
@@ -847,6 +986,9 @@ func _input(event: InputEvent) -> void:
 		return
 	if not _is_open or _xr_mode or not is_inside_tree():
 		return
+	if is_desktop_fullscreen():
+		_handle_fullscreen_input(event)
+		return
 	if DisplayServer.get_name() == "headless":
 		return
 	if desktop_ray_suppressed:
@@ -892,6 +1034,27 @@ func _input(event: InputEvent) -> void:
 		_handle_desktop_mouse_button(mb, ray_screen_pos, mouse_captured)
 
 
+func _handle_fullscreen_input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		if event.keycode == KEY_ESCAPE:
+			if event.pressed and not event.echo:
+				set_desktop_fullscreen(false)
+		else:
+			_handle_desktop_key_event(event)
+	elif event is InputEventMouse or event is InputEventGesture:
+		var rect := _fullscreen_surface.get_global_rect()
+		if rect.has_area():
+			# Match the letterboxed canvas, including after a game window resize.
+			var local := event.duplicate()
+			local.position = (event.position - rect.position) * Vector2(PANEL_PIXEL_SIZE) / rect.size
+			if local is InputEventMouse:
+				local.global_position = local.position
+			_push_to_chrome_viewport(local)
+	else:
+		return
+	get_viewport().set_input_as_handled()
+
+
 func _handle_desktop_gesture(gesture: InputEventGesture, screen_pos: Vector2) -> void:
 	var cam := _get_desktop_camera()
 	if cam == null:
@@ -931,6 +1094,8 @@ func _move_handle_along_ray(dir: Vector3, distance: float, step: float) -> void:
 
 
 func _resize_desktop_panel(factor: float, local_hit: Vector3, on_handle: bool) -> void:
+	if _cinema_docked:
+		return
 	var previous := _desktop_scale
 	_desktop_scale = clampf(previous * factor, DESKTOP_MIN_SCALE, DESKTOP_MAX_SCALE)
 	if _desktop_scale == previous:
@@ -999,10 +1164,7 @@ func _update_desktop_pointer_at_screen_pos(screen_pos: Vector2, mask: int, is_cr
 	if not handle_hit.is_empty():
 		_desktop_hovered_handle = true
 		if _desktop_hovered_chrome:
-			_chrome_panel.clear_hover()
-			_desktop_hovered_chrome = false
-			_last_chrome_vp_pos = Vector2(-999.0, -999.0)
-			_last_chrome_mask = -1
+			_leave_desktop_chrome()
 		_drag_handle.dispatch_pointer(handle_hit["position"], false, false, false, 0.0, false)
 		_set_crosshair_hover_target("handle" if is_crosshair else "")
 		return
@@ -1030,11 +1192,16 @@ func _update_desktop_pointer_at_screen_pos(screen_pos: Vector2, mask: int, is_cr
 		return
 
 	if _desktop_hovered_chrome:
-		_chrome_panel.clear_hover()
-		_desktop_hovered_chrome = false
-		_last_chrome_vp_pos = Vector2(-999.0, -999.0)
-		_last_chrome_mask = -1
+		_leave_desktop_chrome()
 	_set_crosshair_hover_target("")
+
+
+func _leave_desktop_chrome() -> void:
+	_chrome_panel.clear_hover()
+	chrome_ui.pointer_exited()
+	_desktop_hovered_chrome = false
+	_last_chrome_vp_pos = Vector2(-999.0, -999.0)
+	_last_chrome_mask = -1
 
 
 func _handle_desktop_mouse_button(src_mb: InputEventMouseButton, ray_screen_pos: Vector2, is_crosshair: bool) -> void:
@@ -1149,13 +1316,10 @@ func _end_desktop_drag() -> void:
 func _clear_desktop_hover() -> void:
 	_has_pending_mouse_move = false
 	_pending_mouse_rel = Vector2.ZERO
-	_last_chrome_vp_pos = Vector2(-999.0, -999.0)
-	_last_chrome_mask = -1
 	_last_web_move_px = Vector2(-999.0, -999.0)
 	_last_web_move_btn = -1
-	if _desktop_hovered_chrome and _chrome_panel != null:
-		_chrome_panel.clear_hover()
-	_desktop_hovered_chrome = false
+	if _desktop_hovered_chrome:
+		_leave_desktop_chrome()
 	if _desktop_hovered_handle and _drag_handle != null:
 		_drag_handle.clear_hover()
 	_desktop_hovered_handle = false
@@ -1234,11 +1398,12 @@ func _on_session_connected(welcome: Dictionary) -> void:
 
 
 func _on_room_switched(ev: Dictionary) -> void:
+	_cinema_auto_open_suppressed = false
+	# Revisions are scoped to the room. A new cinema may have a lower revision.
+	sync_ctrl.reset_room_state()
 	var b: Variant = ev.get("browser", null)
 	if typeof(b) == TYPE_DICTIONARY and not (b as Dictionary).is_empty():
 		_on_remote_browser_state(b as Dictionary)
-	else:
-		sync_ctrl.reset_room_state()
 
 
 func _on_session_left(_reason: String) -> void:

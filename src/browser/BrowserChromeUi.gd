@@ -6,7 +6,7 @@ extends Control
 ## - Clean PICO-inspired monochrome translucent glass styling (no loud colored pills)
 ## - Top address bar: Back, Forward, Reload, URL LineEdit (Enter to go),
 ##   Controller badge / Take Control, Bring-to-Front ("放到面前"), Close
-## - Middle web content slot: transparent cutout over the 1080p/720p WebView quad
+## - Full-size WebView with overlay controls that never displace the page
 ## - Bottom video control bar (shown when has_video == true): Play/Pause, synced seek slider
 ##   or LIVE badge, and smoothly draggable 10%-stepped local volume popup.
 
@@ -16,6 +16,10 @@ const NativeWebViewAdapterScript = preload("res://src/browser/NativeWebViewAdapt
 
 const TOP_BAR_HEIGHT: float = 56.0
 const BOTTOM_BAR_HEIGHT: float = 52.0
+const CONTROLS_IDLE_SEC := 3.0
+const CONTROLS_FADE_SEC := 0.14
+const TOP_ENTER_PX := 16.0
+const TOP_LEAVE_PX := 40.0
 
 const COL_GLASS_BAR := Color(0.075, 0.082, 0.098, 0.90)
 const COL_GLASS_POPUP := Color(0.085, 0.092, 0.110, 0.94)
@@ -35,6 +39,8 @@ signal reload_pressed()
 signal url_submitted(raw_url: String)
 signal take_control_pressed()
 signal recenter_pressed()
+signal cinema_dock_pressed()
+signal fullscreen_pressed()
 signal close_pressed()
 signal play_pause_pressed(want_playing: bool)
 signal seek_requested(position_sec: float)
@@ -49,7 +55,15 @@ signal layout_changed()
 var xr_transparent_content: bool = true
 var web_pixel_size: Vector2i = Vector2i(1920, 1080)
 
-var _root_vbox: VBoxContainer = null
+var _bars: VBoxContainer
+var _idle_timer: Timer
+var _fade: Tween
+var _controls_shown := true
+var _at_top := false
+var _pointer_down := false
+var _wake_click := false
+var _desktop_fullscreen := false
+var _fullscreen_btn: Button
 var _top_bar: PanelContainer = null
 var _back_btn: Button = null
 var _fwd_btn: Button = null
@@ -57,6 +71,9 @@ var _reload_btn: Button = null
 var _url_edit: LineEdit = null
 var _controller_btn: Button = null
 var _recenter_btn: Button = null
+var _cinema_btn: Button
+var _cinema_available := false
+var _cinema_docked := false
 var _close_btn: Button = null
 
 var _web_slot: Control = null
@@ -100,6 +117,97 @@ func _ready() -> void:
 	_build_ui()
 	set_xr_transparent_content(xr_transparent_content)
 	resized.connect(_on_layout_changed)
+	_idle_timer = Timer.new()
+	_idle_timer.one_shot = true
+	_idle_timer.wait_time = CONTROLS_IDLE_SEC
+	_idle_timer.timeout.connect(_hide_controls)
+	add_child(_idle_timer)
+
+
+func set_display_mode(desktop: bool, fullscreen: bool) -> void:
+	_desktop_fullscreen = fullscreen
+	_fullscreen_btn.visible = desktop
+	_fullscreen_btn.text = "退出全屏" if fullscreen else "全屏"
+	_fullscreen_btn.tooltip_text = "返回 3D 浏览器（Esc）" if fullscreen else "在游戏窗口内全屏播放"
+	set_cinema_mode(_cinema_available, _cinema_docked)
+	reset_controls()
+
+
+func set_cinema_mode(available: bool, docked: bool) -> void:
+	_cinema_available = available
+	_cinema_docked = docked
+	_cinema_btn.visible = available and not _desktop_fullscreen
+	_cinema_btn.text = "弹出浮窗" if docked else "贴合银幕"
+	_recenter_btn.visible = not docked and not _desktop_fullscreen
+
+
+func reset_controls() -> void:
+	_pointer_down = false
+	_at_top = false
+	_wake_click = false
+	_scrubbing_seek = false
+	hide_volume_popup()
+	_show_controls()
+
+
+func pointer_exited() -> void:
+	_at_top = false
+
+
+func _show_controls() -> void:
+	if not _controls_shown:
+		_controls_shown = true
+		_fade_bars(1.0)
+	if _pointer_down or is_url_focused():
+		_idle_timer.stop()
+	else:
+		_idle_timer.start()
+
+
+func _hide_controls() -> void:
+	if _pointer_down or is_url_focused():
+		return
+	_controls_shown = false
+	_scrubbing_seek = false
+	hide_volume_popup()
+	_fade_bars(0.0)
+
+
+func _fade_bars(alpha: float) -> void:
+	if _fade != null:
+		_fade.kill()
+	_fade = create_tween()
+	if alpha > 0.0:
+		# Let the original press reach the page before placing controls over it.
+		_fade.tween_callback(_bars.show)
+	_fade.tween_property(_bars, "modulate:a", alpha, CONTROLS_FADE_SEC).set_trans(Tween.TRANS_SINE)
+	if alpha == 0.0:
+		_fade.tween_callback(_bars.hide)
+
+
+func _input(event: InputEvent) -> void:
+	# Observe input in the shared SubViewport before buttons and sliders consume it.
+	if event is InputEventMouseMotion:
+		var threshold := TOP_LEAVE_PX if _at_top else TOP_ENTER_PX
+		var at_top: bool = event.position.y <= threshold and Rect2(Vector2.ZERO, size).has_point(event.position)
+		if at_top and not _at_top:
+			_show_controls()
+		_at_top = at_top
+		if _wake_click:
+			get_viewport().set_input_as_handled()
+	elif event is InputEventMouseButton:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			_pointer_down = event.pressed
+			if event.pressed:
+				_wake_click = _desktop_fullscreen and not _controls_shown
+				if is_url_focused() and event.position.y >= _top_bar.size.y:
+					_url_edit.release_focus()
+			if _wake_click:
+				get_viewport().set_input_as_handled()
+				_wake_click = event.pressed
+		_show_controls()
+	elif event is InputEventPanGesture:
+		_show_controls()
 
 
 static func _style_mono_btn(btn: Button, active: bool = false) -> void:
@@ -144,11 +252,10 @@ static func _style_mono_slider(sl: HSlider) -> void:
 
 
 func _build_ui() -> void:
-	_root_vbox = VBoxContainer.new()
-	_root_vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_root_vbox.add_theme_constant_override("separation", 0)
-	_root_vbox.mouse_filter = Control.MOUSE_FILTER_PASS
-	add_child(_root_vbox)
+	_bars = VBoxContainer.new()
+	_bars.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_bars.add_theme_constant_override("separation", 0)
+	_bars.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	# --- Top Address Bar (clean PICO monochrome glass) ---
 	_top_bar = PanelContainer.new()
@@ -157,7 +264,7 @@ func _build_ui() -> void:
 	_top_bar.mouse_filter = Control.MOUSE_FILTER_STOP
 	UiTheme.style_panel(_top_bar, COL_GLASS_BAR, COL_GLASS_BORDER, 14, 12, 8)
 	_top_bar.gui_input.connect(_on_top_bar_gui_input)
-	_root_vbox.add_child(_top_bar)
+	_bars.add_child(_top_bar)
 
 	var top_h := HBoxContainer.new()
 	top_h.add_theme_constant_override("separation", 6)
@@ -188,7 +295,10 @@ func _build_ui() -> void:
 	_url_edit.add_theme_color_override("font_color", COL_TEXT_PRIMARY)
 	_url_edit.add_theme_color_override("font_placeholder_color", COL_TEXT_MUTED)
 	_url_edit.text_submitted.connect(_on_url_text_submitted)
-	_url_edit.focus_entered.connect(func() -> void: focus_state_changed.emit(true))
+	_url_edit.focus_entered.connect(func() -> void:
+		_show_controls()
+		focus_state_changed.emit(true)
+	)
 	_url_edit.focus_exited.connect(_on_url_focus_exited)
 	top_h.add_child(_url_edit)
 
@@ -209,6 +319,21 @@ func _build_ui() -> void:
 	_recenter_btn.pressed.connect(func() -> void: recenter_pressed.emit())
 	top_h.add_child(_recenter_btn)
 
+	_cinema_btn = Button.new()
+	_cinema_btn.custom_minimum_size = Vector2(82, 36)
+	_cinema_btn.add_theme_font_size_override("font_size", 12)
+	_style_mono_btn(_cinema_btn)
+	_cinema_btn.visible = false
+	_cinema_btn.pressed.connect(func() -> void: cinema_dock_pressed.emit())
+	top_h.add_child(_cinema_btn)
+
+	_fullscreen_btn = Button.new()
+	_fullscreen_btn.custom_minimum_size = Vector2(82, 36)
+	_fullscreen_btn.add_theme_font_size_override("font_size", 12)
+	_style_mono_btn(_fullscreen_btn)
+	_fullscreen_btn.pressed.connect(func() -> void: fullscreen_pressed.emit())
+	top_h.add_child(_fullscreen_btn)
+
 	_close_btn = Button.new()
 	_close_btn.text = "✕"
 	_close_btn.tooltip_text = "关闭浏览器"
@@ -221,8 +346,7 @@ func _build_ui() -> void:
 	# --- Middle Web Content Slot ---
 	_web_slot = Control.new()
 	_web_slot.name = "WebContentSlot"
-	_web_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_web_slot.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_web_slot.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_web_slot.clip_contents = true
 	_web_slot.mouse_filter = Control.MOUSE_FILTER_STOP
 	_web_slot.focus_mode = Control.FOCUS_CLICK
@@ -230,7 +354,12 @@ func _build_ui() -> void:
 	_web_slot.focus_entered.connect(func() -> void: focus_state_changed.emit(true))
 	_web_slot.focus_exited.connect(func() -> void: focus_state_changed.emit(has_any_input_focus()))
 	_web_slot.resized.connect(_on_layout_changed)
-	_root_vbox.add_child(_web_slot)
+	add_child(_web_slot)
+	add_child(_bars)
+	var spacer := Control.new()
+	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bars.add_child(spacer)
 
 	_web_bg = ColorRect.new()
 	_web_bg.color = Color(0.05, 0.06, 0.08, 1.0)
@@ -265,7 +394,7 @@ func _build_ui() -> void:
 	_bottom_bar.mouse_filter = Control.MOUSE_FILTER_STOP
 	_bottom_bar.visible = false
 	UiTheme.style_panel(_bottom_bar, COL_GLASS_BAR, COL_GLASS_BORDER, 14, 12, 8)
-	_root_vbox.add_child(_bottom_bar)
+	_bars.add_child(_bottom_bar)
 
 	var bot_h := HBoxContainer.new()
 	bot_h.add_theme_constant_override("separation", 10)
@@ -445,9 +574,8 @@ func get_content_rect_px() -> Rect2:
 	if _web_slot != null and _web_slot.size.x > 0.0 and _web_slot.size.y > 0.0:
 		return Rect2(_web_slot.position, _web_slot.size)
 	var total_w := size.x if size.x > 0.0 else 1280.0
-	var total_h := size.y if size.y > 0.0 else 800.0
-	var bot_h := BOTTOM_BAR_HEIGHT if (_bottom_bar != null and _bottom_bar.visible) else 0.0
-	return Rect2(0.0, TOP_BAR_HEIGHT, total_w, maxf(1.0, total_h - TOP_BAR_HEIGHT - bot_h))
+	var total_h := size.y if size.y > 0.0 else 720.0
+	return Rect2(0.0, 0.0, total_w, total_h)
 
 
 func is_url_focused() -> bool:
@@ -506,7 +634,6 @@ func set_media_state(media: Dictionary) -> void:
 	var next_cur := maxf(0.0, float(media.get("currentTime", 0.0)))
 	var next_dur := maxf(0.0, float(media.get("duration", 0.0)))
 
-	var bar_vis_changed := (_has_video != next_has_video)
 	_has_video = next_has_video
 	_is_live = next_is_live
 	_is_playing = next_playing
@@ -536,8 +663,6 @@ func set_media_state(media: Dictionary) -> void:
 			_seek_slider.max_value = maxf(1.0, _duration_sec)
 			if not _scrubbing_seek:
 				_seek_slider.set_value_no_signal(clampf(_current_sec, 0.0, _seek_slider.max_value))
-	if bar_vis_changed:
-		call_deferred("_on_layout_changed")
 
 
 func set_local_volume_percent(percent: int) -> void:
@@ -587,6 +712,7 @@ func _on_url_text_submitted(raw_text: String) -> void:
 
 
 func _on_url_focus_exited() -> void:
+	_show_controls()
 	if _url_edit != null and not _current_url.is_empty():
 		_url_edit.text = _current_url
 	focus_state_changed.emit(has_any_input_focus())

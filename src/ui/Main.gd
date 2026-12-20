@@ -1,6 +1,7 @@
 extends Node
 
 const WorldController = preload("res://src/world/WorldController.gd")
+const AppStateScript = preload("res://src/autoload/AppState.gd")
 const UiTheme = preload("res://src/ui/UiTheme.gd")
 const LoadingBanner = preload("res://src/ui/LoadingBanner.gd")
 const SpatialPanel = preload("res://src/xr/XrSpatialUiPanel.gd")
@@ -26,6 +27,7 @@ var _main_menu: MainMenuScript = null
 var _in_world_hud: Control = null
 var _quick_panel: InWorldQuickPanelScript = null
 var _browser_panel: SpatialBrowserPanelScript = null
+var _restore_browser_capture := false
 var _last_screen_id: int = -1
 var _last_ui_scale: float = 1.0
 var _video_settings: Dictionary = VideoSettings.default_settings()
@@ -264,6 +266,14 @@ func _build_ui() -> void:
 	_browser_panel.desktop_input_blocking_changed.connect(func(_b: bool) -> void:
 		_sync_input_suppression()
 	)
+	_browser_panel.desktop_fullscreen_changed.connect(func(enabled: bool) -> void:
+		if enabled:
+			_restore_browser_capture = Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+			_release_desktop_mouse_for_browser()
+		elif _restore_browser_capture:
+			_restore_browser_capture = false
+			_capture_world_mouse_if_ready()
+	)
 	_browser_panel.crosshair_hover_changed.connect(func(target: String) -> void:
 		if _in_world_hud != null and _in_world_hud.has_method("set_browser_crosshair_target"):
 			_in_world_hud.set_browser_crosshair_target(target)
@@ -456,6 +466,29 @@ func _get_browser_anchor_pose() -> Dictionary:
 	return {"pos": Vector3(0.0, 1.55, 0.0), "rot": Quaternion.IDENTITY}
 
 
+func _sync_cinema_browser(_event: Dictionary = {}) -> void:
+	if not is_inside_tree() or _browser_panel == null or bool(_launch_args.get("bot_mode", false)):
+		return
+	var state := get_node_or_null("/root/AppState") as AppStateScript
+	if state == null or not state.session_connected or state.room_world_type != AppStateScript.WORLD_TYPE_USD or state.usd_world_phase != "ready":
+		_browser_panel.set_cinema_screen(null)
+		return
+	var scene := world_ctrl.usd_world_scene
+	if scene == null or not scene.has_world_geometry() or scene.loaded_hash != state.room_world_glb_hash.strip_edges().to_lower():
+		_browser_panel.set_cinema_screen(null)
+		return
+	var asset_name := state.room_world_asset_name.strip_edges().replace("\\", "/").get_file().get_basename()
+	var cinema: bool = (
+		state.room_world_id.strip_edges().to_lower() == AppStateScript.BUILT_IN_CINEMA_WORLD_ID
+		or asset_name.to_lower() == "privatecinema"
+		or BuiltInDemoWorldRegistry.find_spec_by_glb_blob_hash(scene.loaded_hash).get("id") == BuiltInDemoWorldRegistry.PRIVATE_CINEMA_ID
+	)
+	var screen: MeshInstance3D = null
+	if cinema:
+		screen = scene.find_child("CinemaScreen_Surface", true, false) as MeshInstance3D
+	_browser_panel.set_cinema_screen(screen, state.room_id)
+
+
 func _toggle_browser_panel() -> void:
 	var state := get_node_or_null("/root/AppState")
 	if state == null or not bool(state.session_connected):
@@ -498,6 +531,10 @@ func _bind_signals() -> void:
 	world_ctrl.loading_failed.connect(_show_load_error)
 	if state != null:
 		state.usd_world_status_changed.connect(_refresh_loading)
+		# Let the world controller finish attaching or rotating the scene first.
+		state.usd_world_status_changed.connect(_sync_cinema_browser, CONNECT_DEFERRED)
+		state.room_switched.connect(_sync_cinema_browser, CONNECT_DEFERRED)
+		state.room_world_updated.connect(_sync_cinema_browser, CONNECT_DEFERRED)
 		state.xr_world_stats_updated.connect(_refresh_loading)
 		state.connected.connect(_on_state_connected)
 		state.room_left.connect(_on_state_room_left)

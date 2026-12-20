@@ -6,6 +6,7 @@ const BrowserChromeUiScript = preload("res://src/browser/BrowserChromeUi.gd")
 const SpatialBrowserPanelScript = preload("res://src/browser/SpatialBrowserPanel.gd")
 const XrSpatialUiPanelScript = preload("res://src/xr/XrSpatialUiPanel.gd")
 const XrWatchUiRigScript = preload("res://src/xr/XrWatchUiRig.gd")
+const XrUiPointerScript = preload("res://src/xr/XrUiPointer.gd")
 
 
 func _fail(msg: String) -> void:
@@ -58,6 +59,10 @@ func _run_all() -> void:
 	if not _test_desktop_crosshair_ray_and_focus_bridge():
 		return
 	if not await _test_web_hand_scroll():
+		return
+	if not await _test_browser_overlays():
+		return
+	if not await _test_cinema_docking():
 		return
 	if not await _test_chrome_ui_and_spatial_panel_smoke():
 		return
@@ -741,6 +746,134 @@ func _test_web_hand_scroll() -> bool:
 	if not _assert_eq(panel._hand_scroll_velocity(80), 0.0, "a reversal must not fling in the old direction"):
 		return false
 	panel.queue_free()
+	await process_frame
+	return true
+
+
+func _test_browser_overlays() -> bool:
+	var panel := SpatialBrowserPanelScript.new()
+	root.add_child(panel)
+	panel.open_browser()
+	var ui := panel.chrome_ui
+	var viewport := panel.get_chrome_panel().get_sub_viewport()
+	var original_pose := panel.get_chrome_panel().global_transform
+	var original_adapter := panel.adapter
+	await process_frame
+	var content := ui.get_content_rect_px()
+	ui.set_media_state({"hasVideo": true, "duration": 120.0})
+	await process_frame
+	if not _assert_eq(ui.get_content_rect_px(), content, "playback controls must not resize the page"):
+		return false
+	ui.get_url_line_edit().grab_focus()
+	if not _assert_true(ui._idle_timer.is_stopped(), "editing the address keeps the bars visible"):
+		return false
+	ui.clear_all_focus()
+	var button := InputEventMouseButton.new()
+	button.button_index = MOUSE_BUTTON_LEFT
+	button.position = ui._seek_slider.get_global_rect().get_center()
+	button.pressed = true
+	viewport.push_input(button, true)
+	if not _assert_true(ui._idle_timer.is_stopped(), "dragging the seek slider suspends the timer"):
+		return false
+	button.pressed = false
+	viewport.push_input(button, true)
+	if not _assert_true(ui._idle_timer.time_left > 2.9, "release restarts the idle period"):
+		return false
+
+	ui._idle_timer.start(0.02)
+	await create_timer(0.25).timeout
+	ui.set_media_state({"hasVideo": true, "playing": true})
+	var motion := InputEventMouseMotion.new()
+	motion.position = Vector2(500, 300)
+	viewport.push_input(motion, true)
+	if not _assert_true(not ui._bars.visible and not ui._controls_shown, "polls and ray drift must not wake controls"):
+		return false
+	motion.position.y = 12
+	viewport.push_input(motion, true)
+	if not _assert_true(ui._controls_shown, "entering the top edge wakes controls"):
+		return false
+
+	ui._idle_timer.wait_time = BrowserChromeUiScript.CONTROLS_IDLE_SEC
+	panel.set_desktop_fullscreen(true)
+	await process_frame
+	await process_frame
+	if not _assert_true(panel.is_desktop_input_blocking() and not panel.get_chrome_panel().visible, "fullscreen owns desktop input and hides the 3D panel"):
+		return false
+	ui._idle_timer.start(0.02)
+	await create_timer(0.25).timeout
+	var clicks: Array[int] = []
+	ui.web_pointer_event.connect(func(kind: int, _x: float, _y: float, _btn: int, _wheel: float) -> void:
+		clicks.append(kind)
+	)
+	button.position = root.get_visible_rect().get_center()
+	for pressed in [true, false]:
+		button.pressed = pressed
+		root.push_input(button, true)
+	if not _assert_true(ui._controls_shown and clicks.is_empty(), "first fullscreen click only wakes controls"):
+		return false
+	var escape := InputEventKey.new()
+	escape.keycode = KEY_ESCAPE
+	escape.pressed = true
+	root.push_input(escape, true)
+	if not _assert_true(not panel.is_desktop_fullscreen() and panel.get_chrome_panel().visible, "Esc returns to 3D"):
+		return false
+	if not _assert_true(panel.adapter == original_adapter and panel.get_chrome_panel().global_transform == original_pose, "switching modes preserves the browser and pose"):
+		return false
+	panel.set_desktop_fullscreen(true)
+	panel.set_xr_mode(true)
+	if not _assert_true(not panel.is_desktop_fullscreen() and not ui._fullscreen_btn.visible, "XR removes the desktop overlay and button"):
+		return false
+	panel.close_browser()
+	panel.queue_free()
+	await process_frame
+	return true
+
+
+func _test_cinema_docking() -> bool:
+	var panel := SpatialBrowserPanelScript.new()
+	root.add_child(panel)
+	var surface := MeshInstance3D.new()
+	var quad := QuadMesh.new()
+	quad.size = Vector2(5.6, 3.15)
+	surface.mesh = quad
+	surface.position = Vector3(0, 2.075, -4.35)
+	root.add_child(surface)
+	panel.sync_ctrl.room_state = {"active": true, "url": "https://example.org/cinema"}
+	panel.set_cinema_screen(surface, 7)
+	await create_timer(0.45).timeout
+	var chrome := panel.get_chrome_panel()
+	var adapter := panel.adapter
+	if not _assert_true(panel.is_browser_open() and panel.is_cinema_docked(), "cinema entry opens the browser on the screen"):
+		return false
+	if not _assert_true(chrome.global_position.is_equal_approx(Vector3(0, 2.075, -4.335)) and chrome.get_physical_size() == quad.size, "browser fits the cinema surface"):
+		return false
+	panel.set_xr_mode(true)
+	var ray := XrUiPointerScript.new()
+	var seat := Vector3(-2.8, 1.3, 4.0)
+	var hit := ray._raycast_panels(seat, seat.direction_to(chrome.global_position), panel.get_interactive_panels())
+	ray.free()
+	if not _assert_true(hit.get("panel") == chrome and not chrome.grip_repositionable and not panel.get_drag_handle().visible, "back seats can point at the fixed screen without dragging it"):
+		return false
+	panel.chrome_ui._cinema_btn.pressed.emit()
+	surface.rotate_y(0.5)
+	panel.set_cinema_screen(surface, 7)
+	if not _assert_true(not panel.is_cinema_docked() and panel.get_drag_handle().visible, "world refresh preserves the floating override"):
+		return false
+	panel.chrome_ui._cinema_btn.pressed.emit()
+	var expected := surface.global_transform.translated_local(Vector3.BACK * 0.015)
+	if not _assert_true(chrome.global_transform.is_equal_approx(expected) and panel.adapter == adapter, "redocking follows rotation without recreating the WebView"):
+		return false
+	panel.close_browser()
+	panel.set_cinema_screen(surface, 7)
+	if not _assert_true(panel._cinema_open_timer.is_stopped(), "manual close prevents auto-reopen"):
+		return false
+	panel.open_browser()
+	panel.set_cinema_screen(null)
+	if not _assert_true(panel.is_browser_open() and not panel.chrome_ui._cinema_btn.visible and panel.get_drag_handle().visible, "leaving the cinema restores a normal browser"):
+		return false
+	panel.cleanup_on_room_leave()
+	panel.queue_free()
+	surface.queue_free()
 	await process_frame
 	return true
 

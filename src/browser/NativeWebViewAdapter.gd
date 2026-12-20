@@ -40,6 +40,7 @@ var _can_go_forward: bool = false
 var _loading: bool = false
 var _disposed: bool = false
 var _web_text_input_focused: bool = false
+var _windowed_playback := false
 
 
 static func create_for_platform() -> NativeWebViewAdapter:
@@ -103,6 +104,11 @@ func apply_media_play_state(playing: bool) -> void:
 	eval_js("if(window.__goxBrowser){window.__goxBrowser.setPlaying(%s);}" % ("true" if playing else "false"))
 
 
+func set_windowed_playback(enabled: bool) -> void:
+	_windowed_playback = enabled
+	eval_js("window.__goxBrowser?.setWindowedPlayback(%s)" % ("true" if enabled else "false"))
+
+
 func apply_media_seek(position_sec: float) -> void:
 	eval_js("if(window.__goxBrowser){window.__goxBrowser.seekTo(%.3f);}" % maxf(0.0, position_sec))
 
@@ -123,6 +129,8 @@ func inject_media_bridge() -> void:
 	if not js.is_empty():
 		eval_js(js)
 	eval_js("if(window.__goxBrowser){window.__goxBrowser.setLocalVolume(%.4f);}" % _local_volume)
+	if _windowed_playback:
+		set_windowed_playback(true)
 
 
 func inject_pointer(_kind: int, _x_px: float, _y_px: float, _button: int = BUTTON_NONE, _wheel_y: float = 0.0) -> void:

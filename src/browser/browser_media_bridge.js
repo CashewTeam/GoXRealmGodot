@@ -72,6 +72,9 @@
   var reportTimer = null;
   var mutationTimer = null;
   var cachedPrimaryVideo = null;
+  var windowedPlayback = false;
+  var expandedVideo = null;
+  var restoreLayout = [];
   var openShadowRoots = [];
   var watchedMedia = typeof WeakSet !== "undefined" ? new WeakSet() : null;
   var watchedRoots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
@@ -416,12 +419,65 @@
     }
   }
 
+  // Use the WebView's top layer without moving the video node (which restarts
+  // playback on some sites) or requesting OS fullscreen from the browser.
+  function expandInPage(element) {
+    var styles = {
+      position: "fixed", inset: "0", width: "100vw", height: "100vh",
+      "max-width": "none", "max-height": "none", margin: "0", padding: "0",
+      border: "none", transform: "none", "object-fit": "contain",
+      "background-color": "black", "z-index": "2147483647"
+    };
+    var original = {};
+    var opened = false;
+    if (element.showPopover && !element.hasAttribute("popover")) {
+      try {
+        element.setAttribute("popover", "manual");
+        element.showPopover();
+        opened = true;
+      } catch (_) {
+        element.removeAttribute("popover");
+      }
+    }
+    Object.keys(styles).forEach(function (key) {
+      original[key] = [element.style.getPropertyValue(key), element.style.getPropertyPriority(key)];
+      element.style.setProperty(key, styles[key], "important");
+    });
+    restoreLayout.push(function () {
+      if (opened) {
+        try { element.hidePopover(); } catch (_) {}
+        element.removeAttribute("popover");
+      }
+      Object.keys(styles).forEach(function (key) {
+        element.style.setProperty(key, original[key][0], original[key][1]);
+      });
+    });
+  }
+
+  function updateExpandedVideo(video) {
+    if (document.fullscreenElement) video = null;
+    if (expandedVideo === video) return;
+    while (restoreLayout.length) restoreLayout.pop()();
+    expandedVideo = video;
+    if (!video) return;
+    var owner = video.ownerDocument.defaultView;
+    var frame = owner && owner.frameElement;
+    if (frame) expandInPage(frame);
+    expandInPage(video);
+  }
+
+  function setWindowedPlayback(enabled) {
+    windowedPlayback = !!enabled;
+    updateExpandedVideo(windowedPlayback ? findPrimaryVideo(collectAllMedia().videos) : null);
+  }
+
   function buildState(reason) {
     var media = collectAllMedia();
     attachMediaListeners(media);
     applyVolumeToAll(media);
 
     var video = findPrimaryVideo(media.videos);
+    if (windowedPlayback) updateExpandedVideo(video);
     var hasVideo = !!video;
     var live = hasVideo ? detectIsLive(video) : isLiveUrl(window.location ? window.location.href : "");
     var playing = hasVideo ? !video.paused && !video.ended : false;
@@ -593,6 +649,7 @@
   window.__goxBrowser = {
     __installed: true,
     setPlaying: setPlaying,
+    setWindowedPlayback: setWindowedPlayback,
     seekTo: seekTo,
     setLocalVolume: setLocalVolume,
     blurActiveInput: blurActiveInput,
