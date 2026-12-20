@@ -110,7 +110,14 @@ try {
         if (!$serversText.TrimStart().StartsWith('[')) { throw 'Expected an array' }
         foreach ($entry in (ConvertFrom-Json -InputObject $serversText -ErrorAction Stop)) {
             $ip = $null
-            if ($entry.ip -isnot [string] -or ![Net.IPAddress]::TryParse($entry.ip, [ref]$ip) -or
+            if ($entry.ip -isnot [string]) { throw 'Invalid host' }
+            $serverHost = $entry.ip.Trim().ToLowerInvariant()
+            # Match the Go public server parser without performing DNS lookups.
+            $isDomain = $serverHost.Length -le 253 -and
+                $serverHost -cmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$'
+            $isIp = [Net.IPAddress]::TryParse($serverHost, [ref]$ip) -and
+                ($serverHost -ceq $ip.ToString() -or $serverHost -cmatch '^[0-9a-f:.]*:[0-9a-f:.]*$')
+            if ((!$isIp -and !$isDomain) -or
                 $entry.port -isnot [long] -or $entry.port -lt 1 -or $entry.port -gt 65535 -or
                 $entry.password -isnot [string] -or ($null -ne $entry.name -and $entry.name -isnot [string])) {
                 throw 'Invalid entry'
