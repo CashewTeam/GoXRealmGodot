@@ -115,6 +115,8 @@ Quest 的 `versionName` 取标签去掉开头的 v，未填标签时使用 `buil
 
 ### 公共服务器和公告
 
+开启 TUN 时，客户端优先按系统 DNS 连接。若连接失败，且服务器域名的 IPv4 解析结果均在 Fake-IP 网段 `198.18.0.0/15` 内，客户端会通过 HTTPS 向 Google Public DNS 查询该域名，查询失败时尝试 Cloudflare。查询不含端口、密码或下载路径。连接和资源下载共用成功的公网 IPv4，按 DNS 有效期缓存，最长 5 分钟。服务器标识、HTTP Host 和 TLS 校验仍使用原域名。
+
 Windows、macOS 和 Quest 正式包共用 Godot 仓库的 Actions Secret `PUBLIC_SERVERS_JSON`。粘贴与 PICO 端相同的完整 JSON 数组即可，单独构建桌面版也会读这个配置。留空或填 `[]` 时不预置服务器。更改后需重新构建对应平台的安装包。构建所选的 `server_ref` 必须包含支持 `-public-servers`、`StartWithProfile` 和公共服域名的 Go 桥接库。
 
 ```json
