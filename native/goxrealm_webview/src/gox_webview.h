@@ -26,6 +26,13 @@ public:
     void reload();
     void eval_js(const std::string &script);
     void inject_pointer(int kind, float x, float y, int button, float wheel_y);
+#if defined(__APPLE__)
+    void inject_scroll(double x, double y, double dx, double dy) {
+        if (initialized_ && backend_) {
+            backend_->inject_scroll(x, y, dx, dy);
+        }
+    }
+#endif
     void inject_key(int64_t keycode, int64_t unicode, bool pressed);
     bool poll_frame();
     GDExtensionObjectPtr get_texture_object() const { return texture_obj_; }

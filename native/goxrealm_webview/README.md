@@ -23,6 +23,7 @@ Instantiate via `ClassDB.instantiate("GoxWebView")`.
   - `kind`: `0=MOVE`, `1=DOWN`, `2=UP`, `3=WHEEL`
   - `button`: `0=NONE`, `1=LEFT`, `2=RIGHT`, `3=MIDDLE`
   - `x, y`: top-left pixel coordinates; `wheel_y`: positive = up, negative = down (notches)
+- `inject_scroll(x: float, y: float, dx: float, dy: float)` (macOS) forwards two-axis trackpad movement in pixels, positive right/down.
 - `inject_key(keycode: int, unicode: int, pressed: bool)`
 - `poll_frame() -> bool` *(uploads dirty RGBA8 frame to `ImageTexture` and flushes signals on main thread)*
 - `get_texture() -> ImageTexture`

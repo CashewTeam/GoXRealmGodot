@@ -10,11 +10,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <vector>
 
 #include "../gdext_api.h"
 #include "../webview_backend.h"
@@ -31,9 +29,40 @@ static const char *kMacDesktopUserAgent =
 @property (nonatomic, assign) gox::MacOSWKWebViewBackend *owner;
 @end
 
+// Godot owns keyboard focus and forwards keys to the page explicitly.
+@interface GoxWKView : WKWebView
+@end
+@implementation GoxWKView
+- (BOOL)acceptsFirstResponder { return NO; }
+- (BOOL)becomeFirstResponder {
+    // WebKit can request focus directly after a click. AppKit falls back
+    // to the window when refused, so return keys to Godot after that change.
+    NSWindow *host = self.window;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (host.firstResponder == host) [host makeFirstResponder:host.contentView];
+    });
+    return NO;
+}
+@end
+
 namespace gox {
 
 namespace {
+
+NSWindow *godot_main_window() {
+    // Godot 4.8 DisplayServer.window_get_native_handle(WINDOW_HANDLE, MAIN_WINDOW_ID).
+    auto singleton = reinterpret_cast<GDExtensionInterfaceGlobalGetSingleton>(g_api.get_proc("global_get_singleton"));
+    ScopedStringName display("DisplayServer");
+    ScopedStringName get_handle("window_get_native_handle");
+    auto method = g_api.classdb_get_method_bind(display.cptr(), get_handle.cptr(), 1096425680);
+    auto server = singleton(display.cptr());
+    if (!server || !method) return nil;
+    const int64_t window_handle = 1, main_window_id = 0;
+    const GDExtensionConstTypePtr args[] = {&window_handle, &main_window_id};
+    int64_t handle = 0;
+    g_api.object_method_bind_ptrcall(method, server, args, &handle);
+    return (__bridge NSWindow *)reinterpret_cast<void *>(handle);
+}
 
 inline std::string nsstring_to_utf8(NSString *str) {
     if (!str) return {};
@@ -101,7 +130,8 @@ public:
         disposed_.store(false);
         snapshot_in_flight_.store(false);
 
-        bool ok = false;
+        window_ = godot_main_window();
+        if (!window_) return false;
         run_on_main_sync_or_now(^{
             @autoreleasepool {
                 delegate_ = [[GoxWKDelegate alloc] init];
@@ -117,8 +147,10 @@ public:
                 }
                 config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
 
-                NSRect content_rect = NSMakeRect(0, 0, width_, height_);
-                webview_ = [[WKWebView alloc] initWithFrame:content_rect configuration:config];
+                // A separate offscreen NSWindow makes WebKit throttle the page
+                // as hidden. Render outside the game window's content bounds.
+                NSRect content_rect = NSMakeRect(-width_, -height_, width_, height_);
+                webview_ = [[GoxWKView alloc] initWithFrame:content_rect configuration:config];
                 webview_.navigationDelegate = delegate_;
                 webview_.UIDelegate = delegate_;
                 webview_.customUserAgent = [NSString stringWithUTF8String:kMacDesktopUserAgent];
@@ -129,23 +161,11 @@ public:
                 [webview_ addObserver:delegate_ forKeyPath:@"canGoBack" options:NSKeyValueObservingOptionNew context:nullptr];
                 [webview_ addObserver:delegate_ forKeyPath:@"canGoForward" options:NSKeyValueObservingOptionNew context:nullptr];
 
-                // Offscreen borderless window so WebKit keeps compositing layers without stealing focus
-                NSRect win_rect = NSMakeRect(-20000, -20000, width_, height_);
-                window_ = [[NSWindow alloc] initWithContentRect:win_rect
-                                                      styleMask:NSWindowStyleMaskBorderless
-                                                        backing:NSBackingStoreBuffered
-                                                          defer:NO];
-                window_.releasedWhenClosed = NO;
-                window_.ignoresMouseEvents = YES;
-                window_.excludedFromWindowsMenu = YES;
-                window_.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
-                window_.contentView = webview_;
-                [window_ orderBack:nil];
+                [window_.contentView addSubview:webview_];
             }
         });
 
-        ok = (webview_ != nil && window_ != nil);
-        return ok;
+        return webview_.window != nil;
     }
 
     void resize(int width, int height) override {
@@ -156,11 +176,9 @@ public:
 
         run_on_main_async_or_now(^{
             if (disposed_.load() || !window_ || !webview_) return;
-            NSRect win_rect = NSMakeRect(-20000, -20000, width, height);
-            [window_ setFrame:win_rect display:NO];
-            [webview_ setFrame:NSMakeRect(0, 0, width, height)];
-            prev_rgba_.clear();
-            has_prev_rgba_ = false;
+            [webview_ setFrame:NSMakeRect(-width, -height, width, height)];
+            std::lock_guard<std::mutex> lock(frame_mu_);
+            frame_dirty_ = false;
         });
     }
 
@@ -209,32 +227,35 @@ public:
         });
     }
 
+    void inject_scroll(double x, double y, double dx, double dy) override {
+        run_on_main_async_or_now(^{
+            if (disposed_.load() || !webview_ || !window_) return;
+            // Godot already includes macOS momentum. Preserve fractional motion
+            // across events and convert pan direction back to Quartz deltas.
+            scroll_remainder_.x -= dx;
+            scroll_remainder_.y -= dy;
+            const int32_t horizontal = static_cast<int32_t>(scroll_remainder_.x);
+            const int32_t vertical = static_cast<int32_t>(scroll_remainder_.y);
+            if (!horizontal && !vertical) return;
+            scroll_remainder_.x -= horizontal;
+            scroll_remainder_.y -= vertical;
+            send_scroll(window_point(x, y), kCGScrollEventUnitPixel, vertical, horizontal);
+        });
+    }
+
     void inject_pointer(PointerKind kind, float x, float y, PointerButton button, float wheel_y) override {
         run_on_main_async_or_now(^{
             if (disposed_.load() || !webview_ || !window_) return;
             const CGFloat wx = std::clamp<CGFloat>(x, 0.0, static_cast<CGFloat>(width_));
-            const CGFloat wy = std::clamp<CGFloat>(static_cast<CGFloat>(height_) - y, 0.0, static_cast<CGFloat>(height_));
-            NSPoint loc = NSMakePoint(wx, wy);
+            const CGFloat wy = std::clamp<CGFloat>(y, 0.0, static_cast<CGFloat>(height_));
+            NSPoint loc = window_point(wx, wy);
             NSTimeInterval ts = [[NSProcessInfo processInfo] systemUptime];
-            NSView *target = [webview_ hitTest:loc] ?: webview_;
-
             if (kind == PointerKind::Wheel) {
-                int32_t lines = static_cast<int32_t>(std::lround(wheel_y * 3.0f));
-                CGEventRef cg = CGEventCreateScrollWheelEvent(
-                    nullptr, kCGScrollEventUnitLine, 1, lines);
-                if (cg) {
-                    // eventWithCGEvent has no window. Undo AppKit's screen Y flip
-                    // so locationInWindow is local to the offscreen WebView.
-                    CGEventSetLocation(cg, CGPointMake(loc.x, NSMaxY(NSScreen.screens.firstObject.frame) - loc.y));
-                    NSEvent *ev = [NSEvent eventWithCGEvent:cg];
-                    CFRelease(cg);
-                    if (ev) {
-                        [target scrollWheel:ev];
-                    }
-                }
+                send_scroll(loc, kCGScrollEventUnitLine, std::lround(wheel_y * 3.0f), 0);
                 return;
             }
 
+            NSView *target = hit_view(loc);
             NSEventType ev_type = NSEventTypeMouseMoved;
             NSInteger btn_num = 0;
             if (kind == PointerKind::Move) {
@@ -330,10 +351,11 @@ public:
     bool poll_frame(FrameBuffer &out_frame) override {
         if (disposed_.load()) return false;
 
-        // Kick off an asynchronous WKWebView snapshot at ~30fps if none is in flight
+        // During scrolling keep one snapshot in flight. Outside interaction,
+        // retain the normal 30 Hz budget for video and page updates.
         auto now = std::chrono::steady_clock::now();
-        if (!snapshot_in_flight_.load() &&
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_snapshot_req_).count() >= 33) {
+        if (!snapshot_in_flight_.load() && (now < scrolling_until_ ||
+            now - last_snapshot_req_ >= std::chrono::milliseconds(32))) {
             last_snapshot_req_ = now;
             request_snapshot();
         }
@@ -342,13 +364,16 @@ public:
         if (!frame_dirty_ || latest_frame_.width <= 0 || latest_frame_.height <= 0) {
             return false;
         }
+        frame_dirty_ = false;
+        // The caller keeps the last uploaded pixels. Swap buffers only when
+        // they change, avoiding an extra full-frame copy for dirty detection.
+        if (out_frame.width == latest_frame_.width && out_frame.height == latest_frame_.height &&
+            out_frame.rgba == latest_frame_.rgba) {
+            return false;
+        }
         out_frame.width = latest_frame_.width;
         out_frame.height = latest_frame_.height;
         out_frame.rgba.swap(latest_frame_.rgba);
-        if (latest_frame_.rgba.size() != out_frame.rgba.size()) {
-            latest_frame_.rgba.resize(out_frame.rgba.size());
-        }
-        frame_dirty_ = false;
         return true;
     }
 
@@ -370,12 +395,10 @@ public:
                     webview_.navigationDelegate = nil;
                     webview_.UIDelegate = nil;
                     [webview_ stopLoading];
+                    [webview_ removeFromSuperview];
                     webview_ = nil;
                 }
-                if (window_) {
-                    [window_ close];
-                    window_ = nil;
-                }
+                window_ = nil;
                 delegate_ = nil;
             }
         });
@@ -423,6 +446,27 @@ public:
     }
 
 private:
+    NSPoint window_point(CGFloat x, CGFloat y) const {
+        return [webview_ convertPoint:NSMakePoint(x, webview_.flipped ? y : height_ - y) toView:nil];
+    }
+
+    NSView *hit_view(NSPoint loc) const {
+        return [webview_ hitTest:[webview_.superview convertPoint:loc fromView:nil]] ?: webview_;
+    }
+
+    void send_scroll(NSPoint loc, CGScrollEventUnit unit, int32_t vertical, int32_t horizontal) {
+        scrolling_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+        CGEventRef cg = CGEventCreateScrollWheelEvent(nullptr, unit, 2, vertical, horizontal);
+        if (!cg) return;
+        // eventWithCGEvent has no window. Undo AppKit's screen Y flip
+        // so locationInWindow is local to the offscreen WebView.
+        CGEventSetLocation(cg, CGPointMake(loc.x, NSMaxY(NSScreen.screens.firstObject.frame) - loc.y));
+        NSEvent *ev = [NSEvent eventWithCGEvent:cg];
+        CFRelease(cg);
+        NSView *target = hit_view(loc);
+        if (ev) [target scrollWheel:ev];
+    }
+
     void request_snapshot() {
         if (snapshot_in_flight_.exchange(true)) return;
 
@@ -430,14 +474,15 @@ private:
         const int target_h = height_;
 
         run_on_main_async_or_now(^{
-            if (disposed_.load() || !webview_) {
+            if (disposed_.load() || !webview_.window) {
                 snapshot_in_flight_.store(false);
                 return;
             }
 
             WKSnapshotConfiguration *cfg = [[WKSnapshotConfiguration alloc] init];
             cfg.rect = CGRectMake(0, 0, target_w, target_h);
-            cfg.snapshotWidth = @(target_w);
+            // WKSnapshotConfiguration uses points, while the texture uses pixels.
+            cfg.snapshotWidth = @(target_w / window_.backingScaleFactor);
             if (@available(macOS 10.15, *)) {
                 cfg.afterScreenUpdates = NO;
             }
@@ -463,7 +508,9 @@ private:
         CGImageRef cg = [img CGImageForProposedRect:&rect context:nil hints:nil];
         if (!cg) return;
 
-        std::vector<uint8_t> rgba(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0);
+        std::lock_guard<std::mutex> lock(frame_mu_);
+        auto &rgba = latest_frame_.rgba;
+        rgba.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
         CGContextRef ctx = CGBitmapContextCreate(
             rgba.data(),
@@ -476,21 +523,11 @@ private:
         CGColorSpaceRelease(cs);
 
         if (ctx) {
+            CGContextSetBlendMode(ctx, kCGBlendModeCopy);
             CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cg);
             CGContextRelease(ctx);
-
-            // Dirty-frame skip at 1080p: avoid locking & GPU re-upload when pixels are unchanged
-            if (has_prev_rgba_ && prev_rgba_.size() == rgba.size() &&
-                std::memcmp(prev_rgba_.data(), rgba.data(), rgba.size()) == 0) {
-                return;
-            }
-            prev_rgba_ = rgba;
-            has_prev_rgba_ = true;
-
-            std::lock_guard<std::mutex> lock(frame_mu_);
             latest_frame_.width = w;
             latest_frame_.height = h;
-            latest_frame_.rgba.swap(rgba);
             frame_dirty_ = true;
         }
     }
@@ -499,23 +536,23 @@ private:
     int height_ = 720;
     WebViewCallbacks callbacks_;
 
-    NSWindow *window_ = nil;
+    __weak NSWindow *window_ = nil;
     WKWebView *webview_ = nil;
     GoxWKDelegate *delegate_ = nil;
 
     std::atomic<bool> disposed_{false};
     std::atomic<bool> snapshot_in_flight_{false};
     std::chrono::steady_clock::time_point last_snapshot_req_{};
+    std::chrono::steady_clock::time_point scrolling_until_{};
 
     bool loading_ = false;
     bool left_down_ = false;
+    NSPoint scroll_remainder_ = NSZeroPoint;
     NSInteger event_seq_ = 1;
 
     std::mutex frame_mu_;
     FrameBuffer latest_frame_;
     bool frame_dirty_ = false;
-    std::vector<uint8_t> prev_rgba_;
-    bool has_prev_rgba_ = false;
 };
 
 std::unique_ptr<IWebViewBackend> create_platform_webview_backend() {

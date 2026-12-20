@@ -49,6 +49,9 @@ public:
     virtual void reload() = 0;
     virtual void eval_js(const std::string &script) = 0;
     virtual void inject_pointer(PointerKind kind, float x, float y, PointerButton button, float wheel_y) = 0;
+#if defined(__APPLE__)
+    virtual void inject_scroll(double x, double y, double dx, double dy) = 0;
+#endif
     virtual void inject_key(int64_t keycode, int64_t unicode, bool pressed) = 0;
 
     // Pumps platform events / captures latest dirty frame into `out_frame` (RGBA8).

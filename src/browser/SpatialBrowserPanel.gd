@@ -39,7 +39,11 @@ const DESKTOP_RAY_MAX_DIST_M: float = 24.0
 const DESKTOP_DRAG_MIN_DIST_M: float = 0.95
 const DESKTOP_DRAG_MAX_DIST_M: float = 6.50
 const DESKTOP_DRAG_WHEEL_STEP_M: float = 0.25
-const POLL_FRAME_INTERVAL_SEC: float = 1.0 / 33.0
+const DESKTOP_PAN_METERS_PER_PIXEL := 0.003
+const DESKTOP_MIN_SCALE := 0.5
+const DESKTOP_MAX_SCALE := 2.5
+# WKWebView schedules snapshots itself, so collect finished frames on every tick.
+static var _poll_frame_interval_sec := 0.0 if OS.has_feature("macos") else 1.0 / 33.0
 const MAX_ANDROID_SURFACE_ATTEMPTS: int = 12
 
 signal open_state_changed(is_open: bool)
@@ -74,6 +78,7 @@ var desktop_ray_suppressed: bool = false
 
 # Desktop 3D mouse raycast & 3D handle drag state
 var _desktop_dragging: bool = false
+var _desktop_scale := 1.0
 var _desktop_drag_distance: float = DEFAULT_OPEN_DISTANCE_DESKTOP_M
 var _desktop_drag_local: Vector3 = Vector3.ZERO
 var _desktop_hovered_chrome: bool = false
@@ -227,7 +232,7 @@ func _notification(what: int) -> void:
 
 
 func _active_physical_size() -> Vector2:
-	return PANEL_PHYSICAL_SIZE_XR if _xr_mode else PANEL_PHYSICAL_SIZE_DESKTOP
+	return PANEL_PHYSICAL_SIZE_XR if _xr_mode else PANEL_PHYSICAL_SIZE_DESKTOP * _desktop_scale
 
 
 func _active_web_pixel_size() -> Vector2i:
@@ -281,6 +286,7 @@ func _ensure_nodes() -> void:
 	chrome_ui.seek_requested.connect(_on_seek_requested)
 	chrome_ui.local_volume_changed.connect(_on_local_volume_changed)
 	chrome_ui.web_pointer_event.connect(_on_web_pointer_event)
+	chrome_ui.web_scroll_requested.connect(_on_web_scroll_requested)
 	chrome_ui.web_key_event.connect(_on_web_key_event)
 	chrome_ui.focus_state_changed.connect(func(_f: bool) -> void: _emit_desktop_blocking_if_changed())
 	chrome_ui.layout_changed.connect(_update_web_subquad_layout)
@@ -792,7 +798,7 @@ func _process(delta: float) -> void:
 		if _android_surface_mode and not _android_surface_attached:
 			_try_attach_android_surface(delta)
 		_poll_frame_accum += maxf(0.0, delta)
-		if _poll_frame_accum >= POLL_FRAME_INTERVAL_SEC:
+		if _poll_frame_accum >= _poll_frame_interval_sec:
 			_poll_frame_accum = 0.0
 			adapter.poll_frame()
 	sync_ctrl.tick_heartbeat(delta)
@@ -848,6 +854,11 @@ func _input(event: InputEvent) -> void:
 
 	var mouse_captured := _is_mouse_captured()
 
+	if event is InputEventGesture and OS.has_feature("macos"):
+		var screen_pos: Vector2 = _get_crosshair_screen_pos() if mouse_captured else event.position
+		_handle_desktop_gesture(event, screen_pos)
+		return
+
 	if event is InputEventKey:
 		_handle_desktop_key_event(event as InputEventKey)
 		return
@@ -879,6 +890,59 @@ func _input(event: InputEvent) -> void:
 		elif _has_pending_mouse_move:
 			_flush_pending_desktop_mouse_move()
 		_handle_desktop_mouse_button(mb, ray_screen_pos, mouse_captured)
+
+
+func _handle_desktop_gesture(gesture: InputEventGesture, screen_pos: Vector2) -> void:
+	var cam := _get_desktop_camera()
+	if cam == null:
+		return
+	var origin := cam.project_ray_origin(screen_pos)
+	var dir := cam.project_ray_normal(screen_pos)
+	var handle := _drag_handle.intersect_ray(origin, dir, DESKTOP_RAY_MAX_DIST_M)
+	var on_handle := not handle.is_empty()
+	var hit := handle if on_handle else _chrome_panel.intersect_ray(origin, dir, DESKTOP_RAY_MAX_DIST_M)
+	if hit.is_empty() and not _desktop_dragging:
+		return
+
+	if gesture is InputEventPanGesture:
+		var step: float = -gesture.delta.y * DESKTOP_PAN_METERS_PER_PIXEL
+		if _desktop_dragging:
+			_desktop_drag_distance = clampf(_desktop_drag_distance + step, DESKTOP_DRAG_MIN_DIST_M, DESKTOP_DRAG_MAX_DIST_M)
+			_apply_desktop_drag_pose(cam.global_position, dir)
+		elif on_handle:
+			_move_handle_along_ray(dir, hit.distance, step)
+		else:
+			var pan := InputEventPanGesture.new()
+			pan.position = hit.viewport_pos
+			pan.delta = gesture.delta
+			_push_to_chrome_viewport(pan)
+	elif gesture is InputEventMagnifyGesture and not _desktop_dragging:
+		_resize_desktop_panel(gesture.factor, hit.local_point, on_handle)
+	else:
+		return
+	get_viewport().set_input_as_handled()
+
+
+func _move_handle_along_ray(dir: Vector3, distance: float, step: float) -> void:
+	# Keep the same point on the handle under the cursor throughout the gesture.
+	var target := clampf(distance + step, DESKTOP_DRAG_MIN_DIST_M, DESKTOP_DRAG_MAX_DIST_M)
+	_chrome_panel.global_position += dir * (target - distance)
+	_chrome_panel.manually_positioned = true
+
+
+func _resize_desktop_panel(factor: float, local_hit: Vector3, on_handle: bool) -> void:
+	var previous := _desktop_scale
+	_desktop_scale = clampf(previous * factor, DESKTOP_MIN_SCALE, DESKTOP_MAX_SCALE)
+	if _desktop_scale == previous:
+		return
+	# Resize only the physical quads. Keep the page resolution and pointer mapping intact.
+	var old_handle := _drag_handle.position
+	_chrome_panel.configure(PANEL_PIXEL_SIZE, _active_physical_size(), PANEL_TEXTURE_SCALE)
+	_update_handle_position()
+	var offset := old_handle - _drag_handle.position if on_handle else local_hit * (1.0 - _desktop_scale / previous)
+	_chrome_panel.global_position += _chrome_panel.global_basis * offset
+	_chrome_panel.manually_positioned = true
+	_update_web_subquad_layout()
 
 
 func _push_to_chrome_viewport(ev: InputEvent) -> void:
@@ -1006,6 +1070,11 @@ func _handle_desktop_mouse_button(src_mb: InputEventMouseButton, ray_screen_pos:
 		_set_crosshair_hover_target("handle" if is_crosshair else "")
 		if src_mb.button_index == MOUSE_BUTTON_LEFT and src_mb.pressed:
 			_begin_desktop_drag(cam.global_position, handle_hit["position"])
+			get_viewport().set_input_as_handled()
+		elif OS.has_feature("macos") and src_mb.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			if src_mb.pressed:
+				var direction := 1.0 if src_mb.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
+				_move_handle_along_ray(ray_dir, handle_hit.distance, direction * src_mb.factor * DESKTOP_DRAG_WHEEL_STEP_M)
 			get_viewport().set_input_as_handled()
 		return
 
@@ -1300,6 +1369,11 @@ func _on_seek_requested(position_sec: float) -> void:
 func _on_local_volume_changed(percent: int) -> void:
 	# Strictly local: NEVER broadcast to room.
 	sync_ctrl.set_local_volume_percent(percent)
+
+
+func _on_web_scroll_requested(pixel: Vector2, delta: Vector2) -> void:
+	if adapter is NativeWebViewAdapterScript.GdExtWebViewAdapter:
+		adapter.inject_scroll(pixel, delta)
 
 
 func _on_web_pointer_event(kind: int, x_px: float, y_px: float, button: int, wheel_y: float) -> void:

@@ -131,7 +131,7 @@ void free_instance_cb(void *, GDExtensionClassInstancePtr p_instance) {
 }
 
 // ============================================================================
-// Method thunks (call_func + ptrcall_func) for all 12 contract methods
+// Method thunks (call_func + ptrcall_func)
 // ============================================================================
 
 #define CHECK_ARGS(expected_count)                                             \
@@ -285,6 +285,24 @@ void ptrcall_inject_pointer(void *, GDExtensionClassInstancePtr p_inst, const GD
                          static_cast<int>(button), static_cast<float>(wheel_y));
 }
 
+#if defined(__APPLE__)
+void call_inject_scroll(void *, GDExtensionClassInstancePtr p_inst, const GDExtensionConstVariantPtr *p_args,
+                        GDExtensionInt p_argument_count, GDExtensionVariantPtr r_return, GDExtensionCallError *r_error) {
+    CHECK_ARGS(4);
+    static_cast<GoxWebView *>(p_inst)->inject_scroll(
+        gd_variant_to_double(p_args[0]), gd_variant_to_double(p_args[1]),
+        gd_variant_to_double(p_args[2]), gd_variant_to_double(p_args[3]));
+    g_api.variant_new_nil(r_return);
+}
+
+void ptrcall_inject_scroll(void *, GDExtensionClassInstancePtr p_inst, const GDExtensionConstTypePtr *p_args,
+                           GDExtensionTypePtr) {
+    static_cast<GoxWebView *>(p_inst)->inject_scroll(
+        *static_cast<const double *>(p_args[0]), *static_cast<const double *>(p_args[1]),
+        *static_cast<const double *>(p_args[2]), *static_cast<const double *>(p_args[3]));
+}
+#endif
+
 // 9. inject_key(keycode: int, unicode: int, pressed: bool)
 void call_inject_key(void *, GDExtensionClassInstancePtr p_inst, const GDExtensionConstVariantPtr *p_args,
                      GDExtensionInt p_argument_count, GDExtensionVariantPtr r_return, GDExtensionCallError *r_error) {
@@ -417,6 +435,14 @@ void GoxWebView::register_class() {
                      {GDEXTENSION_VARIANT_TYPE_FLOAT, "y"},
                      {GDEXTENSION_VARIANT_TYPE_INT, "button"},
                      {GDEXTENSION_VARIANT_TYPE_FLOAT, "wheel_y"}});
+
+#if defined(__APPLE__)
+    register_method(sn_class, "inject_scroll", call_inject_scroll, ptrcall_inject_scroll, false, kVoidRet,
+                    {{GDEXTENSION_VARIANT_TYPE_FLOAT, "x"},
+                     {GDEXTENSION_VARIANT_TYPE_FLOAT, "y"},
+                     {GDEXTENSION_VARIANT_TYPE_FLOAT, "dx"},
+                     {GDEXTENSION_VARIANT_TYPE_FLOAT, "dy"}});
+#endif
 
     register_method(sn_class, "inject_key", call_inject_key, ptrcall_inject_key, false, kVoidRet,
                     {{GDEXTENSION_VARIANT_TYPE_INT, "keycode"},
@@ -576,6 +602,7 @@ void GoxWebView::dispose() {
         backend_->dispose();
         backend_.reset();
     }
+    frame_scratch_ = {};
     std::lock_guard<std::mutex> lock(events_mu_);
     pending_events_.clear();
 }

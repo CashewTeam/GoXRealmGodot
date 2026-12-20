@@ -45,7 +45,7 @@ var _web_text_input_focused: bool = false
 static func create_for_platform() -> NativeWebViewAdapter:
 	if (OS.get_name() == "Android" or OS.has_feature("quest")) and Engine.has_singleton("QuestBridge"):
 		return AndroidWebViewAdapter.new()
-	if ClassDB.class_exists(&"GoxWebView"):
+	if DisplayServer.get_name() != "headless" and ClassDB.class_exists(&"GoxWebView"):
 		return GdExtWebViewAdapter.new()
 	return StubWebViewAdapter.new()
 
@@ -389,6 +389,10 @@ class GdExtWebViewAdapter extends NativeWebViewAdapter:
 	func inject_pointer(kind: int, x_px: float, y_px: float, button: int = BUTTON_NONE, wheel_y: float = 0.0) -> void:
 		if is_ready():
 			_native.call("inject_pointer", kind, x_px, y_px, button, wheel_y)
+
+	func inject_scroll(pixel: Vector2, delta: Vector2) -> void:
+		if is_ready() and OS.has_feature("macos"):
+			_native.call("inject_scroll", pixel.x, pixel.y, delta.x, delta.y)
 
 	func inject_key(keycode: int, unicode: int, pressed: bool) -> void:
 		if is_ready():

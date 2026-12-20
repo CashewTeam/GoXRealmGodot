@@ -40,6 +40,7 @@ signal play_pause_pressed(want_playing: bool)
 signal seek_requested(position_sec: float)
 signal local_volume_changed(percent: int)
 signal web_pointer_event(kind: int, x_px: float, y_px: float, button: int, wheel_y: float)
+signal web_scroll_requested(pixel: Vector2, delta: Vector2)
 signal web_key_event(keycode: int, unicode: int, pressed: bool)
 signal focus_state_changed(has_text_or_web_focus: bool)
 signal title_bar_dragged(delta: Vector2)
@@ -639,7 +640,9 @@ func _on_web_slot_gui_input(event: InputEvent) -> void:
 	if slot_size.x <= 1.0 or slot_size.y <= 1.0:
 		return
 
-	if event is InputEventMouseMotion:
+	if event is InputEventPanGesture:
+		web_scroll_requested.emit(_slot_pos_to_web_pixel(event.position, slot_size), event.delta)
+	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		var px := _slot_pos_to_web_pixel(mm.position, slot_size)
 		var btn := NativeWebViewAdapterScript.BUTTON_LEFT if (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0 else NativeWebViewAdapterScript.BUTTON_NONE
