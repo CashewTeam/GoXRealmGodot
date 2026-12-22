@@ -677,6 +677,20 @@ func _boot_sidecar() -> void:
 			true
 		)
 	await _main_menu.refresh_all()
+	# The Go bridge substitutes a safe name before any automatic connection.
+	var state := get_node_or_null("/root/AppState")
+	if state != null and opts.has("initial_name"):
+		var profile: Dictionary = state.get_active_profile()
+		if not profile.is_empty() and profile.get("name", "") != opts.initial_name:
+			var message := "昵称不符合社区规范，请重新输入或使用默认昵称。"
+			while not _closing:
+				var replacement := await _main_menu.request_initial_name(message)
+				if _closing or replacement.is_empty():
+					break
+				var result: Dictionary = await client.update_profile(str(profile.uuid), {"name": replacement})
+				if bool(result.get("ok", false)):
+					break
+				message = str(result.get("error", "昵称保存失败，请重试。"))
 
 	# Read all shared manifests once before the worker reconstructs large assets.
 	BuiltInDemoWorldRegistry.load_all_manifests()
@@ -686,7 +700,6 @@ func _boot_sidecar() -> void:
 	if not assets.has("paths"):
 		_show_load_error("内置资源准备失败")
 		return
-	var state := get_node_or_null("/root/AppState")
 	if state != null:
 		await BuiltInVrmRegistry.ensure_registered(client, state, BuiltInVrmRegistry.DEFAULT_EXTRACT_DIR, assets.paths)
 	var demo_worlds: Array = assets.get("demos", [])

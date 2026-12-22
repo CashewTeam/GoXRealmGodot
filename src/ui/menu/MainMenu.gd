@@ -69,7 +69,7 @@ func has_open_modal() -> bool:
 	return w_open or a_open or s_open or _announcements.has_open_modal() or is_instance_valid(_nickname_dialog)
 
 
-func request_initial_name() -> String:
+func request_initial_name(error_message: String = "") -> String:
 	var shade := ColorRect.new()
 	shade.color = Color(0, 0, 0, 0.54)
 	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -94,7 +94,7 @@ func request_initial_name() -> String:
 	title.add_theme_font_size_override("font_size", 22)
 	content.add_child(title)
 	var hint := Label.new()
-	hint.text = "其他玩家会看到这个昵称。稍后可在「设置 → 角色配置」中修改。"
+	hint.text = error_message if not error_message.is_empty() else "其他玩家会看到这个昵称。稍后可在「设置 → 角色配置」中修改。"
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint.custom_minimum_size.x = 360
 	hint.add_theme_color_override("font_color", UiTheme.COL_MUTED)

@@ -1465,7 +1465,10 @@ func _on_save_profile_name() -> void:
 	var active: Dictionary = state.get_active_profile()
 	var n := _profile_name_edit.text.strip_edges()
 	if not n.is_empty():
-		await client.update_profile(str(active.get("uuid", "")), {"name": n})
+		var result: Dictionary = await client.update_profile(str(active.get("uuid", "")), {"name": n})
+		if not bool(result.get("ok", false)):
+			status_feedback.emit(str(result.get("error", "昵称保存失败")), true)
+			return
 		status_feedback.emit("已更新角色昵称", false)
 
 

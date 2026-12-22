@@ -728,7 +728,10 @@ func apply_server_connections(payload: Variant) -> void:
 			var host := _public_host(address)
 			if server_name.is_empty() or (not host.is_empty() and server_name.contains(host)):
 				c["name"] = "公共服务器"
-			if not str(c.get("lastError", "")).is_empty():
+			var last_error := str(c.get("lastError", ""))
+			if last_error == "昵称不符合社区规范，请修改后重试":
+				c["lastError"] = "请修改昵称后重连"
+			elif not last_error.is_empty():
 				c["lastError"] = "连接失败"
 		c["isAdmin"] = bool(c.get("isAdmin", false)) or is_emb
 		server_connections[i] = c

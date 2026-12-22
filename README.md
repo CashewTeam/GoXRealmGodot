@@ -87,6 +87,10 @@ xattr -dr com.apple.quarantine "/Applications/GoXRealm.app"
 
 ---
 
+## 离线名称审核
+
+昵称、房间名和世界名由共享 Go 模块在本机预检，服务端会再次校验并应用该服的黑白名单。若昵称被服务器拒绝，请在设置中修改昵称后重新连接。审核无需云服务。
+
 ## 从源码构建与运行
 
 ### 手动发布 GitHub Release

@@ -800,7 +800,10 @@ func _render_servers() -> void:
 			status_txt = "断线重连中..."
 		elif st_str == "error":
 			var lerr := str(c.get("lastError", "连接失败"))
-			status_txt = "连接失败" if sid.begins_with("public-") else "错误: " + lerr
+			if lerr in ["昵称不符合社区规范，请修改后重试", "请修改昵称后重连"]:
+				status_txt = "请修改昵称后重连"
+			else:
+				status_txt = "连接失败" if sid.begins_with("public-") else "错误: " + lerr
 		var prefix := "[本地] " if is_emb else ("[管理员] " if bool(c.get("isAdmin", false)) else "")
 		var address := "" if sid.begins_with("public-") else str(c.get("addr", ""))
 		sub.text = prefix + (address + " · " if not address.is_empty() else "") + status_txt
