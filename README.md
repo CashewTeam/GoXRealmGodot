@@ -8,11 +8,11 @@
 
 | 平台 | 版本 | 下载安装包 |
 | --- | --- | --- |
-| macOS 13 及以上 · Apple Silicon / Intel | v1.0.2 | [下载 macOS ZIP](https://github.com/CashewTeam/GoXRealmGodot/releases/download/v1.0.0/GoXRealm-macOS.zip) |
-| Meta Quest 一体机 | v1.0.0 | [下载 Quest 正式签名 APK](https://github.com/CashewTeam/GoXRealmGodot/releases/download/v1.0.0/GoXRealm-Quest-release.apk) |
-| Windows x64 · 桌面 / PCVR | v1.0.0 | [下载 Windows ZIP](https://github.com/CashewTeam/GoXRealmGodot/releases/download/v1.0.0/GoXRealm-Godot-windows-amd64.zip) |
+| macOS 13 及以上 · Apple Silicon / Intel | v1.1.1 | [下载 macOS ZIP](https://github.com/CashewTeam/GoXRealmGodot/releases/download/v1.1.1/GoXRealm-Godot-v1.1.1-macos-universal.zip) |
+| Meta Quest 一体机 | v1.1.1 | [下载 Quest 正式签名 APK](https://github.com/CashewTeam/GoXRealmGodot/releases/download/v1.1.1/GoXRealm-v1.1.1-quest-arm64.apk) |
+| Windows x64 · 桌面 / PCVR | v1.1.1 | [下载 Windows ZIP](https://github.com/CashewTeam/GoXRealmGodot/releases/download/v1.1.1/GoXRealm-Godot-v1.1.1-windows-amd64.zip) |
 
-三个安装包共用 [1.0 发布页](https://github.com/CashewTeam/GoXRealmGodot/releases/tag/v1.0.0)，可在页面底部核对 SHA-256。使用安装包无需另装 Godot 或 Go。
+三个安装包共用 [1.1.1 发布页](https://github.com/CashewTeam/GoXRealmGodot/releases/tag/v1.1.1)，可在页面底部核对 SHA-256。使用安装包无需另装 Godot 或 Go。
 
 ### macOS
 
